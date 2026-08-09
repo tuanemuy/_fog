@@ -1,8 +1,6 @@
 # CLAUDE.md
 
-Guidance for Claude Code working in this repository. `AGENTS.md` is a symlink to this file for other agents.
-
-**This document is the template base.** Every statement in it must hold for any app built on this template: depending on the architecture the template prescribes (hexagonal + DDD, Cloudflare Workers + per-user Durable Objects, ports and adapters) is fine; depending on this particular app's current implementation state is not. Where the code has not caught up with a rule written here, `docs/drift.md` — required reading alongside this file — records the gap and its deletion condition. Everything else app-specific keeps its own home: reference implementations in `docs/*_implementation_example.md`, decision history in `.adr/` (this file refers to ADRs by topic, never by number), open work on the issue tracker. Nothing mechanical enforces this boundary; review does.
+Guidance for Claude Code working in this repository.
 
 ## Principles
 
@@ -13,6 +11,7 @@ Guidance for Claude Code working in this repository. `AGENTS.md` is a symlink to
 - Validate at the boundaries (transport in, value-object construction); trust the static type in between.
 - Keep cross-cutting concerns (clock, id generation, logging) behind ports so domain and application code stays deterministic and testable.
 - Any guarantee written in `CLAUDE.md`, an ADR or `docs/` needs either a test or a type that fails when it breaks, or its limit stated alongside it. Prose that restates what the code does, with nothing holding the two together, drifts. Give the limit its own sentence or bullet — folding it into the guarantee's clause is what makes these documents unreadable, and the rationale for a rejected alternative belongs in an ADR, not in the JSDoc of the thing it was rejected for.
+- `CLAUDE.md` carries template-level rules only — statements that hold for any app built on this template. App-specific state keeps its own home: gaps where the code has not caught up with a rule go to `docs/drift.md` (one deletion condition per entry), reference implementations to the `docs/*_implementation_example.md` docs, decision history to `.adr/` — referenced by topic, never by number. Nothing mechanical enforces this split; review does.
 
 ## Workspace layout
 

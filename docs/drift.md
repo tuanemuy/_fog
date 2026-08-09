@@ -1,6 +1,6 @@
 # Drift
 
-The ledger of where the code has not caught up with `CLAUDE.md`. That file is the template base and states its rules as settled on purpose; every entry here names something that is not yet true in this repository, and carries its own deletion condition — when the code moves, delete the entry in the same change. Nothing that has another home belongs here: reference implementations are named in `docs/*_implementation_example.md`, decision history lives in `.adr/`, and open work lives on the issue tracker. Nothing mechanical enforces this boundary; review does.
+Where the code has not caught up with a rule in `CLAUDE.md`. Every entry carries its own deletion condition — delete it in the same change that closes the gap. Entries with another home do not belong here: reference implementations are named in `docs/*_implementation_example.md`, decision history lives in `.adr/`, and open work lives on the issue tracker.
 
 ## Broken commands
 

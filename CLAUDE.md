@@ -11,7 +11,7 @@ Guidance for Claude Code working in this repository.
 - Validate at the boundaries (transport in, value-object construction); trust the static type in between.
 - Keep cross-cutting concerns (clock, id generation, logging) behind ports so domain and application code stays deterministic and testable.
 - Any guarantee written in `CLAUDE.md`, an ADR or `docs/` needs either a test or a type that fails when it breaks, or its limit stated alongside it. Prose that restates what the code does, with nothing holding the two together, drifts. Give the limit its own sentence or bullet — folding it into the guarantee's clause is what makes these documents unreadable, and the rationale for a rejected alternative belongs in an ADR, not in the JSDoc of the thing it was rejected for.
-- `CLAUDE.md` carries template-level rules only — statements that hold for any app built on this template. App-specific state keeps its own home: gaps where the code has not caught up with a rule go to `docs/drift.md` (one deletion condition per entry), reference implementations to the `docs/*_implementation_example.md` docs, decision history to `.adr/` — referenced by topic, never by number. Nothing mechanical enforces this split; review does.
+- Write rules as settled, and keep the current state of the code out of them. A gap where the code has not caught up with a documented rule is recorded in `docs/drift.md`, each entry with its own deletion condition; reference implementations are named in `docs/*_implementation_example.md`; decision history lives in `.adr/`, referenced by topic, never by number. Nothing mechanical enforces this placement; review does.
 
 ## Workspace layout
 
@@ -57,7 +57,7 @@ TanStack Start with React 19 / RSC, TanStack Router (file-based routes), Tailwin
 
 Mutations are a three-layer concern: server component fetches → `"use client"` island for interaction → React 19 primitives (`useActionState` / `useTransition` / `useOptimistic`) for instant feedback. The third layer is mandatory — a server function wired straight to a `<form>` with no optimistic/pending UI is the default failure mode that yields a sluggish, round-trip-only app.
 
-Which components stand as the shipped reference implementation for each pattern — and which patterns still lack one — is app state: `docs/frontend_implementation_example.md` names them in its preamble.
+The shipped reference implementation for each pattern — and which patterns still lack one — is named in the preamble of `docs/frontend_implementation_example.md`.
 
 Ownership follows the kind of change. **In-item mutations** (a field toggle, an inline rename) don't change list membership and the leaf survives them, so the leaf owns its server function, its item-local `useOptimistic`, and its error UI. **List-membership changes** (add/remove) can't use an item-local `useOptimistic` — they're a parent-state change — so move list ownership to a client island seeded by the loader and have the owner run the server function for them. Delete in particular must run in the owner: the optimistic removal unmounts the leaf before the request settles, so a leaf-owned delete would discard its own error UI. Add is dispatched from the form's action because the form lives outside the list and survives the round trip. Every mutation reconciles with `router.invalidate()`; the optimistic list re-bases onto the refetched data. `docs/frontend_implementation_example.md` carries the worked example of the list-owner half.
 

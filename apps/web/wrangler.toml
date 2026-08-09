@@ -22,7 +22,7 @@ directory = "./dist/client"
 binding = "ASSETS"
 
 [vars]
-APP_URL = "http://localhost:8787"
+APP_URL = "http://localhost:3000"
 
 # D1: read/write for the request path. Outbox writes happen here
 # transactionally with aggregate writes — see packages/core/src/adapters/d1/.
@@ -49,7 +49,7 @@ compatibility_date = "2026-05-01"
 compatibility_flags = ["nodejs_compat"]
 
 [env.relay.vars]
-APP_URL = "http://localhost:8787"
+APP_URL = "http://localhost:3000"
 # Outbox relay tuning. Strings because wrangler `[vars]` cannot carry
 # numeric types; parsed + validated at the worker entry boundary by
 # `readRelayTuning(env)`. Values match the application-layer defaults
@@ -85,7 +85,7 @@ compatibility_date = "2026-05-01"
 compatibility_flags = ["nodejs_compat"]
 
 [env.consumer.vars]
-APP_URL = "http://localhost:8787"
+APP_URL = "http://localhost:3000"
 
 # D1 is bound for subscribers that write projections / idempotency
 # stamps. Drop if your consumers are stateless.
@@ -118,7 +118,7 @@ compatibility_date = "2026-05-01"
 compatibility_flags = ["nodejs_compat"]
 
 [env.pruner.vars]
-APP_URL = "http://localhost:8787"
+APP_URL = "http://localhost:3000"
 # Outbox pruner tuning. Parsed + validated at the worker entry boundary
 # by `readPruneTuning(env)`. Matches `DEFAULT_OUTBOX_RETENTION_MS` in
 # `packages/core/src/application/workers/outboxPrune.ts`.
@@ -145,7 +145,7 @@ compatibility_date = "2026-05-01"
 compatibility_flags = ["nodejs_compat"]
 
 [env.dlq.vars]
-APP_URL = "http://localhost:8787"
+APP_URL = "http://localhost:3000"
 
 # D1 mirrors the primary consumer for subscribers that persist
 # quarantined events. Drop if your DLQ handler stays purely log/metric.

@@ -41,11 +41,6 @@ packages/core/src/
 │       ├── eventDecoders.ts       outbox row → DomainEvent rehydration (lives in application because it depends on SystemError)
 │       ├── ${usecase}.ts
 │       └── __tests__/
-├── presentation/
-│   ├── errorResponse.ts             AppServerError, serializeError, extractSerializedError, asSerializedError, isAppServerError, redactForClient, httpStatusFor
-│   ├── errorResponseMiddleware.ts   errorResponseMiddleware (wraps inputValidator + handler)
-│   ├── errorDisplay.ts            displayError, sanitizeRouteError
-│   └── validator.ts               validateInput(schema) — transport-boundary shape check
 └── adapters/
     └── d1/
         ├── client.ts
@@ -60,6 +55,12 @@ packages/core/src/
 
 packages/core/src/lib/
 └── error.ts                       CodedError base (identity brand + isCodedError / hasSerializedKind) + SerializedErrorBase / FieldErrors / SerializableError interface (structure only; the union is assembled in presentation)
+
+apps/web/app/presentation/
+├── errorResponse.ts               AppServerError, serializeError, extractSerializedError, asSerializedError, isAppServerError, redactForClient, httpStatusFor
+├── errorResponseMiddleware.ts     errorResponseMiddleware (wraps inputValidator + handler)
+├── errorDisplay.ts                displayError, sanitizeRouteError
+└── validator.ts                   validateInput(schema) — transport-boundary shape check
 ```
 
 ## Domain Layer
@@ -409,7 +410,7 @@ As stated in the CLAUDE.md key concepts, the Outbox operates with **at-least-onc
   - The `IdempotencyStore` port bundled with the template (the `processed_events` table + D1 `INSERT OR IGNORE` to claim) is the minimal implementation of a "processed-id table". `handleQueue` calls `markProcessed(event.id)` before running the handler, and if `alreadyProcessed: true` it skips the handler and acks. Follow the same pattern when writing new consumers.
   - **Stamp first vs stamp inside handler** — the template default is stamp first (claim → handler → ack). This order is safe if you write the handler as an idempotent overwrite (a projection UPSERT, etc.) whose result is unchanged on re-run. Conversely, when you want to **roll back the side effect and the stamp together** (the one-shot kind of external send, billing, notification), wrap the handler in `UnitOfWorkProvider.run` and put `markProcessed` and the side-effect write in the same batch within that UoW.
 - **No ordering (zero ordering guarantee)** — each row is rescheduled individually based on its `next_attempt_at` (spread out by backoff + jitter) and `attempts`, so an ordering where `foo.updated` / `foo.deleted` arrives before `foo.created` happens routinely. Don't write consumer-side logic that assumes a state transition like "if I see `deleted`, I must have seen `created`". If you need order, either **read the aggregate's current state before deciding**, or make the event self-contained by putting all the required state into the event payload.
-- **Quarantine (isolating poison rows)** — a row whose `attempts` reaches `maxAttempts` (default 2) gets `failed_at` set and is quarantined. A partial index drops it from `claimPending`, so a poison row doesn't block the hot path. To re-kick, reset `failed_at` / `next_attempt_at` to NULL and reset `attempts` to 0. Decode failures (payload schema mismatch) ride the same retry path — after fixing the schema, re-kick and it is re-dispatched. The relay's `maxAttempts` × the consumer's `1 + max_retries` (`wrangler.consumer.toml`) = the total number of attempts visible to the user. The rule of thumb is to keep this as a product of small values; setting one side to 5 inflates to 25 attempts even if the other is only 5.
+- **Quarantine (isolating poison rows)** — a row whose `attempts` reaches `maxAttempts` (default 2) gets `failed_at` set and is quarantined. A partial index drops it from `claimPending`, so a poison row doesn't block the hot path. To re-kick, reset `failed_at` / `next_attempt_at` to NULL and reset `attempts` to 0. Decode failures (payload schema mismatch) ride the same retry path — after fixing the schema, re-kick and it is re-dispatched. The relay's `maxAttempts` × the consumer's `1 + max_retries` (`[env.consumer]` in `apps/web/wrangler.toml`) = the total number of attempts visible to the user. The rule of thumb is to keep this as a product of small values; setting one side to 5 inflates to 25 attempts even if the other is only 5.
 - **Multi-worker safety (claim/lease)** — a row is locked within a single claim+select transaction and becomes invisible to other workers for the lease period. On worker crash, the row is re-claimable once the lease expires. Even with multiple workers running, the same row is not dispatched twice.
 
 ### Key points

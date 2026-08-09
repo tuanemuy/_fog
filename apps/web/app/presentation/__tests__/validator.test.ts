@@ -6,6 +6,7 @@ import {
 import { isCodedError } from "@repo/core/lib/error";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { renderErrorMessage } from "../errorDisplay";
 import {
   extractSerializedError,
   httpStatusFor,
@@ -86,20 +87,25 @@ describe("validateInput", () => {
     expect(httpStatusFor(serialized)).toBe(422);
   });
 
-  // Pins current behaviour rather than endorsing it: a top-level type
-  // mismatch has an empty `issue.path`, which the dotted-path join flattens
-  // to the `""` key. `errorDisplay.formatFieldErrors` enumerates every entry
-  // via `Object.entries` — it does not look keys up by field name — so this
-  // key's raw English zod message is rendered to the UI as-is (only the
-  // `FIELD_LABELS` label is dropped). If the flatten or that rendering ever
-  // changes, this is the test that says so.
-  it("files a top-level type mismatch under the empty-string key", () => {
+  // A top-level type mismatch has an empty `issue.path`, which the
+  // dotted-path join flattens to the `""` key — the marker
+  // `errorDisplay.formatFieldErrors` substitutes its generic wording for,
+  // since the message under it is zod's raw English default rather than a
+  // schema-authored one. Both halves of that contract are held here: the
+  // flatten keeps producing `""`, and rendering it never shows the raw
+  // message.
+  it("files a top-level type mismatch under the empty-string key and renders it generically", () => {
     const serialized = extractSerializedError(
       captureFrom(null),
     ) as SerializedValidationError;
 
     expect(Object.keys(serialized.fieldErrors ?? {})).toEqual([""]);
-    expect(serialized.fieldErrors?.[""]).toHaveLength(1);
+    const rawMessage = serialized.fieldErrors?.[""]?.[0];
+    expect(rawMessage).toBeDefined();
+
+    const rendered = renderErrorMessage(serialized);
+    expect(rendered).toBe("入力内容が正しくありません");
+    expect(rendered).not.toContain(rawMessage as string);
   });
 
   // Two constraints failing on one field must both reach the client — the

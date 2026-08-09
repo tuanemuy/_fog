@@ -109,7 +109,6 @@ export class D1UserRepository implements UserRepository {
     user: User,
     expectedVersion: ExpectedVersion<User>,
   ): Promise<void> {
-    const userId = user.id;
     this.pending.addOcc(
       this.db
         .update(users)
@@ -121,9 +120,12 @@ export class D1UserRepository implements UserRepository {
           ),
         ),
       () => {
+        // The message reaches the client as-is (`redactForClient` passes
+        // `conflict` through), so it must not carry the user id or the
+        // expected version — see #55.
         throw new ConflictError(
           "OPTIMISTIC_LOCK_FAILURE",
-          `Optimistic lock failure while saving user ${userId}: expected version ${expectedVersion}`,
+          "Optimistic lock failure: the user was modified concurrently",
         );
       },
     );

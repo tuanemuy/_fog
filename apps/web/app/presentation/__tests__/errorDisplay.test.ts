@@ -57,6 +57,42 @@ describe("renderErrorMessage", () => {
     expect(renderErrorMessage(error)).toBe("リダイレクト先が不正です");
   });
 
+  // The `""` key carries a top-level type mismatch (`null` POSTed in place
+  // of the object), whose message is zod's raw English default — the one
+  // fieldErrors entry no schema wrote Japanese wording for. Issue #59.
+  it("substitutes generic wording for the field-less empty-string key", () => {
+    const error: SerializedError = {
+      kind: "validation",
+      code: "INVALID_INPUT",
+      message: "Invalid input",
+      fieldErrors: { "": ["Invalid input: expected object, received null"] },
+    };
+
+    const rendered = renderErrorMessage(error);
+
+    expect(rendered).toBe("入力内容が正しくありません");
+    expect(rendered).not.toContain("expected object");
+  });
+
+  // The substitution joins in as one part among the others rather than
+  // replacing them — a superRefine can file a form-level issue alongside a
+  // field-level one, and both must survive.
+  it("keeps field entries alongside the substituted empty-string key", () => {
+    const error: SerializedError = {
+      kind: "validation",
+      code: "INVALID_INPUT",
+      message: "Invalid input",
+      fieldErrors: {
+        "": ["Expected object, received null"],
+        email: ["必須です"],
+      },
+    };
+
+    expect(renderErrorMessage(error)).toBe(
+      "入力内容が正しくありません / メールアドレス: 必須です",
+    );
+  });
+
   it("falls back to the code's wording when fieldErrors carries nothing usable", () => {
     const error: SerializedError = {
       kind: "validation",

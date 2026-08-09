@@ -50,6 +50,12 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   password: "パスワード",
 };
 
+// The `""` key is `validateInput`'s flatten of an issue with an empty
+// `issue.path` — a top-level type mismatch (`null` POSTed in place of the
+// object). No schema wrote wording for it, so its message is zod's raw
+// English default; substitute this instead of rendering it.
+const FORM_LEVEL_MESSAGE = "入力内容が正しくありません";
+
 function formatFieldErrors(
   fieldErrors: Readonly<Record<string, readonly string[]>>,
 ): string | null {
@@ -57,6 +63,10 @@ function formatFieldErrors(
   for (const [field, messages] of Object.entries(fieldErrors)) {
     const first = messages[0];
     if (first === undefined) continue;
+    if (field === "") {
+      parts.push(FORM_LEVEL_MESSAGE);
+      continue;
+    }
     const label = FIELD_LABELS[field];
     parts.push(label === undefined ? first : `${label}: ${first}`);
   }

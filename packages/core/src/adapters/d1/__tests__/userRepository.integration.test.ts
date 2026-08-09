@@ -190,6 +190,12 @@ describe("D1UserRepository (integration)", () => {
     expect(isConflictError(error) && error.code).toBe(
       "OPTIMISTIC_LOCK_FAILURE",
     );
+    // `redactForClient` passes `conflict` messages through to the client,
+    // so the message must not leak internal identifiers — see #55.
+    expect(isConflictError(error) && error.message).not.toContain(user.id);
+    expect(isConflictError(error) && error.message).not.toContain(
+      String(found.expectedVersion),
+    );
   });
 
   // The deferred batch means the violation surfaces at flush time, not

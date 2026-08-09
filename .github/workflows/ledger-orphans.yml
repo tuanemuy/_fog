@@ -1,0 +1,48 @@
+# spec/inventory/ の台帳 ID が、どの GitHub Issue の本文にも現れないまま
+# 取り残されていないかを照合する（#47）。
+#
+# - 照合先は open / closed の全 Issue。close 済み Issue が持つ ID を open だけの
+#   照合にすると、実装完了で Issue が閉じるたびに偽陽性になるため。
+# - 検出の対象は「台帳に足したが、どの Issue にも載せ忘れた ID」。逆向き
+#   （Issue にあるが台帳に無い ID）は台帳の削除で正当に起きるので検査しない。
+name: ledger-orphans
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "spec/inventory/**"
+  schedule:
+    - cron: "0 21 * * 0" # 月曜 6:00 JST
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: List ledger IDs owned by no issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          issue_count=$(gh issue list --state all --limit 500 --json number --jq length)
+          if [ "$issue_count" -ge 500 ]; then
+            echo "::error::Issue が 500 件に達し照合が全数でなくなった。--limit を上げること"
+            exit 1
+          fi
+          grep -rhoE '^\| `?(DOM|UC|ADP|PAGE|TC)-[A-Za-z-]+-[0-9]{3}' spec/inventory/ \
+            | sed 's/^| *`*//' | sort -u > /tmp/ledger.txt
+          gh issue list --state all --limit 500 --json body --jq '.[].body' \
+            | grep -oE '\b(DOM|UC|ADP|PAGE|TC)-[A-Za-z-]+-[0-9]{3}\b' | sort -u > /tmp/covered.txt
+          orphans=$(comm -23 /tmp/ledger.txt /tmp/covered.txt)
+          if [ -n "$orphans" ]; then
+            echo "::error::台帳にあるが、どの Issue の本文にも現れない ID がある"
+            echo "$orphans"
+            exit 1
+          fi
+          echo "orphans: 0 / ledger: $(wc -l < /tmp/ledger.txt | tr -d ' ') IDs"

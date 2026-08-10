@@ -429,7 +429,7 @@ export interface CredentialMappingRepository {
   | `activateReservation` | 予約の確定 | 予約行を有効な写像へ昇格し、`usableForLogin` を確定する | 同じ手続き ID の行にだけ効く |
   | `cancelReservation` | 予約の取り消し | 敗北した手続きの予約行を取り除く | 「無ければ成功」の冪等操作 |
   | `beginCredentialChange` | 検証材料の差し替え開始 | 新しい検証材料を保留として書き、`changeState` を `"pending"` に、`changeOrigin` を起点の値にする。**同じトランザクションでそのクレデンシャル宛の未使用リセットトークンをすべて無効化する** | 旧検証材料での照合はこの瞬間から拒否される |
-  | `promoteVerifier` | 検証材料の昇格 | 保留の検証材料を正本にし、`credentialVersion` を揃え、`changeState` / `changeOrigin` を `null` へ戻す。**同じトランザクションで `failedAttempts` を 0 に、`nextAttemptAllowedAt` を過去へ戻す**（濫用抑止からの脱出経路） | `changeState` が `"advanced"` のときだけ通す |
+  | `promoteVerifier` | 検証材料の昇格 | 保留の検証材料を正本にし、`credentialVersion` を **`CredentialLocatorStore.advanceCredentialVersion` が返した値**へ揃え、`changeState` / `changeOrigin` を `null` へ戻す。**同じトランザクションで `failedAttempts` を 0 に、`nextAttemptAllowedAt` を過去へ戻す**（濫用抑止からの脱出経路） | `changeState` が `"advanced"` のときだけ通す |
   | `deleteMapping` | 解除・退会 | 対象 `credentialId` の写像行と、そのクレデンシャル宛のリセットトークン行を消す | 「無ければ成功」の冪等操作 |
 
   **これらは `CredentialMappingRepository` のメソッドではない。** 手続きの各段が認証情報側へ発行する操作であり、`find*` の3本のようにドメイン型を返す読み取りとは性質が違う（実装形は `spec/database/index.md` と #51 が決める）。ここで固定するのは名前・効果・冪等性の3つだけである。
@@ -516,8 +516,8 @@ export interface CredentialLocatorStore {
   /** 記録（upsert）。既存があれば credentialVersion / usableForLogin / label を上書きする */
   record(locator: CredentialLocator): void;
 
-  /** その credentialId の credentialVersion を1つ進める */
-  advanceCredentialVersion(credentialId: CredentialId): void;
+  /** その credentialId の credentialVersion を1つ進める。進めた後の値を返す */
+  advanceCredentialVersion(credentialId: CredentialId): number;
 
   /** その credentialId の行をすべて消す。「無ければ成功」の冪等操作 */
   deleteByCredentialId(credentialId: CredentialId): void;
@@ -525,7 +525,8 @@ export interface CredentialLocatorStore {
 ```
 
 - **到達性の照合は `credentialId` だけを見る。** 写像材料の世代を判定に含めない — 同じクレデンシャルについて複数の写像材料が並存しうるためである。**`record` / `advanceCredentialVersion` / `deleteByCredentialId` はいずれも `credentialId` 単位で、その credential のすべての行に同時に効く**（1つだけ更新すると認証情報側との食い違いが残る）
-- **`credentialVersion` は `credentialId` 単位で単調非減少である。** `record` は引数の値と既存の最大値のうち大きいほうを書く。**既存行があれば何もしない no-op にしてはならない** — 記録が空振りすると到達性検査が利用者を締め出す
+- **`credentialVersion` は `credentialId` 単位で単調非減少である。** `record` は**引数の値と、同じ `credentialId` の全行（対象行だけではない）の既存最大値のうち大きいほうを書く。この規則は既存行の更新だけでなく新規行の作成にも掛かる** — 掛けないと、別世代の行が先に前進した後の記録が古い値の行を作り、世代間で `credentialVersion` が分岐する（分岐すると `advanceCredentialVersion` の「進めた後の値」が一意でなくなり、到達性検査の版照合が実装裁量になる）。**既存行があれば何もしない no-op にしてはならない** — 記録が空振りすると到達性検査が利用者を締め出す
+- **`advanceCredentialVersion` は進めた後の値を返し、認証情報側の昇格（`promoteVerifier`）はその戻り値へ揃える。** 戻り値が一意であることは、`record` の単調非減少が全行の最大に対して取られる（上の規則）ことで保たれる — 同じ `credentialId` の全行は常に同値なので、全行 +1 の後の値は1つである。 `AccountStore.advanceResetVersion` と同じ理由（読み直しと前進を分けると並行実行でずれる）に加えて、**版の採番がこの単一 DO のカウンタに線形化されていることが、同じ credential の2つの行が「同じ `credentialVersion` で違う検証材料を持つ」状態を作れないことの唯一の根拠である** — 認証情報側のローカル +1 で「揃え」を代用してはならない（鍵ローテーション中の並走で同版・異内容が生まれ、移送の正本判定が黙って新しい検証材料を捨てる。[rotation/index.md](../rotation/index.md)）
 - **`usableForLogin` / `label` は引数の値でそのまま上書きする**（判定の権威は認証情報側にある）
 - **`User.credentials` はこのストアの射影である。** `usableForLogin` が真である行の `credentialId` の異なり数が「ログイン手段の数」であり、`User` の不変条件が数えるのと同じ値である
 - エラーケース: DB 例外 → `SystemError(DatabaseError)`

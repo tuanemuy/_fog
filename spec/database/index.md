@@ -127,7 +127,7 @@ identity の `User` のユーザー単位設定。**単一行のテーブルで�
 - **PK は (`credential_id`, `generation`) の複合キーである**（上表の `（PK）` 行。**複合 PK の暗黙索引には名前を付けられない**ので、`CREATE INDEX` を書くのは名前欄が埋まっている行だけである。`source_links` と同じ表記である）。**サロゲートの `id` 列は置かない** — 同一性は世代非依存の `credential_id` と世代の組が持つので、別の主キーを足すと同一性の権威が二重になる
 - **到達性の照合は `credential_id` だけを見て `generation` を含めない。** 鍵のローテーション中は同じクレデンシャルについて新旧2世代の行が並存しうるためである
 - **したがって「ログイン手段の数」は行数ではなく、`usable_for_login = 1` の行の `credential_id` の異なり数である**（domains/identity.md の不変条件と同じ数え方）
-- **書き込み口は UoW コンテキストの `credentialLocatorStore` だけである。** 書き込み箇所は3つで、これが全数である — (1) 新規登録・SSO 連携の完了時の upsert、(2) SSO 連携解除・退会時の削除、(3) クレデンシャル変更の適用時の全世代更新。`usable_for_login` と `label` の値は Identity Directory 側が判定して引数で運ぶ（この表は自分では判定しない）。**鍵ローテーションに伴う追加と旧世代行の削除も同じ口を使うが、その呼び出し規約は #44 が定める**
+- **書き込み口は UoW コンテキストの `credentialLocatorStore` だけである。** 書き込み箇所は4つで、これが全数である — (1) 新規登録・SSO 連携の完了時の upsert、(2) SSO 連携解除・退会時の削除、(3) クレデンシャル変更の適用時の全世代更新、(4) **鍵ローテーションの移送による新世代行の追加**（同じ `record` の upsert を `record-remapped-locator` 経由で使う。見送り判定を含む呼び出し規約の正本は [rotation/index.md](../rotation/index.md)）。`usable_for_login` と `label` の値は Identity Directory 側が判定して引数で運ぶ（この表は自分では判定しない）。**移送は旧世代の locator 行を削除しない**（余剰世代行を回収しない理由も同ファイル）
 
 ### ai_client_connections
 
@@ -491,7 +491,7 @@ Alarm ジョブの多重化テーブル。1 DO につき Alarm は1本しか持�
   - **再武装の駆動源も2表の min である** — `min(password_reset_tokens.expires_at, reset_request_windows.expires_at)` を `prt_expires_idx` / `rrw_expires_idx` からそれぞれ読み、**どちらかに残件があるあいだは `done` にしない**。トークン行だけを読む実装だと「トークン行が0件・窓行が残っている」bucket で `done` に落ち、窓行が次の依頼まで掃除されずに単調増加が再武装側から再発する
   - 投入時の **`next_run_at` は窓の終端（= その窓の開始 + 窓の長さ）から導き、送る側でもリセットトークンの `expires_at` を材料にしない。** 窓行の `expires_at` は窓の終端に**猶予**を足した値だが、**猶予は窓行を書くアダプター側の掃除条件にだけ効くので、投入時刻の材料にしない** — 投入側にも置くと「2層が同じ設定値を読む」対象が窓の長さに加えてもう1つ増え、ズレたときに静かに壊れる面が広がる。窓の終端に起きた掃除は窓行についてはまだ空振りしうるが、**完了時の再武装が2表の索引（`prt_expires_idx` / `rrw_expires_idx`）から `min(expires_at)` を読み直して正しい時刻を張り直すので収束する。** 投入時刻を宛先の登録有無に依存させないことは変わらない（依存させると「同じ起床を張る」が4ケースで割れる）
 - **両表の実行可能集合が空になったときだけ `deleteAlarm()` する**（`jobs` の `status IN ('pending','running')` と `outbox_events` の `status IN ('pending','publishing')` が両方とも空のとき）。**例外は fail-closed で止まっている DO だけである**（後述）
-- **`rotate-remap`（写像鍵ローテーションの再写像）は Alarm ジョブではない**ので `kind` に現れない。写像鍵を Alarm 起動時に手元へ持てないためである。実行主体そのものは #44 が決める。**Outbox relay も `jobs.kind` ではない** — 起床時刻の権威が二重化し、backoff の単位（outbox は行ごと、ジョブ行は `attempt` 1本）も食い違うためである（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）
+- **`rotate-remap`（写像鍵ローテーションの再写像）は Alarm ジョブではない**ので `kind` に現れない。写像鍵を Alarm 起動時に手元へ持てないためである。**実行主体は request Worker の operator 専用 maintenance 経路によるチャンク駆動であり、鍵はコミットメント照合つきの一時注入で渡す**（正本は [rotation/index.md](../rotation/index.md)。判断の記録は [.adr/018](../../.adr/018-rotation-key-commitments-and-serialized-rotations.md)）。**Outbox relay も `jobs.kind` ではない** — 起床時刻の権威が二重化し、backoff の単位（outbox は行ごと、ジョブ行は `attempt` 1本）も食い違うためである（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）
 
 #### Alarm の多重化
 
@@ -668,9 +668,9 @@ DO ごとのメタ情報。単一行。
 
 | カラム | 型 | 制約 |
 |---|---|---|
-| `encrypted_canonical` | TEXT | nullable。メールアドレス原本の暗号文 |
-| `encryption_generation` | INTEGER | nullable。暗号鍵の世代。**写像鍵の世代とは独立した番号体系である** |
-| `encryption_nonce` | TEXT | nullable。AES-256-GCM の96ビット nonce。**独立列に持ち、暗号文に連結しない。** 行ごと・書き込みごとに再生成し、使い回さない |
+| `encrypted_canonical` | TEXT | **NOT NULL**。canonical 原本の暗号文。**`kind` を問わず全行が持つ** — `kind = 'email'` はメール canonical、`kind = 'sso'` は `provider + U+0000 + subject` の canonical である。予約行を書く時点で暗号化して書く。原本が無い行は再 HMAC の材料を持たず写像鍵ローテーションで移送できないため、nullable にしない（[rotation/index.md](../rotation/index.md)） |
+| `encryption_generation` | INTEGER | **NOT NULL**。暗号鍵の世代。**写像鍵の世代とは独立した番号体系である** |
+| `encryption_nonce` | TEXT | **NOT NULL**。AES-256-GCM の96ビット nonce。**独立列に持ち、暗号文に連結しない。** 行ごと・書き込みごとに再生成し、使い回さない |
 
 **濫用抑止:**
 
@@ -696,7 +696,7 @@ DO ごとのメタ情報。単一行。
 
 | カラム | 型 | 制約 |
 |---|---|---|
-| `caller_token` | TEXT | nullable。この写像の所有アカウントが提示すべき不透明値。User Data DO 側の `account.caller_token` と同じ値。ログ・エラーに出さない |
+| `caller_token` | TEXT | **NOT NULL**。この写像の所有アカウントが提示すべき不透明値。User Data DO 側の `account.caller_token` と同じ値。ログ・エラーに出さない。**予約行を書く3箇所（新規登録 saga の予約2つと SSO 連携の予約）はいずれも値を書くので、型で NOT NULL を強制できる**（照合側の規則 — `NULL`・空・規定長未満は常に不一致 — は `change_auth_token` と同じ形で残し、型が破られた場合の defense-in-depth とする。[rotation/index.md](../rotation/index.md) の `record-remapped-locator` も同じ規則で照合する） |
 
 **共通:**
 
@@ -716,6 +716,8 @@ DO ごとのメタ情報。単一行。
 
 - **PK は (`kind`, `hmac`) の複合キーである**（上表の `（PK）` 行。**複合 PK の暗黙索引には名前を付けられない**ので、`CREATE INDEX` を書くのは名前欄が埋まっている行だけである）。**サロゲートの `id` 列は置かない** — 同一性は `(kind, hmac)` が持ち、`credential_id` にも bucket 内 UNIQUE を張るので、別の主キーを足すと同一性の権威が三重になる
 - **終端の後始末が終わるまで予約行を消さない。** `locators` / `candidate_user_id` / `caller_token` を持つコーディネーター予約行は、**中断した saga を回収するための唯一の材料**であり、期限切れ掃除（`sweep-reservations`）がこれを先に消すと材料が失われる。掃除と終端の関係の具体（どの段でどの行を消すか）は #45 が決めるので本ファイルには書かない
+- **lookup の世代順序（stub 選択アダプターの契約）。** canonical からの解決（`findByEmail` / `findBySsoIdentity` を含む未認証経路の全部）は、**stub 選択アダプター（request Worker）が keyring の active → previous の順に各世代の locator を導出して bucket を引き、最初にヒットした行を使う**（単一世代では1回に退化する。DO facade・リポジトリの signature は変わらず、各 bucket の中では従来どおり PK 引きである）。**両世代とも外れた場合は、active をもう1回だけ再プローブしてから「未登録」と扱う** — 逐次2プローブは原子でないので、active の空振りと previous の空振りの間に移送（import → 移送元削除）が完走すると、登録済みの行を両世代とも取り逃す窓がある。移送の宛先は（巻き戻し中を含め）常に active なので、再プローブ1回でこの窓は閉じる。**リセット依頼はこの順序でヒットした世代の bucket で依頼一式（窓の判定・行の解決・発行・イベント行）を完結させ、どの世代にもヒットしなければ active 世代で完結させる** — 未移送の利用者の依頼が previous 側に、未登録宛の依頼が active 側に落ち、4ケースの一様性（同じ bucket の中で1トランザクション）はどの世代でも保たれる。**ローテーション中に限り、この世代プローブの回数差（active でヒット = 1回 / それ以外 = 2回）が窓の外で観測できる時間側の残差になる** — 受容し、[rotation/index.md](../rotation/index.md)「受容した残余」に列挙する。機構の検証は TC-keyRotation-035 / 036 / 040 が担う
+- **予約の書き込み（3箇所）には2つの規約が掛かる**（正本は [rotation/index.md](../rotation/index.md)）— (i) **予約の世代ガード**: 自 bucket の写像世代が鍵コミットメントの active 世代と一致しなければ拒否する（保存済みの世代つき座標を再駆動する saga が previous 世代へ行を作る経路を塞ぐ。`previousCount = 0` の恒久性の成立条件）。(ii) **退役証明の無効化**: 予約行を書く同じトランザクションで、増えた行が属する世代の `rotation_checkpoints` 行を削除する
 - **OCC の `version` を持たない。** 書き込みはすべて `operation_id` / `change_state` / `status` / `saga_committed` を条件に含む CAS で直列化されており、同じ行に対する「読んで判断して書く」がリクエストを跨がない。汎用の OCC を重ねると CAS 条件と `version` のどちらが権威かが二重になる。**したがって `CredentialMappingRepository` は `ExpectedVersion` を取らない**（domains/identity.md）
 - 検証材料の照合そのものはこの表を読むアダプターでは行わない。計算は `PasswordHasher` が担い、実行位置はトランザクションの外である
 
@@ -780,7 +782,7 @@ DO ごとのメタ情報。単一行。
     - 隔離行の再駆動が**有効なリンクを届けられるのはリセットトークンが TTL 内のときだけ**である。`quarantined` は恒久保持なので、DLQ 側の運用値の制約に相当する束縛を置けない（束縛の相手は operator の反応時間であって設定値ではない）。TTL を過ぎてからの再駆動は送信材料 RPC が `nothing-to-send` を返し、利用者側の復旧は窓が明けてからの再依頼になる。**これは窓の運用値と同じ「外側の注記」であり、配送の運用値の制約2本（`jobs` の prune の項 / async/index.md「運用値の制約」）の「2本で全数」を開かない**（縛る対象が設定値ではなく operator の反応時間なので、3本目の不等式としては書けない）
 - **`key_generation` の読み手は診断である** — 索引にも `claimWindow` の述語にも現れない（世代は既に `window_key` へ畳み込まれているので PK にも入らない）。運用者が「どの写像鍵世代で導かれた行か」を判別するために持つ。旧世代の行は誰にも引かれないまま `expires_at` で掃除されるので、**世代を述語にした一括削除は置かない**
   - **写像鍵の世代が進むと、同じ canonical・同じ時間窓でも `window_key` が別値になる**ので、同じ窓に2世代の行が併存し、**その窓のスロットルが一度だけリセットされる** — 新世代側の `claimWindow` が `true` を返し、未使用トークンの全置換（= 利用者の手元のリンクが死ぬ）と2通目のメールが起きうる。**これを許容する。** ローテーションは operator 起動の稀事象で、窓は分オーダー、破れは世代の前進1回ぶんに限られる一方、世代跨ぎの探索を `claimWindow` の契約へ入れると旧世代キーの再導出をアダプターへ要求することになり、釣り合わない
-  - **世代を進める主体は #44（写像鍵のローテーション）である。** `rotate-encryption` はメール暗号鍵の世代を進めるジョブであり、この列は動かさない
+  - **世代を進める主体は写像鍵のローテーション（[rotation/index.md](../rotation/index.md)）である。** `rotate-encryption` はメール暗号鍵の世代を進めるジョブであり、この列は動かさない
 - **行は依頼回数ではなく窓の数に比例して増える。** ただし**未登録アドレス宛の依頼でも行が増える**ので、**掃除が追いつかない、または窓の中で distinct なアドレスが大量に撒かれると** 10 GB 上限へ向かって伸び続ける（`requestPasswordReset` は未認証で叩け、窓キーは canonical ごとに独立なので、**canonical 単位のスロットルは異なるアドレスを撒く経路を抑止しない**）
   - **逼迫の影響はこの bucket に写像を持つ全ユーザーへ及ぶ。** Identity Directory DO は bucket 共有であり、逼迫した DO は書き込みだけが失敗するので、**同じ bucket の他ユーザーの新規登録・クレデンシャル変更・リセット依頼が巻き添えで止まる**（User Data DO の 10 GB と違い、単独ユーザーに閉じた話ではない）。発信元単位のレート制限は transport 境界の責務であり、本ファイルの範囲外である（#38 / #51）
 - OCC の `version` は持たない（非集約ストア）
@@ -809,11 +811,11 @@ User Data DO 側と**同じ13列・同じインデックス・同じ規則**で�
 | `last_conflict_at` | INTEGER | nullable |
 | `last_conflict_credential_id` | TEXT | nullable |
 
-- **置換キー（PK）は (`rotation_kind`, `bucket_index`, `generation`) である。** 記録は置換で行う
-- 衝突の3列（`conflict_count` / `last_conflict_at` / `last_conflict_credential_id`）は `rotation_kind = 'remap'` の行だけが使う。移送は `jobs` 行も `operations` 行も持たないので、`terminal_reason` を記録先にできないためである
+- **置換キー（PK）は (`rotation_kind`, `bucket_index`, `generation`) である。** 記録は置換で行う。**置換に加えて、行の削除がある** — 写像行を増やす書き込み（予約 / import / `rotate-encryption` の書き換え）が「退役証明の無効化」として、増えた行の属する世代の checkpoint 行を同じトランザクションで消す（契機の正本は [rotation/index.md](../rotation/index.md)）。`rotationCheckpointStore` は置換と削除の両方の口を持つ
+- 衝突の3列（`conflict_count` / `last_conflict_at` / `last_conflict_credential_id`）は `rotation_kind = 'remap'` の行だけが使う。移送は `jobs` 行も `operations` 行も持たないので、`terminal_reason` を記録先にできないためである。**値はそのチャンクでの再検出数の snapshot であり、累積しない**（衝突行は解消されるまで毎チャンク再検出される。正本は [rotation/index.md](../rotation/index.md)）
 - OCC の `version` は持たない
-- **書き込み口は UoW コンテキストの `rotationCheckpointStore` だけである。** 書き手は2つで、写像鍵の移送（`remap`）とメール暗号鍵の再暗号化（`rotate-encryption`）である
-- **記録の契機と読み方、およびローテーションの手順そのものは #44 が決める。** 本ファイルは列と用途までを定める
+- **書き込み口は UoW コンテキストの `rotationCheckpointStore` だけである。** 書き手は2群 — **snapshot 置換を書く2つ**（写像鍵の移送 `remap` とメール暗号鍵の再暗号化 `rotate-encryption`）と、**退役証明の無効化として行を削除する側**（写像行を増やす書き込み = 予約 / import / `rotate-encryption` の書き換え。契機の正本は [rotation/index.md](../rotation/index.md)）— である
+- **記録の契機（各チャンク完了トランザクションでの snapshot 置換）・読み方（`rotation_kind` で絞った全 bucket × `previous_count = 0` の退役条件）・ローテーションの手順そのものの正本は [rotation/index.md](../rotation/index.md) である。** 本ファイルは列と用途までを定める
 
 ### _meta（Identity Directory DO）
 
@@ -910,7 +912,7 @@ User Data DO 側と同じ2列（`schema_version` / `self_locator`）。違うの
 
 ## operator 専用 maintenance 経路
 
-ジョブが一様な終端（`terminal_reason` + `poison`）に達したときのエスカレーション先として、**operator 専用の maintenance 経路が存在する**。`purge-user-mappings`（退会の最後の砦）と `cancel-reservation`（新規登録の予約の取り消し）の2つで、どちらも `jobs.kind` の11種には入らない（ジョブではなく RPC である）。診断用の `read-schema-version` / `list-bucket-user-ids` と、`rotate-encryption` の起動（全数表が名指しする唯一の投入点）も同じ経路に属する。**行を書く経路には「Alarm の多重化」の張り直しの規約がそのまま掛かる** — `rotate-encryption` の起動も `requeue-quarantined-event` の再駆動（後述）も、そのトランザクションのあとに4本の min の合成で `setAlarm` を張る。**読みしかしないエントリ**（`read-schema-version` / `list-bucket-user-ids` / `list-quarantined-events`）**は行を増やさないので張らない。** **到達制御・監査ログ・運用手順の実体は #38 が定める。**
+ジョブが一様な終端（`terminal_reason` + `poison`）に達したときのエスカレーション先として、**operator 専用の maintenance 経路が存在する**。`purge-user-mappings`（退会の最後の砦）と `cancel-reservation`（新規登録の予約の取り消し）の2つで、どちらも `jobs.kind` の11種には入らない（ジョブではなく RPC である）。診断用の `read-schema-version` / `list-bucket-user-ids` と、`rotate-encryption` の起動（全数表が名指しする唯一の投入点）も同じ経路に属する。**写像鍵ローテーションの4エントリ（`remap-chunk` / `import-remapped-mappings` / `record-remapped-locator` / `read-rotation-checkpoint`）も同じ経路に属し、ガードと手順の正本は [rotation/index.md](../rotation/index.md) である** — `record-remapped-locator` だけは宛先が User Data DO で、残る3つは Identity Directory bucket 宛である。**4エントリはいずれも `jobs` / `outbox_events` の実行可能な行を増やさないので、Alarm の張り直しの射程に入らない**（`rotate-encryption` の起動との違いはここにある）。**行を書く経路には「Alarm の多重化」の張り直しの規約がそのまま掛かる** — `rotate-encryption` の起動も `requeue-quarantined-event` の再駆動（後述）も、そのトランザクションのあとに4本の min の合成で `setAlarm` を張る。**読みしかしないエントリ**（`read-schema-version` / `list-bucket-user-ids` / `list-quarantined-events` / `read-rotation-checkpoint`）**は行を増やさないので張らない。** **到達制御・監査ログ・運用手順の実体は #38 が定める。**
 
 **`outbox_events` の `quarantined` に対する導線も同じ経路に属する** — `list-quarantined-events`（一覧）と `requeue-quarantined-event`（`pending` へ戻す再駆動）である。**どちらも `jobs.kind` にも `event.type` にも入らない**（ジョブでもイベントでもなく RPC である）。**consumer 側の失敗の導線はここではなく DLQ ハンドラである**（責務分界は「Queue に入る前か後か」の1本。async/index.md）。
 
@@ -1011,3 +1013,5 @@ account.caller_token        ──→ credential_mappings.caller_token（同じ�
 | bucket 内の `userId` 列挙（運用の診断経路） | `cm_user_idx` |
 | スロットル窓の判定と計上（`claimWindow`） | `reset_request_windows` の PK (`window_key`) |
 | 隔離イベントの一覧（`list-quarantined-events`。`completed_at` 昇順・件数上限） | `outbox_completed_idx`（`status='quarantined'` の等値 + `completed_at` 順。**この順序は宣言済みの索引で解けてソートが要らない** — 「operator 専用 maintenance 経路」。prune 専用の部分索引へ縮めるとこの経路が解けなくなる） |
+| 写像鍵の移送の走査（`remap-chunk` の `credentialId` 昇順 + 開始位置） | `cm_credential_id_uq` |
+| 移送の残行数集計（`previousCount`）と `rotate-encryption` の残件走査（`encryption_generation ≠ active`） | **全走査（受容）** — `≠` 述語と COUNT に効く索引を張らず、bucket の行数に比例するコストをチャンクごとに1回受け入れる。どちらの述語も自己消尽する（行は移送・書き換えで減る）ので収束は保たれ、コストはチャンクサイズの運用値（#38）の材料に含める |

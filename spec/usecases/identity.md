@@ -262,7 +262,7 @@ IdP との認証フロー（リダイレクト・トークン交換・メール�
 5. **認証情報側**で検証材料を新しいものへ差し替え、そのクレデンシャル宛の未使用トークンをすべて無効化する（同一トランザクション。`beginCredentialChange`）
 6. **ユーザー単位設定側**で、同じトランザクションの中で次を行う:
    1. `AccountStore.advanceSessionEpoch()` で**セッションの世代を進める**（既存セッションは次のリクエストで失効する。**リセットは侵害からの復旧手順なので、侵害者のセッションをここで切る**）
-   2. `CredentialLocatorStore.advanceCredentialVersion(credentialId)` で対象クレデンシャルの世代を進める（認証情報側の値と揃え、到達性検査が通り続けるようにする）
+   2. `CredentialLocatorStore.advanceCredentialVersion(credentialId)` で対象クレデンシャルの世代を進める（**進めた後の値が返り、手順7の昇格（`promoteVerifier`）は認証情報側の `credentialVersion` をこの戻り値へ揃える** — 版の採番を単一カウンタに線形化するため。domains/identity.md。到達性検査が通り続けるようにする）
    3. `AccountStore.advanceResetVersion()` で**リセット世代を進める**。戻り値は**前進後**の値なので、失効の射程となる前進前の値はそこから導く（**`AccountStore.find()` で読み直さない** — 読み直しと前進を分けると並行実行で射程がずれる。domains/identity.md）
    4. `AiClientConnectionRepository.listByUserId()` から `status: "active"` かつ `createdAtResetVersion` が前進前の値と等しい接続を絞り、対象ごとに `findById` → `AiClientConnection.revoke` → `AiClientConnectionRepository.save` を同じトランザクションで実行する。**条件付き一括失効の専用メソッドは置かない** — 対象は前回のリセット完了以降に作られた分だけで件数が小さいためである
 7. 認証情報側で新しい検証材料を正本へ昇格させる（`promoteVerifier`）
@@ -308,7 +308,7 @@ IdP との認証フロー（リダイレクト・トークン交換・メール�
 3. `container.passwordHasher.verify(currentPlainPassword, verifier)` で現在パスワードを照合する（計算は Durable Object の外）。不一致は `ValidationError("CURRENT_PASSWORD_MISMATCH")`。**照合の失敗はログイン失敗と同じ回数カウンタ（`failedAttempts` と `nextAttemptAllowedAt`）を進める**（認証済み経路でも総当たりの足場にさせない）。**試行が制限されている間は検証材料を渡さず、明示的に拒否する**（未認証のログイン経路と違い、認証済み経路では制限中であることを隠さない）
 4. `container.passwordHasher.hash(newPlainPassword)` で新しい `PasswordHash` を得る
 5. **認証情報側**で検証材料を差し替え、そのクレデンシャル宛の未使用トークンをすべて無効化する（同一トランザクション。`beginCredentialChange`）
-6. **ユーザー単位設定側**で、同じトランザクションの中で `AccountStore.advanceSessionEpoch()` により**セッションの世代を進め**、`CredentialLocatorStore.advanceCredentialVersion(credentialId)` で対象クレデンシャルの世代を進める（既存セッションは次のリクエストで失効する）
+6. **ユーザー単位設定側**で、同じトランザクションの中で `AccountStore.advanceSessionEpoch()` により**セッションの世代を進め**、`CredentialLocatorStore.advanceCredentialVersion(credentialId)` で対象クレデンシャルの世代を進める（**進めた後の値が返り、手順7の昇格はこの戻り値へ揃える** — domains/identity.md。既存セッションは次のリクエストで失効する）
 7. 認証情報側で新しい検証材料を正本へ昇格させる（`promoteVerifier`）
 
 **手順5〜7は2つの物理境界をまたぐ。** 中間状態のあいだは旧新どちらのパスワードでもログインできず、前進不能が確定した場合は一様な終端（記録を残して運用へエスカレーションする）に落ちる。**終端の具体的な手順は [#45](https://github.com/tuanemuy/fog/issues/45) が定める。** **`resetVersion` は進めず、AI クライアント接続も失効しない**（パスワードの変更が連携の取り消し意思を意味しないため。domains/identity.md）

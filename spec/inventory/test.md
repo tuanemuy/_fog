@@ -1,10 +1,10 @@
 # Inventory — test
 
-生成元: spec/testcases/（最終同期: 2026-08-06）
+生成元: spec/testcases/（最終同期: 2026-08-10）
 
 testcases 側にテストケース ID の記載はないため、全行 `TC-{テストケースファイルの slug}-{連番3桁}` で新規採番した。**slug はファイル名の basename である** — 多くはユースケース名と一致するが、`post_memo` / `recent_memos` / `update_memo` のようにユースケース名ではないものも、`outboxDelivery` のようにどのユースケースにも属さないものもある。連番は**採番時の**テーブルの行順（`spec/testcases/{パス}` 内の上から下）に対応する。定義場所の `#L{n}` は当該テストケース行の行番号（Read の offset で直接開ける）。
 
-`spec/testcases/async/` は**ユースケースではなくカテゴリーに対応するディレクトリ**であり、対応先は `spec/async/index.md`（DO ローカル Outbox の配送機構）である。
+`spec/testcases/async/` と `spec/testcases/rotation/` は**ユースケースではなくカテゴリーに対応するディレクトリ**であり、対応先はそれぞれ `spec/async/index.md`（DO ローカル Outbox の配送機構）と `spec/rotation/index.md`（鍵ローテーション）である。
 
 **ID の欠番規約**: 削除したケースの連番は欠番のまま残し、後続を繰り上げない。**本台帳は見出しを持たない単一の表である** — 新設は同じ slug の行群の末尾に append し（新しい slug は表全体の末尾に append する）、新しい表を設けない。連番が飛んでいるのは意図した欠番であり、詰めると #10 / #13 が参照する ID が別のケースを指すようになる（`spec/inventory/domain.md` の `DOM-*` にも同じ規約が掛かる）。したがって**連番と現在の行順は一致しないことがある** — 位置の権威は `#L{n}` である。
 
@@ -886,3 +886,43 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-outboxDelivery-026 | 同じ起床で claim した行の owner_token の相異 | spec/testcases/async/outboxDelivery.md#L34 | 同じ起床で claim された2行以上の owner_token が互いに異なり（重複0件）、長さが 128 bit 以上で、起床をまたいでも同じ値が現れなければ PASS。生成源（暗号論的乱数由来・時刻や連番や DO 識別子から導かない）は実行時に判定できないので PASS 条件に含めず、実装レビューの確認項目とする |
 | TC-outboxDelivery-027 | owner_token が NULL の行への送信材料 RPC | spec/testcases/async/outboxDelivery.md#L35 | INSERT 直後または上限未到達の失敗で pending へ戻った直後の owner_token が NULL の行に対して、owner_token を伴わない（null の）RPC を打つと nothing-to-send が返れば PASS。行側が NULL の照合は引数の値にかかわらず不一致であり（password_reset_tokens.change_auth_token と同じ規則）、null === null を一致として通す実装は落ちる。引数側の欠落・空文字・規定長（128 bit）未満も照合前に不一致とする |
 | TC-outboxDelivery-028 | 行を増やしたあとの setAlarm（投入経路ごと） | spec/testcases/async/outboxDelivery.md#L36 | 終端行しか残っておらず deleteAlarm() 済みの DO に対し、(a) enqueueEvent / (b) enqueueJob / (c) migration ゲートによる reindex・migrate-bulk の投入（alarm() ではない RPC エントリ）の**どの経路でも**、その書き込みのあと4本の min の合成で setAlarm が張られ、外から起こさなくても次の起床でその行が処理されれば PASS（TC-outboxDelivery-016 の裏返し）。(c) はユースケースの enqueueJob を通らないので、投入口の側にだけ規約を掛けた実装は (a)(b) で通り (c) で落ちる。張った位置（同期ゲートの外）そのものは実行時に判定できないので PASS 条件に含めず、実装レビューの確認項目とする |
+| TC-keyRotation-001 | 注入鍵のコミットメント照合 | spec/testcases/rotation/keyRotation.md#L9 | 偽の鍵・世代・bucketCount・役割入れ替えのどれでも remap-chunk / import が拒否され（照合は役割を含む4点）、previous 鍵の所持を認可材料にする分岐が無ければ PASS |
+| TC-keyRotation-002 | 移送元の世代ガード | spec/testcases/rotation/keyRotation.md#L10 | 自 bucket の世代 ≠ 注入 previous 世代の remap-chunk が拒否されれば PASS |
+| TC-keyRotation-003 | import の自己検証 | spec/testcases/rotation/keyRotation.md#L11 | 復号 + HMAC 再計算が行の hmac・自 bucket index と一致しない行が受け入れられなければ PASS |
+| TC-keyRotation-004 | 直列化ガード（移送側） | spec/testcases/rotation/keyRotation.md#L12 | 暗号 previous あり / encryptionGeneration ≠ active の行あり / 非 done の rotate-encryption ありのいずれでも remap-chunk が拒否されれば PASS |
+| TC-keyRotation-005 | 直列化ガード（暗号側） | spec/testcases/rotation/keyRotation.md#L13 | コミットメントに previous 写像世代がある間 rotate-encryption の起動が拒否されれば PASS |
+| TC-keyRotation-006 | 通常行の移送順序 s3（先行記録）→s4（import）→s5（削除） | spec/testcases/rotation/keyRotation.md#L14 | hmac / generation だけが新しく、credentialId / callerToken 非再採番・credentialVersion 不変・新世代 locator の先行 upsert・旧世代 locator 残置なら PASS |
+| TC-keyRotation-007 | s5 のトークン同時削除と s6 の checkpoint | spec/testcases/rotation/keyRotation.md#L15 | 移送元削除と同じ transactionSync で当該 credentialId のトークン行が全削除され、チャンク末尾に snapshot 置換の checkpoint（previousCount = 見送り含む残行数）が書かれれば PASS |
+| TC-keyRotation-008 | s1 の行ローカル見送り | spec/testcases/rotation/keyRotation.md#L16 | reserved / changeState 非 NULL の行が読み出し時点で見送られ複製も作られなければ PASS |
+| TC-keyRotation-009 | s3 の locator 実在検査による見送り | spec/testcases/rotation/keyRotation.md#L17 | locator 0件または非 active アカウントで s3 が見送りを返し、複製を作らずに移送元が残れば PASS（削除進行中の印なしで #34 R8 B-001 が閉じる） |
+| TC-keyRotation-010 | SSO 解除との競合 | spec/testcases/rotation/keyRotation.md#L18 | 逆引き削除直後の移送が複製を残さず、deleteMapping の全世代発行で孤児の写像がどの世代にも残らなければ PASS |
+| TC-keyRotation-011 | 移送先に着地した中間状態の保護 | spec/testcases/rotation/keyRotation.md#L19 | 移送先の changeState pending がそのまま正本になり（破棄という操作が無い）、再実行では述語1が上書きを0行で拒否し、saga が移送先で完走すれば PASS |
+| TC-keyRotation-012 | 正本判定 (c) — 移送元が新しい | spec/testcases/rotation/keyRotation.md#L20 | 述語1の CAS で移送先が上書きされ移送元が消えれば PASS（「行があれば書かない」実装は落ちる） |
+| TC-keyRotation-013 | 正本判定 (d) — 冪等な再実行 | spec/testcases/rotation/keyRotation.md#L21 | 中断からの再実行が1回実行と同じ終状態に収束すれば PASS |
+| TC-keyRotation-014 | 正本判定 (e) — userId 不一致の見送り | spec/testcases/rotation/keyRotation.md#L22 | 両側とも変更せず衝突3列に記録され、previousCount 非0で退役条件が成立しなければ PASS |
+| TC-keyRotation-015 | 述語2（s5）の 0行時は消さない | spec/testcases/rotation/keyRotation.md#L23 | 読み出し後に書き込みが入った移送元の行が残り、次チャンクで再評価されれば PASS |
+| TC-keyRotation-016 | 両在状態の login | spec/testcases/rotation/keyRotation.md#L24 | 通常の両在では通り、片側だけ変更完走直後は credentialVersion 照合で fail closed に落ち、収束後に通れば PASS |
+| TC-keyRotation-017 | 予約は active 世代のみ | spec/testcases/rotation/keyRotation.md#L25 | 移送開始後の新規登録・SSO 連携の予約が previous 世代に行を作らなければ PASS（previousCount = 0 の恒久性の根拠） |
+| TC-keyRotation-018 | 退役条件の判定 | spec/testcases/rotation/keyRotation.md#L26 | rotationKind で絞った対象世代の checkpoint が全 bucket × previousCount = 0 のときだけ成立し、encryption の完了記録を混ぜると誤成立する実装が落ちれば PASS |
+| TC-keyRotation-019 | rotate-encryption の記録と投入点 | spec/testcases/rotation/keyRotation.md#L27 | チャンク完了ごとの snapshot 置換・完了時 previousCount = 0・投入点が operator 起動だけ（移送側再投入なし）なら PASS |
+| TC-keyRotation-020 | 巻き戻しの対称性 | spec/testcases/rotation/keyRotation.md#L28 | 世代ロールを入れ替えた配布で同じ機構のまま逆向きに移送され、checkpoint が generation = g+1 で記録されれば PASS |
+| TC-keyRotation-021 | 余剰世代の locator 行の無害性 | spec/testcases/rotation/keyRotation.md#L29 | 旧世代 locator 行が残っても到達性・数え上げ・一覧の結果が変わらず、解除・退会の deleteByCredentialId が全世代を消せば PASS |
+| TC-keyRotation-022 | checkpoint の書き込み口と非露出 | spec/testcases/rotation/keyRotation.md#L30 | checkpoint が rotationCheckpointStore 経由のみで書かれ、ログ・terminalReason に canonical / HMAC / 鍵 / 復号結果が現れなければ PASS |
+| TC-keyRotation-023 | 濫用抑止カウンタと CAS 述語の独立 | spec/testcases/rotation/keyRotation.md#L31 | 移送窓中のカウンタ変動で述語1/2が外れず収束し、増分の欠落とロックアウト維持がスナップショット規則どおりなら PASS |
+| TC-keyRotation-024 | 削除の no-op 確定による追い越し複製の回収 | spec/testcases/rotation/keyRotation.md#L32 | 2世代退避時の no-op 削除が遅延再発行の後に確定し、追い越して着地した複製が実在削除されれば PASS（no-op 即確定・記録後置の実装は落ちる） |
+| TC-keyRotation-025 | 予約時点の canonical 暗号化と caller_token の書き込み | spec/testcases/rotation/keyRotation.md#L33 | 予約直後の行の暗号3列と caller_token が非 NULL で、復号結果が kind 別の canonical 形式・caller_token が account 側と一致すれば PASS |
+| TC-keyRotation-026 | 予約の世代ガード | spec/testcases/rotation/keyRotation.md#L34 | 保存済み座標の再駆動が previous 世代へ予約を書こうとしたとき拒否され、saga が一様な終端へ落ちて材料が保全されれば PASS |
+| TC-keyRotation-027 | 退役証明の無効化（行を増やす2経路） | spec/testcases/rotation/keyRotation.md#L35 | import と再活性化後の新規予約のどちらでも増えた行の世代の checkpoint が同一トランザクションで削除され、stale な previousCount = 0 の早期退役が不成立になれば PASS（rotate-encryption の書き換えチャンクも同じ規則） |
+| TC-keyRotation-028 | チャンク中断の fail safe | spec/testcases/rotation/keyRotation.md#L36 | 中断時に s6 の checkpoint が書かれず退役条件が成立せず、再実行が冪等に収束すれば PASS |
+| TC-keyRotation-029 | import ガード (iv) の単独検証 | spec/testcases/rotation/keyRotation.md#L37 | encryption_generation ≠ active の行が per-row で拒否され、他の行の受け入れが止まらなければ PASS |
+| TC-keyRotation-030 | 退役条件の N の基準世代（remap / encryption） | spec/testcases/rotation/keyRotation.md#L38 | remap の N が退役対象世代・encryption の N が active 写像世代の bucketCount で数えられ、取り違えた実装が落ちれば PASS |
+| TC-keyRotation-031 | スキュー中の同期予約の即時拒否 | spec/testcases/rotation/keyRotation.md#L39 | 利用者リクエスト内の予約が SystemError で返り poison が生じず、収束後の再試行が通れば PASS |
+| TC-keyRotation-032 | callerToken 照合の4形の見送り | spec/testcases/rotation/keyRotation.md#L40 | 不一致・NULL・空・規定長未満のどれでも「見送り」1値で返り、理由が分かれず複製も記録も生じなければ PASS |
+| TC-keyRotation-033 | import 世代ガード (ii) の単独拒否 | spec/testcases/rotation/keyRotation.md#L41 | active 世代でない bucket への import がエントリレベルの SystemError で拒否され、行が書かれなければ PASS |
+| TC-keyRotation-034 | 走査カーソルの前進と飢餓回避 | spec/testcases/rotation/keyRotation.md#L42 | afterCredentialId の反復で見送り行の壁を越えて移送が進み、カーソル喪失時も先頭からの再駆動で冪等に収束すれば PASS |
+| TC-keyRotation-035 | 2世代 lookup による未移送利用者のログイン | spec/testcases/rotation/keyRotation.md#L43 | active で外れて previous を引きログインが成立し、書き戻しがヒット行に着地すれば PASS（active のみの実装は落ちる） |
+| TC-keyRotation-036 | リセット依頼の完結先世代 | spec/testcases/rotation/keyRotation.md#L44 | 未移送は previous 側・未登録は active 側で依頼一式が完結し、どの世代でも4ケース一様性が保たれれば PASS |
+| TC-keyRotation-037 | rotate-encryption の条件付き UPDATE | spec/testcases/rotation/keyRotation.md#L45 | encryptionGeneration = 退役世代を条件に含む UPDATE が削除→再予約の窓で 0 行素通りし、新しい行を壊さなければ PASS |
+| TC-keyRotation-038 | s4 読み直しと旧材料短窓の受容観測 | spec/testcases/rotation/keyRotation.md#L46 | 読み直し後の in-flight 着地では受容残余どおり phase 2 で閉じ、読み直しを省いた実装が落ちれば PASS |
+| TC-keyRotation-039 | record の全行最大に対する単調非減少 | spec/testcases/rotation/keyRotation.md#L47 | s1〜s3 間の advance 割り込みで新世代行が v+1 で作られ、世代間の版分岐が生じなければ PASS |
+| TC-keyRotation-040 | 両世代空振り時の active 再プローブ | spec/testcases/rotation/keyRotation.md#L48 | プローブ間の移送完走でも再プローブが移送済み行にヒットし、登録済み利用者が未登録扱いにならなければ PASS |

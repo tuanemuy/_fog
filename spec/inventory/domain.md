@@ -1,6 +1,6 @@
 # Inventory — domain
 
-生成元: spec/domains/（最終同期: 2026-08-06）
+生成元: spec/domains/（最終同期: 2026-08-10）
 
 ## identity
 
@@ -42,8 +42,8 @@
 | DOM-identity-039 | AccountStore.advanceSessionEpoch | spec/domains/identity.md#AccountStore | セッションの世代を1つ進める。**進める操作は4つだけ**（パスワード変更 / リセット完了 / SSO 連携の解除 / 退会）で、**SSO 連携の追加では進めない**。既存セッションは次のリクエストで失効する |
 | DOM-identity-040 | AccountStore.advanceResetVersion | spec/domains/identity.md#AccountStore | リセット世代を1つ進め、**進めた後の値を返す**。失効の射程となる前進前の値はこの戻り値から導き、**`find()` で読み直さない**（読み直しと前進を分けると並行実行で射程がずれる）。**リセットの完了だけで進む**（通常のパスワード変更・SSO の連携と解除では進めない）。`sessionEpoch` で代用しない |
 | DOM-identity-041 | CredentialLocatorStore.list / findByCredentialId | spec/domains/identity.md#CredentialLocatorStore | 保有クレデンシャルの逆引き（`credentialId` / `kind` / 不透明な写像材料 / `credentialVersion` / `usableForLogin` / `label`）。**ログインの到達性検査の権威**であり、**照合は `credentialId` だけを見て写像材料の世代を含めない**。原本も検証材料も持たない |
-| DOM-identity-042 | CredentialLocatorStore.record | spec/domains/identity.md#CredentialLocatorStore | upsert。既存があれば `credentialVersion` / `usableForLogin` / `label` を上書きする。**`credentialVersion` は `credentialId` 単位で単調非減少**（引数と既存の最大値のうち大きいほう）。**既存行があれば何もしない no-op にしてはならない**（記録が空振りすると到達性検査が利用者を締め出す） |
-| DOM-identity-043 | CredentialLocatorStore.advanceCredentialVersion | spec/domains/identity.md#CredentialLocatorStore | その `credentialId` の `credentialVersion` を1つ進める。**その credential のすべての行に同時に効く**（1つだけ更新すると認証情報側との食い違いが残る） |
+| DOM-identity-042 | CredentialLocatorStore.record | spec/domains/identity.md#CredentialLocatorStore | upsert。既存があれば `credentialVersion` / `usableForLogin` / `label` を上書きする。**`credentialVersion` は `credentialId` 単位で単調非減少 — 引数と、同じ `credentialId` の全行（対象行だけではない）の既存最大値のうち大きいほうを書き、この規則は新規行の作成にも掛かる**（掛けないと世代間で版が分岐する）。**既存行があれば何もしない no-op にしてはならない**（記録が空振りすると到達性検査が利用者を締め出す） |
+| DOM-identity-043 | CredentialLocatorStore.advanceCredentialVersion | spec/domains/identity.md#CredentialLocatorStore | その `credentialId` の `credentialVersion` を1つ進め、**進めた後の値を返す**（認証情報側の昇格はこの戻り値へ揃える）。**その credential のすべての行に同時に効く**（1つだけ更新すると認証情報側との食い違いが残る） |
 | DOM-identity-044 | CredentialLocatorStore.deleteByCredentialId | spec/domains/identity.md#CredentialLocatorStore | その `credentialId` の行をすべて消す。「無ければ成功」の冪等操作。SSO 連携の解除・退会が使う（消す前に写像材料を控える。消した後は認証情報側の行へ辿り着けない） |
 | DOM-identity-045 | EventId 値オブジェクト | spec/domains/identity.md#共通の契約 | 不透明な非空文字列。形式（UUIDv7 等）は `IdGenerator` の責務であり、**ドメインは形式を知らず採番もしない**（採番するのはアプリケーション層の UoW 実装） |
 | DOM-identity-046 | イベント draft の契約 | spec/domains/identity.md#共通の契約 | `{ type, payload, occurredAt, aggregateId }`。**`EventId` を持たない** — ドメインは identity-less な draft を返し、UoW 実装が採番して付ける。`occurredAt` は引数で受けた `now` を使い、ドメインは時計にも `IdGenerator` にも触らない。**payload に PII と再利用可能な秘密を載せない** |

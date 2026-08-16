@@ -1,10 +1,10 @@
 # Inventory — test
 
-生成元: spec/testcases/（最終同期: 2026-08-10）
+生成元: spec/testcases/（最終同期: 2026-08-16）
 
 testcases 側にテストケース ID の記載はないため、全行 `TC-{テストケースファイルの slug}-{連番3桁}` で新規採番した。**slug はファイル名の basename である** — 多くはユースケース名と一致するが、`post_memo` / `recent_memos` / `update_memo` のようにユースケース名ではないものも、`outboxDelivery` のようにどのユースケースにも属さないものもある。連番は**採番時の**テーブルの行順（`spec/testcases/{パス}` 内の上から下）に対応する。定義場所の `#L{n}` は当該テストケース行の行番号（Read の offset で直接開ける）。
 
-`spec/testcases/async/` と `spec/testcases/rotation/` は**ユースケースではなくカテゴリーに対応するディレクトリ**であり、対応先はそれぞれ `spec/async/index.md`（DO ローカル Outbox の配送機構）と `spec/rotation/index.md`（鍵ローテーション）である。
+`spec/testcases/async/` と `spec/testcases/rotation/` と `spec/testcases/recovery/` は**ユースケースではなくカテゴリーに対応するディレクトリ**であり、対応先はそれぞれ `spec/async/index.md`（DO ローカル Outbox の配送機構）と `spec/rotation/index.md`（鍵ローテーション）と `spec/recovery/index.md`（cross-DO saga の終端と自動回収）である。
 
 **ID の欠番規約**: 削除したケースの連番は欠番のまま残し、後続を繰り上げない。**本台帳は見出しを持たない単一の表である** — 新設は同じ slug の行群の末尾に append し（新しい slug は表全体の末尾に append する）、新しい表を設けない。連番が飛んでいるのは意図した欠番であり、詰めると #10 / #13 が参照する ID が別のケースを指すようになる（`spec/inventory/domain.md` の `DOM-*` にも同じ規約が掛かる）。したがって**連番と現在の行順は一致しないことがある** — 位置の権威は `#L{n}` である。
 
@@ -77,8 +77,10 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-changePassword-018 | 旧パスワード照合失敗のカウント | spec/testcases/identity/changePassword.md#L24 | 照合失敗が failedAttempts を進めれば PASS（ログイン失敗と同じカウンタ） |
 | TC-changePassword-019 | nextAttemptAllowedAt 未到達の明示拒否 | spec/testcases/identity/changePassword.md#L25 | ValidationError("TOO_MANY_ATTEMPTS") で明示的に拒否され（ダミー材料へ倒さない）、検証材料が差し替わらなければ PASS |
 | TC-changePassword-020 | 照合成功でのカウンタリセット | spec/testcases/identity/changePassword.md#L26 | failedAttempts が 0 に戻れば PASS |
-| TC-changePassword-021 | 前進不能時の終端 | spec/testcases/identity/changePassword.md#L27 | 一様な終端に落ち記録が残り運用へエスカレーションされれば PASS（手順は #45） |
+| TC-changePassword-021 | 前進不能時の終端 | spec/testcases/identity/changePassword.md#L27 | 一様な終端に落ちて記録が残り、そのうえで pending 残渣が巻き戻されて（pendingVerifier / changeState / changeOrigin が null 復帰し旧検証材料が正本のまま残る）原則旧パスワードでの変更やり直しが通れば PASS（ユーザー単位設定側の更新コミット後に巻き戻った窓だけは版照合で拒否され、リセットの依頼1回で回復する） |
 | TC-changePassword-022 | credentialVersion の前進 | spec/testcases/identity/changePassword.md#L28 | 完走後に新パスワードでログインでき、locator 側の credentialVersion が認証情報側と一致して到達性検査を通れば PASS |
+| TC-changePassword-023 | advanced 残渣は巻き戻さない | spec/testcases/identity/changePassword.md#L29 | 終端モードへ入らずその場で poison + terminal_reason に落ち、mapping 行が advanced のまま残れば PASS（巻き戻す実装は版照合を外して新しい締め出しを作る） |
+| TC-changePassword-024 | 後勝ちで差し替わった行の巻き戻し抑止 | spec/testcases/identity/changePassword.md#L30 | 巻き戻しの CAS が operationId の一致を含み 0 行になって何も書かず done になり、新しい依頼の pendingVerifier が残れば PASS |
 | TC-changeTrashRetentionDays-001 | 変更の正常系 | spec/testcases/identity/changeTrashRetentionDays.md#L7 | trashRetentionDays 更新・version+1 で void 正常終了なら PASS |
 | TC-changeTrashRetentionDays-002 | 最小値1境界 | spec/testcases/identity/changeTrashRetentionDays.md#L8 | retentionDays:1 で正常更新されれば PASS |
 | TC-changeTrashRetentionDays-003 | 0 指定 | spec/testcases/identity/changeTrashRetentionDays.md#L9 | BusinessRuleError(InvalidTrashRetentionDays)・設定不変なら PASS |
@@ -115,9 +117,10 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-executePasswordReset-017 | 中間状態でのログイン | spec/testcases/identity/executePasswordReset.md#L23 | changeState が null でない間は旧新どちらのパスワードでもログインできなければ PASS |
 | TC-executePasswordReset-018 | sessionEpoch の前進 | spec/testcases/identity/executePasswordReset.md#L24 | 完了前に確立していた別セッションが次のリクエストで失効すれば PASS |
 | TC-executePasswordReset-019 | resetVersion 前進による自動失効 | spec/testcases/identity/executePasswordReset.md#L25 | 前回のリセット完了以降に作られた接続だけが revoked になれば PASS |
-| TC-executePasswordReset-020 | 前進不能時の終端 | spec/testcases/identity/executePasswordReset.md#L26 | 一様な終端に落ち記録が残り運用へエスカレーションされれば PASS（手順は #45） |
+| TC-executePasswordReset-020 | 前進不能時の終端 | spec/testcases/identity/executePasswordReset.md#L26 | 一様な終端に落ちて記録が残り、そのうえで pending 残渣が巻き戻されて changeState が null 復帰し、リセットの再依頼が通れば PASS（巻き戻しは changeOrigin で分岐しない） |
 | TC-executePasswordReset-021 | credentialVersion の前進 | spec/testcases/identity/executePasswordReset.md#L27 | 完走後に新パスワードでログインでき、locator 側の credentialVersion が認証情報側と一致して到達性検査を通れば PASS |
 | TC-executePasswordReset-022 | 完了画面の認証文脈 | spec/testcases/identity/executePasswordReset.md#L28 | 出力の userId で新しいセッションが確立され、再ログインを挟まずに P-03 の必須導線を実行できれば PASS |
+| TC-executePasswordReset-023 | advanced 残渣の恒久原因下の脱出経路 | spec/testcases/identity/executePasswordReset.md#L29 | ログインは新旧どちらも通らず、リセット再依頼は通ってトークン発行・メール送達まで進むが新しい手続きも同じ地点で止まり、復旧が operator の原因（容量）解消だけであること（解消後はリセット再依頼1回で自力回復）が確認できれば PASS |
 | TC-getCurrentUser-001 | メールのクレデンシャルのみのアカウント | spec/testcases/identity/getCurrentUser.md#L7 | userId/email/credentials/trashRetentionDays が返り credentials が {credentialId, kind, label, usableForLogin} の4フィールドなら PASS |
 | TC-getCurrentUser-002 | SSO+メールのクレデンシャル集合 | spec/testcases/identity/getCurrentUser.md#L8 | credentials に2件返り kind:"sso" の label が provider 名なら PASS |
 | TC-getCurrentUser-003 | 検証材料の非露出 | spec/testcases/identity/getCurrentUser.md#L9 | 出力 DTO に検証材料が含まれず credentialId は含まれれば PASS |
@@ -144,7 +147,8 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-linkSsoCredential-013 | ユーザー不在 | spec/testcases/identity/linkSsoCredential.md#L19 | NotFoundError("USER_NOT_FOUND") なら PASS |
 | TC-linkSsoCredential-014 | OCC 競合 | spec/testcases/identity/linkSsoCredential.md#L20 | ConflictError("OPTIMISTIC_LOCK_FAILURE") で連携されなければ PASS |
 | TC-linkSsoCredential-015 | save DB 例外 | spec/testcases/identity/linkSsoCredential.md#L21 | SystemError でユーザー単位設定側がロールバックされ、別境界の予約は巻き戻らなければ PASS |
-| TC-linkSsoCredential-016 | 前進不能時の終端 | spec/testcases/identity/linkSsoCredential.md#L22 | 一様な終端に落ち記録が残り運用へエスカレーションされれば PASS（手順は #45） |
+| TC-linkSsoCredential-016 | 前進不能時の終端 | spec/testcases/identity/linkSsoCredential.md#L22 | 一様な終端に落ちて記録が残り、そのうえで退避座標の全世代へ取り消しが発行されて予約行と孤児写像が解放され、同じ SSO 主体で再連携が通れば PASS（targetLocators は空にされない） |
+| TC-linkSsoCredential-017 | 退会競合が終端モードより先 | spec/testcases/identity/linkSsoCredential.md#L23 | account が active でなければ終端モードへ入らず、operations に触れずジョブだけが done になれば PASS（phase を done へ倒す実装は退会側の引き取り述語から外れる） |
 | TC-listAiClientConnections-001 | 一覧の正常系 | spec/testcases/identity/listAiClientConnections.md#L7 | 全接続が connectedAt 降順で返り、各要素に必要フィールドが含まれれば PASS |
 | TC-listAiClientConnections-002 | 接続0件 | spec/testcases/identity/listAiClientConnections.md#L8 | 空配列が返れば PASS（エラーにしない） |
 | TC-listAiClientConnections-003 | revoked 混在の一覧 | spec/testcases/identity/listAiClientConnections.md#L9 | 失効済み接続も status:"revoked"・revokedAt 非 null で含まれれば PASS |
@@ -186,7 +190,8 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-registerOrLoginWithSso-009 | 同時初回サインインのレース | spec/testcases/identity/registerOrLoginWithSso.md#L15 | 予約獲得に敗北し ConflictError("SSO_IDENTITY_ALREADY_REGISTERED") なら PASS |
 | TC-registerOrLoginWithSso-010 | リポジトリ DB 例外 | spec/testcases/identity/registerOrLoginWithSso.md#L16 | SystemError・ロールバックなら PASS |
 | TC-registerOrLoginWithSso-011 | メール予約のみの敗北 | spec/testcases/identity/registerOrLoginWithSso.md#L17 | ConflictError("EMAIL_ALREADY_REGISTERED") となり User も SSO 主体側の予約も確定しなければ PASS |
-| TC-registerOrLoginWithSso-012 | 初期化前に中断した中間状態 | spec/testcases/identity/registerOrLoginWithSso.md#L18 | 中間状態のあいだは同じメール / SSO 主体で登録もログインもできず、前進不能の確定時に一様な終端へ落ちれば PASS |
+| TC-registerOrLoginWithSso-012 | 初期化前に中断した中間状態 | spec/testcases/identity/registerOrLoginWithSso.md#L18 | 中間状態のあいだは同じメール / SSO 主体で登録もログインもできず、前進不能の確定時に一様な終端へ落ち、そのうえで後始末がアカウント候補を放棄して2本の予約と孤児写像を解放し、同じメール / SSO 主体で登録をやり直せれば PASS |
+| TC-registerOrLoginWithSso-013 | 同一 bucket に同居した2行の解放 | spec/testcases/identity/registerOrLoginWithSso.md#L19 | 除外の述語が credentialId の一致であり同居2行の両方が解放されれば PASS（bucket 単位で除外する実装は2行目を取り残す） |
 | TC-registerWithPassword-001 | 登録の正常系 | spec/testcases/identity/registerWithPassword.md#L7 | 認証情報側でメールの予約を獲得したうえで User が version:0 で作成され userId が返れば PASS |
 | TC-registerWithPassword-002 | メール正規化 | spec/testcases/identity/registerWithPassword.md#L8 | trim・小文字化後のメールで登録されれば PASS |
 | TC-registerWithPassword-003 | メール形式不正 | spec/testcases/identity/registerWithPassword.md#L9 | BusinessRuleError(InvalidEmail)・ユーザー非作成なら PASS |
@@ -203,6 +208,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-registerWithPassword-014 | 同時登録レース | spec/testcases/identity/registerWithPassword.md#L20 | 予約獲得に敗北し ConflictError("EMAIL_ALREADY_REGISTERED") なら PASS |
 | TC-registerWithPassword-015 | hash 失敗 | spec/testcases/identity/registerWithPassword.md#L21 | SystemError・ユーザー非作成なら PASS |
 | TC-registerWithPassword-016 | UserSettingsRepository.insert DB 例外 | spec/testcases/identity/registerWithPassword.md#L22 | SystemError でユーザー単位設定側がロールバックされ、別境界の予約は巻き戻らず「そのメールで登録もログインもできない」だけが観測されれば PASS |
+| TC-registerWithPassword-017 | 中間状態と終端後の再登録 | spec/testcases/identity/registerWithPassword.md#L23 | 中間状態では登録もログインもできず、終端後は後始末が候補を放棄して同じメールで登録をやり直せ、後始末の完走が done に落ちて operator の受け口に現れなければ PASS |
 | TC-requestPasswordReset-001 | 依頼の正常系（送る側） | spec/testcases/identity/requestPasswordReset.md#L9 | 同じ transactionSync で窓行が1行・イベント行がちょうど1行書かれ、トークンが発行され sweep-reset-tokens が投入され、配送後に sendPasswordResetMail(to, resetToken, providerIdempotencyKey) が呼ばれて void 正常終了なら PASS |
 | TC-requestPasswordReset-002 | 未登録メールの送らない側 | spec/testcases/identity/requestPasswordReset.md#L10 | 窓行・イベント行・ジョブの投入・起床・応答が登録済みの場合と一致し、tokenId に不透明値が入って行の形が一字も違わず、送信材料 RPC が nothing-to-send を返せば PASS |
 | TC-requestPasswordReset-003 | SSO 専用アカウントの送らない側 | spec/testcases/identity/requestPasswordReset.md#L11 | 判定が passwordVerifier の有無で行われ、窓行・イベント行・投入・起床・応答が他ケースと一致すれば PASS |
@@ -256,7 +262,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-unlinkSsoCredential-011 | OCC 競合 | spec/testcases/identity/unlinkSsoCredential.md#L17 | ConflictError("OPTIMISTIC_LOCK_FAILURE") で解除されなければ PASS |
 | TC-unlinkSsoCredential-012 | credentialId 形式不正 | spec/testcases/identity/unlinkSsoCredential.md#L18 | CredentialId.create の BusinessRuleError なら PASS |
 | TC-unlinkSsoCredential-013 | save DB 例外 | spec/testcases/identity/unlinkSsoCredential.md#L19 | SystemError・ロールバックで逆引きも写像も消えなければ PASS |
-| TC-unlinkSsoCredential-014 | 前進不能時の終端 | spec/testcases/identity/unlinkSsoCredential.md#L20 | 一様な終端に落ち記録が残り運用へエスカレーションされれば PASS（手順は #45） |
+| TC-unlinkSsoCredential-014 | 前進不能時の終端 | spec/testcases/identity/unlinkSsoCredential.md#L20 | 一様な終端に落ちて記録が残れば PASS。**この操作には巻き戻しが無く**（前進＝削除の再試行そのものが回収である）、写像行が残ったまま operator の受け口（ジョブの再投入）を待つことが確認できること |
 | TC-unlinkSsoCredential-015 | sweep-orphan-mapping の投入 | spec/testcases/identity/unlinkSsoCredential.md#L21 | 逆引きを消す前に写像材料が全世代分退避され、同じトランザクションで sweep-orphan-mapping が投入されれば PASS（唯一の投入点） |
 | TC-createDocument-001 | 作成の正常系 | spec/testcases/knowledge/createDocument.md#L7 | ActiveDocument・リビジョン#1・SourceLink 2件が同一 UoW で保存され、同じ transactionSync で当該ドキュメントと出典メモ 2 件のエントリが projection に反映されれば PASS |
 | TC-createDocument-002 | 出典なし作成 | spec/testcases/knowledge/createDocument.md#L8 | sourceMemoIds:[] で SourceLink 0件のまま正常作成されれば PASS |
@@ -911,7 +917,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-keyRotation-023 | 濫用抑止カウンタと CAS 述語の独立 | spec/testcases/rotation/keyRotation.md#L31 | 移送窓中のカウンタ変動で述語1/2が外れず収束し、増分の欠落とロックアウト維持がスナップショット規則どおりなら PASS |
 | TC-keyRotation-024 | 削除の no-op 確定による追い越し複製の回収 | spec/testcases/rotation/keyRotation.md#L32 | 2世代退避時の no-op 削除が遅延再発行の後に確定し、追い越して着地した複製が実在削除されれば PASS（no-op 即確定・記録後置の実装は落ちる） |
 | TC-keyRotation-025 | 予約時点の canonical 暗号化と caller_token の書き込み | spec/testcases/rotation/keyRotation.md#L33 | 予約直後の行の暗号3列と caller_token が非 NULL で、復号結果が kind 別の canonical 形式・caller_token が account 側と一致すれば PASS |
-| TC-keyRotation-026 | 予約の世代ガード | spec/testcases/rotation/keyRotation.md#L34 | 保存済み座標の再駆動が previous 世代へ予約を書こうとしたとき拒否され、saga が一様な終端へ落ちて材料が保全されれば PASS |
+| TC-keyRotation-026 | 予約の世代ガード | spec/testcases/rotation/keyRotation.md#L34 | 保存済み座標の再駆動が previous 世代へ予約を書こうとしたとき拒否され、saga が即 `poison` ではなく終端モードへ入れば PASS（後始末の段と材料の扱いは spec/recovery/index.md が正本） |
 | TC-keyRotation-027 | 退役証明の無効化（行を増やす2経路） | spec/testcases/rotation/keyRotation.md#L35 | import と再活性化後の新規予約のどちらでも増えた行の世代の checkpoint が同一トランザクションで削除され、stale な previousCount = 0 の早期退役が不成立になれば PASS（rotate-encryption の書き換えチャンクも同じ規則） |
 | TC-keyRotation-028 | チャンク中断の fail safe | spec/testcases/rotation/keyRotation.md#L36 | 中断時に s6 の checkpoint が書かれず退役条件が成立せず、再実行が冪等に収束すれば PASS |
 | TC-keyRotation-029 | import ガード (iv) の単独検証 | spec/testcases/rotation/keyRotation.md#L37 | encryption_generation ≠ active の行が per-row で拒否され、他の行の受け入れが止まらなければ PASS |
@@ -926,3 +932,57 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-keyRotation-038 | s4 読み直しと旧材料短窓の受容観測 | spec/testcases/rotation/keyRotation.md#L46 | 読み直し後の in-flight 着地では受容残余どおり phase 2 で閉じ、読み直しを省いた実装が落ちれば PASS |
 | TC-keyRotation-039 | record の全行最大に対する単調非減少 | spec/testcases/rotation/keyRotation.md#L47 | s1〜s3 間の advance 割り込みで新世代行が v+1 で作られ、世代間の版分岐が生じなければ PASS |
 | TC-keyRotation-040 | 両世代空振り時の active 再プローブ | spec/testcases/rotation/keyRotation.md#L48 | プローブ間の移送完走でも再プローブが移送済み行にヒットし、登録済み利用者が未登録扱いにならなければ PASS |
+| TC-sagaRecovery-001 | 終端モードへの突入で書く列 | spec/testcases/recovery/sagaRecovery.md#L9 | poison にせず terminal_reason を前倒しで書き、attempt 0 / next_run_at は通常の backoff 規則の attempt 0 の値（突入のための待ちを挟まない）/ lease 解放 / completed_at 非書き込みなら PASS |
+| TC-sagaRecovery-002 | 終端モードでは前進しない | spec/testcases/recovery/sagaRecovery.md#L10 | 前進の段が1つも実行されず後始末の段だけが走れば PASS |
+| TC-sagaRecovery-003 | 後始末の失敗の backoff | spec/testcases/recovery/sagaRecovery.md#L11 | attempt 前進・next_run_at 先送り・lease 解放・terminal_reason 不変なら PASS |
+| TC-sagaRecovery-004 | 後始末の焼き切れ | spec/testcases/recovery/sagaRecovery.md#L12 | poison + completed_at + cleanup-exhausted: を冠した値になり、前進の理由が値の中に残れば PASS |
+| TC-sagaRecovery-005 | 後始末の完走 | spec/testcases/recovery/sagaRecovery.md#L13 | done + completed_at で terminal_reason が残り、保持期間経過後は prune の対象になれば PASS |
+| TC-sagaRecovery-006 | terminal_reason の非露出 | spec/testcases/recovery/sagaRecovery.md#L14 | 理由トークン6値と operationId だけが載り、canonical / HMAC / locator / callerToken / changeAuthToken / passwordVerifier / リセットトークン / メールアドレス / userId が現れなければ PASS |
+| TC-sagaRecovery-007 | 段の順序 S2 → S3 | spec/testcases/recovery/sagaRecovery.md#L15 | アカウント候補の放棄が写像の解放より先で、逆順の実装（発見不能な残渣を作る）が落ちれば PASS |
+| TC-sagaRecovery-008 | 材料不在時は done ではなく poison | spec/testcases/recovery/sagaRecovery.md#L16 | コーディネーター予約行を locator の PK で引けなければ、done にせず poison へ落とし、terminal_reason を cleanup-material-lost: を冠した値へ差し替えて記録を残せば PASS（attempt が上限未満でも落とす。done にする実装は残渣を残したまま記録を消し、cleanup-exhausted: を冠する実装は operator の手順を誤らせる） |
+| TC-sagaRecovery-009 | S4 の原子性 | spec/testcases/recovery/sagaRecovery.md#L17 | 予約行（写像行 + リセットトークン行）の削除とジョブの done が1つの transactionSync なら PASS |
+| TC-sagaRecovery-010 | 未初期化 DO への S2 | spec/testcases/recovery/sagaRecovery.md#L18 | 空 DO が作られず nothing-to-abandon が返り、後始末がそれを成功として S3 へ進めば PASS |
+| TC-sagaRecovery-011 | abandon-account の2条件の畳み込み | spec/testcases/recovery/sagaRecovery.md#L19 | 未初期化 / 記録なし のどちらでも同じ nothing-to-abandon 1値で、callerToken 不一致は分岐に畳まず SystemError になれば PASS（完了済みは already-completed であり TC-sagaRecovery-030 の担当） |
+| TC-sagaRecovery-012 | abandon-account の効果 | spec/testcases/recovery/sagaRecovery.md#L21 | deleting + sessionEpoch 前進 + finalize-withdrawal 投入が起き、2回呼んでも同じ結果に収束すれば PASS |
+| TC-sagaRecovery-013 | 別 bucket の2 canonical の解放 | spec/testcases/recovery/sagaRecovery.md#L22 | コーディネーター行以外へ取り消しが発行され、コーディネーター行だけが S4 まで残れば PASS |
+| TC-sagaRecovery-014 | L2 の削除エントリの選択 | spec/testcases/recovery/sagaRecovery.md#L23 | cancel-reservation が reserved 行と active な孤児写像を同じ1エントリで消し、deleteMapping を使う実装が落ちれば PASS |
+| TC-sagaRecovery-015 | L3 の原子性と退避座標の保持 | spec/testcases/recovery/sagaRecovery.md#L24 | phase の完了とジョブの done が1つの transactionSync で、targetLocators が空にされなければ PASS |
+| TC-sagaRecovery-016 | C1 の巻き戻し | spec/testcases/recovery/sagaRecovery.md#L25 | 4列の null 復帰とジョブの done が1つの transactionSync で、cross-DO RPC を1本も発行せず、旧検証材料と版に触れなければ PASS |
+| TC-sagaRecovery-017 | advanced は巻き戻さない | spec/testcases/recovery/sagaRecovery.md#L26 | 終端モードへ入らずその場で poison に落ち、mapping 行が advanced のまま残れば PASS |
+| TC-sagaRecovery-018 | 後勝ち後の CAS 0行 | spec/testcases/recovery/sagaRecovery.md#L27 | 何も書かずジョブが done になり、新しい依頼の pendingVerifier / changeState が残れば PASS |
+| TC-sagaRecovery-019 | cancel-reservation のトークン同時削除 | spec/testcases/recovery/sagaRecovery.md#L28 | 写像行の削除と同じ transactionSync でその credentialId 宛のリセットトークン行が全削除されれば PASS |
+| TC-sagaRecovery-020 | 後始末を持たない2種の終端 | spec/testcases/recovery/sagaRecovery.md#L29 | finalize-withdrawal / sweep-orphan-mapping が終端モードへ入らずその場で poison + terminal_reason に落ちれば PASS |
+| TC-sagaRecovery-021 | poison は prune されない | spec/testcases/recovery/sagaRecovery.md#L30 | 保持期間経過後も poison が残り、同じ起動で done は消えていれば PASS |
+| TC-sagaRecovery-022 | list-poisoned-jobs の列と順序 | spec/testcases/recovery/sagaRecovery.md#L31 | 5列（payload を除く）が completed_at 昇順・件数上限つきで返り、Alarm が張り直されなければ PASS |
+| TC-sagaRecovery-023 | requeue-poisoned-job の列と張り直し | spec/testcases/recovery/sagaRecovery.md#L32 | 4列を書き terminal_reason を残し、そのあと4本の min の合成で setAlarm を張り直せば PASS |
+| TC-sagaRecovery-024 | 再駆動後の再開位置 | spec/testcases/recovery/sagaRecovery.md#L33 | 終端モードのまま後始末から再開し、前進をやり直さなければ PASS |
+| TC-sagaRecovery-025 | 予約 TTL の不等式 | spec/testcases/recovery/sagaRecovery.md#L34 | 期限切れ掃除が後始末の完走（S4）より先に走らず、右辺を「前進の総経過時間 + 後始末の総経過時間」の2項 + マージンで見積もれば PASS（前進のみで見積もった設定は落ちる） |
+| TC-sagaRecovery-026 | 未初期化 DO の非実体化 | spec/testcases/recovery/sagaRecovery.md#L35 | 存在しない userId のセッションで DO が0バイトのまま fail closed になれば PASS |
+| TC-sagaRecovery-027 | 退会後 cookie の扱い | spec/testcases/recovery/sagaRecovery.md#L36 | tombstone による epoch ガードの拒否で、DO が復活も再作成もされなければ PASS |
+| TC-sagaRecovery-028 | 初期化分岐の原子性 | spec/testcases/recovery/sagaRecovery.md#L37 | initialize-account の本体失敗で初期化分岐ごとロールバックし DO が0バイトへ戻れば PASS |
+| TC-sagaRecovery-029 | 孤児写像へのリセット依頼（受容残余） | spec/testcases/recovery/sagaRecovery.md#L38 | メールは届くがリンクを踏んでも到達性検査が拒否し、後始末の完了後は依頼が空振りになれば PASS |
+| TC-sagaRecovery-030 | 完走した saga を後始末が壊さない | spec/testcases/recovery/sagaRecovery.md#L39 | `abandon-account` が `already-completed` を返して後始末が打ち切られ、写像もアカウントも壊れなければ PASS（予約行の存在だけで判定する実装は落ちる） |
+| TC-sagaRecovery-031 | 新規登録 saga の operations 行のライフサイクル | spec/testcases/recovery/sagaRecovery.md#L40 | phase 2 の業務書き込みと同一トランザクションで作られ、phase 4 の逆引き記録と同一トランザクションで完了になれば PASS |
+| TC-sagaRecovery-032 | pending 巻き戻し後の版不一致（受容残余） | spec/testcases/recovery/sagaRecovery.md#L41 | 旧パスワードのログインが版照合で拒否され（認可は開かない）、リセット再依頼1回の完走で回復すれば PASS |
+| TC-sagaRecovery-033 | Identity Directory bucket の初期化に制限が無い | spec/testcases/recovery/sagaRecovery.md#L42 | 未使用 bucket への最初の予約 / リセット依頼が通常どおり処理されれば PASS（制限を両クラスへ掛けた実装は落ちる） |
+| TC-sagaRecovery-034 | callerToken 不一致は分岐に畳まない | spec/testcases/recovery/sagaRecovery.md#L20 | 不一致・NULL・空・規定長未満のどれでも SystemError が返り、後始末が失敗して backoff すれば PASS（nothing-to-abandon に畳む実装は落ちる） |
+| TC-sagaRecovery-035 | operation_id の上書きでも材料を見失わない | spec/testcases/recovery/sagaRecovery.md#L43 | リセットが着地して operation_id が変わっても S1 が locator の PK で行を引けて後始末が進めば PASS |
+| TC-sagaRecovery-036 | advanced 残渣の再駆動が前進から再開する | spec/testcases/recovery/sagaRecovery.md#L44 | 原因の解消後の再投入で phase 2 を再発行せず（版は findByCredentialId の読み直し）phase 3 が完走し、done へ落ちて terminal_reason が前進の理由トークンのまま残れば PASS（phase 2 を再発行する実装は版をずらしてログインを閉じ、段の選択を terminal_reason の有無で決める実装も落ちる） |
+| TC-sagaRecovery-037 | 後始末を持たない2種の再駆動 | spec/testcases/recovery/sagaRecovery.md#L45 | 再投入で前進から再開すれば PASS |
+| TC-sagaRecovery-038 | 退会完走後の2度目の S2 | spec/testcases/recovery/sagaRecovery.md#L47 | 評価順序 (2) が照合より前に abandoned を返して後始末が S3 へ進めば PASS（照合を最先に置く実装は受け口ごと閉じる） |
+| TC-sagaRecovery-039 | 後勝ち後の前進側の operationId 一致 | spec/testcases/recovery/sagaRecovery.md#L48 | 旧 saga のジョブが何も書かずに done になれば PASS（条件を落とすと他 saga の保留材料を昇格させる。条件を読み取り時点の確認にした実装も、cross-DO RPC を挟む窓で落ちる — 置き場は phase 3 の CAS） |
+| TC-sagaRecovery-040 | 材料の同定は credentialId で行う | spec/testcases/recovery/sagaRecovery.md#L49 | 掃除→再登録→再駆動の順序で S1 が credential_id の不一致を観測し poison へ落とし直せば PASS（PK だけで同定する実装は別人の登録を全削除する） |
+| TC-sagaRecovery-041 | 段の選択の第1段（印が NULL なら前進） | spec/testcases/recovery/sagaRecovery.md#L50 | beginCredentialChange 直後の最初の起床で前進を実行すれば PASS（行の状態だけで選ぶ実装は開始直後に巻き戻す） |
+| TC-sagaRecovery-042 | cancel-reservation の credential_id 条件 | spec/testcases/recovery/sagaRecovery.md#L51 | PK は一致するが credential_id が別の行を指す引数で行が消えず応答が「成功」1値なら PASS（callerToken だけの実装は別 saga の写像を消す） |
+| TC-sagaRecovery-043 | 初回パスの材料喪失 | spec/testcases/recovery/sagaRecovery.md#L53 | 完走した saga が終端モードへ入り再投入前に予約行が退会・解除で消えたとき、poison + cleanup-material-lost: へ差し替われば PASS（forward-* のまま poison にする実装は落ちる。残渣を指さない記録になることは受容した残余） |
+| TC-sagaRecovery-044 | L1 の材料喪失 | spec/testcases/recovery/sagaRecovery.md#L54 | operations 行そのものが無いとき poison + cleanup-material-lost: なら PASS（done にする実装は targetLocators を失った予約行を記録なしで残す） |
+| TC-sagaRecovery-045 | cleanup-material-lost 行の受け口 | spec/testcases/recovery/sagaRecovery.md#L55 | 再駆動しても S1 / L1 が同じ判定を繰り返して再び poison へ落ち、受け口が再投入ではなく明示削除であれば PASS |
+| TC-sagaRecovery-046 | 収束規則 (2) の completed_at 復帰 | spec/testcases/recovery/sagaRecovery.md#L56 | 投入点からの再投入で status='pending' / attempt 0 / completed_at = NULL が書かれ terminal_reason が残れば PASS（completed_at を書かない実装は列定義に違反する） |
+| TC-sagaRecovery-047 | 退会側への要求2点目 | spec/testcases/recovery/sagaRecovery.md#L57 | phase='done' を書く前に targetLocators の全要素へ cancel-reservation を発行し終えていれば PASS（deleteMapping だけで引き取った実装は reserved 行を残し、L1 が回収済みと読んで記録も残らない） |
+| TC-sagaRecovery-048 | 退会側への要求3点目 | spec/testcases/recovery/sagaRecovery.md#L58 | 退会の完走が手続きの記録の行を削除せず残せば PASS（削除する実装は要求1 の前提条件を空振りで成立させ、reserved 行を記録なしで残す） |
+| TC-sagaRecovery-049 | 冠の二重付与を避ける | spec/testcases/recovery/sagaRecovery.md#L60 | cleanup-material-lost 行の再駆動が再び材料喪失に落ちても terminal_reason が6値のいずれかに収まれば PASS（現在値に冠する実装は値域を破る） |
+| TC-sagaRecovery-050 | operations.kind の値域トークン | spec/testcases/recovery/sagaRecovery.md#L61 | 書き手3経路が signup / link / unlink を書き、読み手3述語がその値で行を選べれば PASS（値域外を書くと完走検出と退会側への要求が同時に空振りする） |
+| TC-sagaRecovery-051 | 前進不能の再確定の terminal_reason | spec/testcases/recovery/sagaRecovery.md#L46 | 再投入後に前進が再確定したとき poison + 新しい前進の理由トークンへの差し替え（冠なし）になり、上限未到達の失敗では値が変わらなければ PASS（据え置く実装は現在の原因が読めなくなる） |
+| TC-sagaRecovery-052 | cancel-reservation の callerToken 不一致は成功1値 | spec/testcases/recovery/sagaRecovery.md#L52 | 行が消えず応答が「成功」1値なら PASS（SystemError へ倒す実装は後始末の恒久再試行と存在の漏えいで落ちる。削除の成立は行の不在で観測する） |
+| TC-sagaRecovery-053 | 退会側への要求1点目 | spec/testcases/recovery/sagaRecovery.md#L59 | 未完了の連携 / 解除の記録が0件になるまで退会が account.caller_token を消さなければ PASS（前提条件なしで消す実装は L2 の束縛材料を失わせる） |
+| TC-sagaRecovery-054 | advanced 前進の版読み直しで null | spec/testcases/recovery/sagaRecovery.md#L62 | findByCredentialId が null のとき前進の失敗として backoff し、上限で再確定（poison + 新しい前進の理由トークン）に落ちて記録が残れば PASS（done に読む実装は実在する残渣を黙って捨てる） |

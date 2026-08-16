@@ -427,14 +427,14 @@ export interface CredentialMappingRepository {
   |---|---|---|---|
   | `reserveCredential` | 予約の獲得 | canonical に対する予約行を書き、`credentialId` を確定する | 既存の有効な行があれば `ConflictError`。同じ手続き ID の再送は同じ行に収束する |
   | `activateReservation` | 予約の確定 | 予約行を有効な写像へ昇格し、`usableForLogin` を確定する | 同じ手続き ID の行にだけ効く |
-  | `cancelReservation` | 予約の取り消し | 敗北した手続きの予約行を取り除く | 「無ければ成功」の冪等操作 |
+  | `cancelReservation` | 予約の取り消し・終端した手続きの回収 | **呼び出し元が保存済みの座標で名指しした写像行**を取り除く。**`status` も手続き ID も条件に含めない**（敗北した予約行だけでなく、終端した手続きが残した有効な写像行も対象になり、**手続き ID は別の手続きが上書きしうる可変の値なので条件に使えない**）。**束縛は2つで、これが全数である** — 呼び出し元束縛の不透明値の一致と、**行のクレデンシャル識別子が名指しした座標のものと一致すること**である（後者を落とすと、同じ canonical が空いた後に別の手続きが取り直した行を消す）。**同じトランザクションでその `credentialId` 宛のリセットトークン行も全削除する**（写像を失ったトークン行を残さない。`deleteMapping` と同じ規則） | 「無ければ成功」の冪等操作で、**応答は「成功」1値。束縛の2条件は削除の CAS 述語そのものであり、不一致は「行に触れない」ことを既に意味するので、行が無い場合と区別しない**（区別すると呼び出し元へ他アカウントの行の存在が漏れ、失敗と読んだ後始末が恒久再試行に落ちる。`abandon-account` が不一致をエラーへ倒すのとは逆であり、その理由も含めて正本は [recovery/index.md](../recovery/index.md)） |
   | `beginCredentialChange` | 検証材料の差し替え開始 | 新しい検証材料を保留として書き、`changeState` を `"pending"` に、`changeOrigin` を起点の値にする。**同じトランザクションでそのクレデンシャル宛の未使用リセットトークンをすべて無効化する** | 旧検証材料での照合はこの瞬間から拒否される |
-  | `promoteVerifier` | 検証材料の昇格 | 保留の検証材料を正本にし、`credentialVersion` を **`CredentialLocatorStore.advanceCredentialVersion` が返した値**へ揃え、`changeState` / `changeOrigin` を `null` へ戻す。**同じトランザクションで `failedAttempts` を 0 に、`nextAttemptAllowedAt` を過去へ戻す**（濫用抑止からの脱出経路） | `changeState` が `"advanced"` のときだけ通す |
-  | `deleteMapping` | 解除・退会 | 対象 `credentialId` の写像行と、そのクレデンシャル宛のリセットトークン行を消す | 「無ければ成功」の冪等操作 |
+  | `promoteVerifier` | 検証材料の昇格 | 保留の検証材料を正本にし、`credentialVersion` を**呼び出し元が渡す値**へ揃え（正常系では `CredentialLocatorStore.advanceCredentialVersion` の戻り値。**`'advanced'` からの再開では phase 2 を再発行せず、`CredentialLocatorStore.findByCredentialId` で読み直した現在値** — `advanceCredentialVersion` は冪等でないので再発行は版を1つ余分に進める。正本は [recovery/index.md](../recovery/index.md)）、`changeState` / `changeOrigin` を `null` へ戻す。**同じトランザクションで `failedAttempts` を 0 に、`nextAttemptAllowedAt` を過去へ戻す**（濫用抑止からの脱出経路） | **条件は2つで、これが全数である** — `changeState` が `"advanced"` であることと、**行の手続き ID が呼び出し元の手続きの値と一致すること**。**後者は読み取り時点の確認では代用できない**（読みと書きのあいだにユーザー単位設定側への RPC が挟まるので、その窓で後勝ちに差し替えられた他の手続きの保留材料を昇格させてしまう）。一致しなければ0行で、呼び出し元は「自分の残渣はもう無い」と読む（正本は [recovery/index.md](../recovery/index.md)） |
+  | `deleteMapping` | 解除・退会 | 対象 `credentialId` の写像行と、そのクレデンシャル宛のリセットトークン行を消す。**対象は `userId` で束縛し、呼び出し元束縛の不透明値の一致も必須ガードに持つ** | 「無ければ成功」の冪等操作。**`userId` が未確定の予約行には発行できない**（束縛の片方が成立しないため）。**これが、終端した手続きの回収に本メソッドではなく `cancelReservation` を使う理由である**（正本は [recovery/index.md](../recovery/index.md)） |
 
   **これらは `CredentialMappingRepository` のメソッドではない。** 手続きの各段が認証情報側へ発行する操作であり、`find*` の3本のようにドメイン型を返す読み取りとは性質が違う（実装形は `spec/database/index.md` と #51 が決める）。ここで固定するのは名前・効果・冪等性の3つだけである。
 
-  **中間状態のあいだは旧新どちらのパスワードでもログインできない**（fail closed）。前進不能が確定した場合の終端は一様である（記録を残して運用へエスカレーションする）。**終端の具体的な手順は [#45](https://github.com/tuanemuy/fog/issues/45) が定める。**
+  **中間状態のあいだは旧新どちらのパスワードでもログインできない**（fail closed）。前進不能が確定した場合の終端は一様である（記録を残して運用へエスカレーションする）。**終端の具体的な手順の正本は [recovery/index.md](../recovery/index.md) である** — 要点は3つで、**(i) `changeState` が `'pending'`（ユーザー単位設定側への反映が未了）なら手続きを巻き戻す**（`pendingVerifier` / `changeState` / `changeOrigin` を `null` へ戻し、旧検証材料を正本のまま残す）、**(ii) `'advanced'`（反映済み）なら巻き戻さない**（ユーザー単位設定側が版を進めているので、認証情報側だけを戻すと到達性検査の版照合が外れて新しい締め出しを作る）、**(iii) 巻き戻しは `changeOrigin` で分岐しない**（戻す先は「依頼が無かった状態」であり起点によらず同じである。起点で分かれるのは巻き戻した後に利用者が自力で完走できるかだけで、`'reset'` は旧パスワードを知らないぶん**リセットの再依頼**で回復する）。
 
 ### UserSettingsRepository
 
@@ -479,14 +479,29 @@ export interface AccountStore {
 
   /** リセット世代を1つ進める。進めた後の値を返す */
   advanceResetVersion(): number;
+
+  /**
+   * アカウントの初期化（新規登録 saga のユーザー単位設定側の初期化）で、
+   * 呼び出し元束縛の不透明値を書く。書き手はここ1箇所だけで、消すのは退会の完走時だけである。
+   */
+  initializeCallerBinding(callerToken: string): void;
+
+  /**
+   * 退会の開始（新規登録 saga の終端によるアカウント候補の放棄を含む）。
+   * status: "active" を条件に含む条件付き更新で、通れば "deleting" へ倒して sessionEpoch を進める。
+   * 0 行（既に "deleting" / "deleted"）は冪等な成功として扱う。
+   */
+  beginDeletion(): void;
 }
 ```
 
 - **`sessionEpoch` を進める操作は4つだけである** — パスワードの変更、パスワードリセットの完了、SSO 連携の解除、退会。**SSO 連携の追加では進めない**（認証手段が増えるだけで既存セッションの信頼性が下がらないため）
 - **`resetVersion` はリセットの完了だけで進む。** 通常のパスワード変更・SSO の連携と解除では進めない。AI クライアント接続の自動失効の射程がこの値で決まるので、`sessionEpoch` で代用しない（侵害と復旧のあいだにパスワード変更が1回でも挟まると、失効させたい接続が対象から外れる）
 - **セッションの照合そのものはアダプター（認証ミドルウェア）の責務である。** ドメインが持つのは「世代を進める」という遷移と、その値が失効の唯一の権威であるという規則だけである
-- **2つの前進メソッドは `ExpectedVersion` を取らず `version` も進めない。** 単調増加カウンタの前進であって設定の更新ではないので、OCC の条件を付けない単独文で書く（`ai_client_connections` の `recordUsage` と同じ扱い。`spec/database/index.md`）
-- **`AccountState` は `version` を持たず、本ポートは `save` に相当するメソッドも持たない。** `account` テーブルは OCC の `version` 列を保持するが、**本 spec の範囲には条件付き更新を発行する操作が無い**。`status` の `"deleting"` / `"deleted"` への遷移を書くのは退会の手続きであり、**退会は要件・シナリオに存在しないため本 spec の範囲外である**（本ドメインの `User` ライフサイクルも「アカウント削除は現段階のスコープ外」と宣言している）。`status` を型に残すのは、ログインとリセットのガードが `"active"` であることを読む側の権威だからである
+- **`find` 以外の4メソッドは `ExpectedVersion` を取らず `version` も進めない。** 単調増加カウンタの前進であって設定の更新ではないので、OCC の条件を付けない単独文で書く（`ai_client_connections` の `recordUsage` と同じ扱い。`spec/database/index.md`）
+- **`AccountState` は `version` を持たず、本ポートは `save` に相当するメソッドも持たない。** `account` テーブルは OCC の `version` 列を保持するが、**本 spec の範囲には `version` を条件に含む更新を発行する操作が無い**（`beginDeletion` は条件付き更新だが、条件は `version` ではなく `status` である）。`status` を型に残すのは、ログインとリセットのガードが `"active"` であることを読む側の権威だからである
+- **`status` の `"deleting"` への遷移は `beginDeletion` が書く。** 呼び出す経路は2つで、これが全数である — **(1) 退会の起点**（退会 saga そのものは本 spec の範囲外である）と、**(2) 新規登録 saga が終端したときのアカウント候補の放棄**（効果と束縛の評価順序の正本は [recovery/index.md](../recovery/index.md) の `abandon-account`）。**`"deleted"` への遷移と完了処理は退会の完走が行い、そちらは本 spec の範囲外である**
+- **呼び出し元束縛の不透明値（`account.caller_token`）の書き手も本ポートの射程にある。** **書くのはアカウントの初期化1箇所だけ**（`registerWithPassword` の手順5 / `registerOrLoginWithSso` の手順4。値は登録 saga の起点が採番してユーザー単位設定側へ渡す）、**消すのは退会の完走時だけ**である。**この値が書かれていないと、認証情報側からユーザー単位設定側へ発行する操作（放棄・写像の削除・逆引きの記録）の束縛がすべて成立しない** — 照合規則（`NULL`・空・規定長未満は照合の前に不一致）により常に拒否側へ倒れる。物理形は `spec/database/index.md` の `account` 表が持つ
 - **`advanceResetVersion()` の戻り値は前進後の値である。** 失効の射程となる前進前の値はこの戻り値から導き、**`find()` で読み直さない** — 読み直しと前進を分けると、並行実行で射程がずれる
 - エラーケース: DB 例外 → `SystemError(DatabaseError)`
 
@@ -526,7 +541,7 @@ export interface CredentialLocatorStore {
 
 - **到達性の照合は `credentialId` だけを見る。** 写像材料の世代を判定に含めない — 同じクレデンシャルについて複数の写像材料が並存しうるためである。**`record` / `advanceCredentialVersion` / `deleteByCredentialId` はいずれも `credentialId` 単位で、その credential のすべての行に同時に効く**（1つだけ更新すると認証情報側との食い違いが残る）
 - **`credentialVersion` は `credentialId` 単位で単調非減少である。** `record` は**引数の値と、同じ `credentialId` の全行（対象行だけではない）の既存最大値のうち大きいほうを書く。この規則は既存行の更新だけでなく新規行の作成にも掛かる** — 掛けないと、別世代の行が先に前進した後の記録が古い値の行を作り、世代間で `credentialVersion` が分岐する（分岐すると `advanceCredentialVersion` の「進めた後の値」が一意でなくなり、到達性検査の版照合が実装裁量になる）。**既存行があれば何もしない no-op にしてはならない** — 記録が空振りすると到達性検査が利用者を締め出す
-- **`advanceCredentialVersion` は進めた後の値を返し、認証情報側の昇格（`promoteVerifier`）はその戻り値へ揃える。** 戻り値が一意であることは、`record` の単調非減少が全行の最大に対して取られる（上の規則）ことで保たれる — 同じ `credentialId` の全行は常に同値なので、全行 +1 の後の値は1つである。 `AccountStore.advanceResetVersion` と同じ理由（読み直しと前進を分けると並行実行でずれる）に加えて、**版の採番がこの単一 DO のカウンタに線形化されていることが、同じ credential の2つの行が「同じ `credentialVersion` で違う検証材料を持つ」状態を作れないことの唯一の根拠である** — 認証情報側のローカル +1 で「揃え」を代用してはならない（鍵ローテーション中の並走で同版・異内容が生まれ、移送の正本判定が黙って新しい検証材料を捨てる。[rotation/index.md](../rotation/index.md)）
+- **`advanceCredentialVersion` は進めた後の値を返し、認証情報側の昇格（`promoteVerifier`）はその戻り値へ揃える**（**冪等ではない** — 呼ぶたびに進むので、saga の再開時に再発行してはならない。`'advanced'` からの再開が版を `findByCredentialId` の読み直しで取る規則の正本は [recovery/index.md](../recovery/index.md)）。 戻り値が一意であることは、`record` の単調非減少が全行の最大に対して取られる（上の規則）ことで保たれる — 同じ `credentialId` の全行は常に同値なので、全行 +1 の後の値は1つである。 `AccountStore.advanceResetVersion` と同じ理由（読み直しと前進を分けると並行実行でずれる）に加えて、**版の採番がこの単一 DO のカウンタに線形化されていることが、同じ credential の2つの行が「同じ `credentialVersion` で違う検証材料を持つ」状態を作れないことの唯一の根拠である** — 認証情報側のローカル +1 で「揃え」を代用してはならない（鍵ローテーション中の並走で同版・異内容が生まれ、移送の正本判定が黙って新しい検証材料を捨てる。[rotation/index.md](../rotation/index.md)）
 - **`usableForLogin` / `label` は引数の値でそのまま上書きする**（判定の権威は認証情報側にある）
 - **`User.credentials` はこのストアの射影である。** `usableForLogin` が真である行の `credentialId` の異なり数が「ログイン手段の数」であり、`User` の不変条件が数えるのと同じ値である
 - エラーケース: DB 例外 → `SystemError(DatabaseError)`

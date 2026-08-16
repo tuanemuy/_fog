@@ -6,6 +6,8 @@
 
 承認済み
 
+**一部を `.adr/019-terminal-mode-and-job-driven-recovery.md` が置き換えている** — 失効するのは下の第2項の2点だけである。(i) **分離する規約が「3つで全数」であること**（`poison` を恒久保持にしたことで prune の対象集合が2表で対応し、値域の差から対象集合の差が導かれなくなったので、**現在は2つで全数である**）、(ii) **「`jobs` は終端2値（`done` / `poison`）の両方を消す」という事実の断定**（**現在消すのは `done` だけである**）。**`outbox_events` を `jobs` と別の表にするという決定そのもの、共通化する規約4つ、揃える列、`quarantined` の恒久保持は有効である。** 現在の全数の正本は `spec/database/index.md` であり、`poison` を恒久保持にした理由と回収の手順は `spec/recovery/index.md` が持つ。
+
 `.adr/004-do-local-commit-and-alarm-jobs.md` の次の3点を supersede する。
 
 - **決定のリード文**（「Durable Object のローカル SQLite トランザクションと、オブジェクトごとの Alarm ジョブへ全面的に移行し、**Outbox / relay / consumer / DLQ を廃止する**」）のうち、廃止を言う後半。**失効の範囲は下の第3項と同じである** — 本 ADR は Outbox / relay / consumer / DLQ を DO ローカル Outbox + Alarm relay + Queue consumer + DLQ として復活させる。前半（DO ローカル SQLite トランザクションと Alarm ジョブへの移行）は有効である。
@@ -47,9 +49,13 @@ Issue #50 が要求するのは、判定軸を実行責任の所有者へ移し�
 
 ### 2. `outbox_events` を `jobs` とは別のテーブルにする
 
+**本項の数と導出は `.adr/019` が置き換えた**（上のステータス節の注記）。**以下は決定当時の記録であり、現在の全数は `spec/database/index.md` と `spec/recovery/index.md` が持つ。**
+
 共通化するのは **Alarm scheduler・backoff・lease・prune の規約**の**4つ**であり、分離するのは**同一性と収束の有無・配送状態の値域・終端時に `NULL` にする列**の**3つで、これが全数である**。**列名と状態遷移そのものは共通化する規約の項目として数えない** — 同名・同意味であることは下の「揃える列（8つ）」が、値域の差は分離する側の「配送状態の値域」が持つ。`spec/database/index.md` の「共通化する規約」も同じ4項であり、差は「どこに書いてあるか」だけである（両方の全数の正本は同ファイル）。
 
 **prune は共通化する側に置く。** ランナーの実装は2表で共有し、**削除の対象集合が違うことは分離する規約の4つ目ではなく、値域の分離の帰結として畳む** — `jobs` は終端2値（`done` / `poison`）の両方を消すが、`outbox_events` が消すのは `published` だけで `quarantined` は恒久保持する（下の 12.）。対象集合を4つ目として数えると「3つで全数」が壊れる（分離の全数の正本は `spec/database/index.md`）。
+
+> **この段落は `.adr/019` が置き換えた。** `poison` を恒久保持にしたので、**現在はどちらの表も「終端2値のうち正常に完了した側だけを消す」（`jobs` は `done`、`outbox_events` は `published`）** であり、対象集合の差そのものが無くなった。したがって値域の差から対象集合の差を導く必要も無くなり、**分離する規約は2つになった**。理由と回収の手順は `spec/recovery/index.md`。
 
 - 揃える列（8つ）: `payload` / `attempt` / `next_run_at` / `status` / `lease_until` / `owner_token` / `terminal_reason` / `completed_at`。
 - `outbox_events` 固有の列（5つ）: `id`（`EventId`。`IdGenerator` が採番する不変の主キー）/ `type` / `aggregate_id` / `occurred_at` / `created_at`。**`created_at` は行が Outbox に載った時刻**であり、`occurred_at`（ドメインが決めた発生時刻）では代用できない — backlog の滞留時間を読む起点は前者で、後者はドメインが過去の時刻を入れうる。

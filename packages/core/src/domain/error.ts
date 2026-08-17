@@ -34,7 +34,7 @@ const BUSINESS_KIND: SerializedBusinessError["kind"] = "business";
  * Written out rather than generated the way the application layer generates its
  * six guards — that factory lives in `application/errors.ts`, and the domain
  * must not depend outward on it. The `Omit` mirrors that factory's
- * `NarrowedByKind` for the same reason; see `.adr/016`.
+ * `NarrowedByKind` for the same reason.
  */
 export function isBusinessRuleError(error: unknown): error is Omit<
   CodedError,

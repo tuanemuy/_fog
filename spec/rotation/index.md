@@ -2,7 +2,6 @@
 
 Identity Directory の2種類の鍵ローテーション — **写像鍵**（routing 鍵。locator の再写像 = 移送を伴う）と**メール暗号鍵**（`rotate-encryption`。bucket 内の再暗号化で完結する）— の**手順・2世代並存の規則・不変条件の正本**。「どの状態の行をどう動かすか」「いつ旧鍵を退役させてよいか」「他のすべての saga とどう干渉しないか」はここで決まる。
 
-- 上流: [.adr/002](../../.adr/002-cloudflare-workers-and-user-data-durable-objects.md)（DO 構成） / [.adr/018](../../.adr/018-rotation-key-commitments-and-serialized-rotations.md)（**本ファイルの直接の根拠** — 一時注入と鍵コミットメント、2ローテーションの直列化）
 - 関連: [database/index.md](../database/index.md)（`credential_mappings` / `credential_locators` / `rotation_checkpoints` / maintenance 経路の物理形） / [async/index.md](../async/index.md)（3類型の全数表。`rotate-remap` は Alarm ジョブではないので載らない） / [domains/identity.md](../domains/identity.md)（ポート契約。本ファイルは新しいポートを足さない）
 - 役割分担: **本ファイルが手順と不変条件の正本である。** 物理形（列・索引・CAS の書式）は database/index.md、ジョブとイベントの全数は async/index.md が持ち、二重に持たない
 

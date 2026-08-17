@@ -2,9 +2,9 @@
 
 ## ステータス
 
-承認済み（superseded） — `.adr/003-sqlite-fts5-only-search.md`（ベクトル検索を採らないため、非同期化の根拠が失効）と `.adr/004-do-local-commit-and-alarm-jobs.md`（更新方式を同一トランザクションでの同期コミットへ置き換え）に置き換えられた。以下の本文は当時の決定の記録として保持する。
+承認済み（superseded） — 検索はベクトル検索を採らず SQLite FTS5 の全文検索のみとなり非同期化の根拠が失効した。更新方式も同一トランザクションでの同期コミットへ置き換わっている。以下の本文は当時の決定の記録として保持する。
 
-**検索インデックスの更新方式が superseded であることは変わらない。本 ADR を検索 indexer consumer の復活根拠に使わない。** `.adr/013-do-local-outbox-and-alarm-relay.md` が訂正したのは Outbox 機構そのものの廃止（`.adr/004`）であって、検索インデックスの更新方式ではない。FTS5 の projection は本体を書くのと同じトランザクションの中で同期的に更新される（`.adr/005-search-projection-inside-write-transaction.md`）。
+**検索インデックスの更新方式が superseded であることは変わらない。本 ADR を検索 indexer consumer の復活根拠に使わない。** DO ローカル Outbox が復活させたのはドメインイベントの配送であって、検索インデックスの更新方式ではない。FTS5 の projection は本体を書くのと同じトランザクションの中で同期的に更新される（正本は `spec/domains/search.md`「インデックスの維持」）。
 
 ## コンテキスト
 

@@ -628,7 +628,7 @@ export interface PasswordResetTokenPort {
 - **`issue` は生トークンと `tokenId` の両方を返す。** 生トークンは**アダプターの外へ出るが、ユースケースはこれを読まない・保持しない・どこへも渡さない**（現状の読み手は0件であり、送信時は送信材料 RPC が `tokenId` から導出し直す。**URL の組み立てとメール本文のレンダリングは RPC の側では行わない** — それは `MailSender` アダプターの責務である。下の `MailSender`）。返し続けるのは、payload の必須項目である `tokenId` を同じ戻り値で得るためである — **`tokenId` を返さない形にすると、ユースケースが payload の必須項目を手に入れる経路が無くなる**
 - **したがって `token` は「戻り値に居るが読み手が0件の値」である。** ログ・DTO・イベント payload・Queue メッセージのいずれにも載せない。**この禁止は signature が守ってくれないので、実装レビューの確認項目として残す**（`spec/async/index.md`「payload と `terminal_reason` の衛生規則」）
 - **`mintDecoyTokenId` は「送らない側」（未登録 / SSO 専用）の payload に置くデコイを採る唯一の口である。** 行を1つも書かず、`verifyAndConsume` で解決できる値も返さない
-- **4ケース（登録済み / 未登録 / SSO 専用 / スロットル中）で `tokenId` の生成器が同一であることが契約である。** `issue` が返す `tokenId` と `mintDecoyTokenId` が返す値は、同じ CSPRNG・同じ長さ・同じ符号化で採る。**生成器が割れると、送らない側の payload だけが別の形になり、payload そのものが列挙オラクルになる**（`.adr/013`）
+- **4ケース（登録済み / 未登録 / SSO 専用 / スロットル中）で `tokenId` の生成器が同一であることが契約である。** `issue` が返す `tokenId` と `mintDecoyTokenId` が返す値は、同じ CSPRNG・同じ長さ・同じ符号化で採る。**生成器が割れると、送らない側の payload だけが別の形になり、payload そのものが列挙オラクルになる**
 - **`IdGenerator` を使わない。** ユースケースが使える唯一の採番口である `container.idGenerator.next()` は UUIDv7 等の**時刻由来**の値で、`token_id` の生成規則（連番・rowid・時刻由来を使わない。`spec/database/index.md`）と正面から食い違う。デコイ側だけがそれを使うと上記の割れがそのまま起きるので、**両方をこのポートに閉じる**
 - **同期契約である。** メソッドが3つに増えても domains/index.md の `Promise` 例外2件（`PasswordHasher` / `MailSender`）は動かない
 - **発行は対象クレデンシャル単位である。** 同じクレデンシャルに新しいトークンを発行すると、そのクレデンシャル宛の未使用トークンはすべて置き換わる（古いリンクは以後効かない）
@@ -653,7 +653,7 @@ export interface PasswordResetThrottlePort {
 ```
 
 - **メソッドは1つだけであり、これが全数である。** 判定と計上を2メソッドに分けない — 分けると「4ケース（登録済み / 未登録 / SSO 専用 / スロットル中）が一様に落ちる」が2つの呼び出しの組み合わせの性質になり、呼び出し順序を誤ると一様性が静かに壊れる。1メソッドなら**単一の呼び出しの性質**として書ける
-- **戻り値の `boolean` が「イベント行を書くか」と「リセットトークンを発行するか」の両方を決める唯一の分岐である。** 発行判断と窓判定は同じ1つの分岐であって、2つの独立した条件ではない（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）
+- **戻り値の `boolean` が「イベント行を書くか」と「リセットトークンを発行するか」の両方を決める唯一の分岐である。** 発行判断と窓判定は同じ1つの分岐であって、2つの独立した条件ではない
 - **`windowKey` は呼び出し側が導出して渡す** — 対象 canonical の全長 HMAC と依頼の窓から決定的に導く（**導出規則の正本は `spec/database/index.md` の `reset_request_windows` の節**）。**クライアントからは受け取らない。** ポートは導出鍵を知らない
 - **導出主体は次のとおりである。** `windowKey` は **bucket 選択のために canonical の全長 HMAC を既に計算しているアダプター（Identity Directory の stub を選ぶ側）が、その同じ値を DO facade へプリミティブとして渡し**、ユースケースが窓と合成して組み立てる。**導出鍵はその stub 選択アダプターの中にあり、ユースケースにもポートにも渡らない。** facade が受け取る HMAC は server-side で導出された値であって外部入力ではないので、`CLAUDE.md`「Input validation」の第3の検証点にはならない（**クライアントからは受け取らない**）。合成は keyed な再導出を行わない（鍵付きの部分は HMAC 側で済んでいる）ので、`transactionSync` の中に暗号処理を持ち込まない
   - **HMAC を返すドメインポートは足さない。** bucket 選択のために既に計算されている値を捨てて計算し直さないので、本ファイルのポートの数え上げも domains/index.md の `Promise` 例外2件（`PasswordHasher` / `MailSender`）も動かない
@@ -685,7 +685,7 @@ export interface MailSender {
 - **`providerIdempotencyKey` は at-least-once 下で重複メールを止める唯一の機構である。** 配送は少なくとも1回であり、同じ `event.id` が2回届いてどちらも呼び出しガードを通る経路が正常系として存在する（async/index.md）。抑止は配送状態（`status`）ではなくこのキーが担うので、**引数として受け取れない signature では機構そのものが成立しない**
 - **値は consumer が組み立てず、送信材料 RPC の応答として発行元 DO から受け取る**（`event.id` から DO 側で決定的に導く。async/index.md）。`outbox_events` の列ではない
 - **引数が1つ増えても、非同期ポートの例外は `PasswordHasher` / `MailSender` の2件のまま動かない**（domains/index.md「ポートの同期契約」）。例外の判定基準は「実装できる API が非同期しか無いか」であって引数の数ではない
-- **呼ぶのは Alarm ジョブではなく、request Worker の `queue()` ハンドラ（mail consumer）である**（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）。consumer は `identity.passwordResetRequested` のメッセージを受けて発行元 Identity Directory bucket へ**送信材料 RPC** を打ち、応答が `send` のときだけ本ポートを呼ぶ（`nothing-to-send` なら no-op して ack する）。**宛先の復号と生トークンの導出は DO の中に閉じたまま**であり、`to` / `resetToken` は RPC の応答としてのみ consumer に渡り、どこにも永続化されない（async/index.md「送信材料 RPC」）
+- **呼ぶのは Alarm ジョブではなく、request Worker の `queue()` ハンドラ（mail consumer）である**。consumer は `identity.passwordResetRequested` のメッセージを受けて発行元 Identity Directory bucket へ**送信材料 RPC** を打ち、応答が `send` のときだけ本ポートを呼ぶ（`nothing-to-send` なら no-op して ack する）。**宛先の復号と生トークンの導出は DO の中に閉じたまま**であり、`to` / `resetToken` は RPC の応答としてのみ consumer に渡り、どこにも永続化されない（async/index.md「送信材料 RPC」）
 - **`send` が持つのは宛先・生リセットトークン・`providerIdempotencyKey` の3つである。URL の組み立てとメール本文のレンダリングは本ポートのアダプター（request Worker）の責務**であり、DO はテンプレートも base URL も持たない。**DO の中に閉じるのは復号と HMAC 導出であって、レンダリングではない**（`CLAUDE.md` の「CPU-bound work は request Worker」）。上の signature に本文を受け取る引数が無いのはこの帰結である
 - **リセット URL の base URL は Worker の設定値（環境変数）だけから取り、リクエスト由来のホスト情報（`Host` / `X-Forwarded-Host` / `Origin` など）からは導かない。** consumer は `queue()` ハンドラで動くので受信リクエストがそもそも存在しないが、規則として書く — 導くと攻撃者が制御するホストへ生トークンを載せたリンクをメールさせられる（リセットリンクのポイズニング）。**リセット画面からの Referer 送出の抑止と、リダイレクト時にトークンを引き継がないことは presentation 側の要件であり、#51 が担う。**
 - エラーケース:

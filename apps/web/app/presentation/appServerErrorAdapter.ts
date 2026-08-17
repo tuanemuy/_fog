@@ -27,7 +27,7 @@ import {
 // every construction site. Its `??` arm is unreachable while `test` gates the
 // leg; it keeps the guarantee structural instead of spanning two functions.
 // Both fail closed to `unknown` rather than throwing, which would abort the
-// whole payload parse. See `.adr/016`.
+// whole payload parse.
 export const appServerErrorAdapter = createSerializationAdapter<
   AppServerError,
   SerializedError

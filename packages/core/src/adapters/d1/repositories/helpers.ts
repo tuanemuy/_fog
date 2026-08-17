@@ -101,7 +101,7 @@ export async function mapDbError<T>(
     // `isCodedError` passes `BusinessRuleError` through, so a `reconstruct`
     // that lets a value object's error escape unwrapped surfaces an integrity
     // failure as a client-visible 422. Nothing here can detect that, so each
-    // repository owes a corrupt-row conformance test — see `.adr/017`;
+    // repository owes a corrupt-row conformance test;
     // `userRepository.integration.test.ts` is the reference.
     if (isCodedError(error)) throw error;
     const sqliteCode = findSqliteCode(error);

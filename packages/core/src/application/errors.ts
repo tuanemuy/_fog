@@ -75,7 +75,7 @@ export function isApplicationError(error: unknown): error is ApplicationError {
  *
  * This type claims more than the runtime checks — `serializedKind === kind` is
  * all that is verified, and it holds only while every `Serialized*Error` adds
- * nothing but optional properties to the base. See `.adr/016`.
+ * nothing but optional properties to the base.
  */
 type NarrowedByKind<
   TSerialized extends SerializedErrorBase & { kind: string },

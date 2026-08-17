@@ -460,8 +460,6 @@ Every error class in that table except `AppServerError` extends the abstract bas
 - **Checking it.** `isCodedError(error)` for the brand plus the shape the contract needs; `hasSerializedKind(error, kind)` for brand + discriminator, which is the one line every per-kind guard is. Pass that `kind` as `Serialized*Error["kind"]` rather than a bare literal — a typo would otherwise compile into a guard that is always `false`. The application layer's `kindGuard` factory enforces it by construction.
 - **What a guard returns.** The structural `Omit<CodedError, "toSerialized"> & { serializedKind; toSerialized() }`, never a concrete class. `Omit` rather than an intersection, which would keep both method signatures and leave `toSerialized()` at the base's wide return type.
 
-`.adr/016-symbol-for-error-brands.md` records the reasoning, including why a `serializedKind` match narrows to the contract rather than to a class.
-
 `code` is a plain string. The per-class enums are deliberately collapsed (the domain enum plus the `SerializedErrorKind` assembled in presentation cover the classification we need). `SystemErrorCode` is kept because it is used for the runtime `retryable` decision.
 
 `BusinessRuleError<TCode extends string = never>` defaults to `never`. Allowing an unparameterized `BusinessRuleError` would widen `code` to `string` at catch time, so we force the throw side to pass the domain's literal union. On the catch side `isBusinessRuleError(...)` narrows to the contract carrying `kind: "business"`, not to `BusinessRuleError` — read `code` off it as a `string`.

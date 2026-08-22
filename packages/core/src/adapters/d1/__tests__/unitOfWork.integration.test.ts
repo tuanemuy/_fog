@@ -54,8 +54,6 @@ describe("D1UnitOfWorkProvider (integration)", () => {
       await userRepository.insert(created);
     });
 
-    // Capture v=0 token, advance the row to v=1, then re-use the stale
-    // token. The OCC guard must abort the batch.
     const found = await container.unitOfWorkProvider.run(
       async ({ userRepository }) => userRepository.findById(created.id),
     );

@@ -115,7 +115,6 @@ export abstract class AsyncWorkDurableObject<
     return this.selfLocatorValue;
   }
 
-  /** Built once, on the first entry that needs it, and cached. */
   protected tuning(): DeliveryTuning {
     if (this.cachedTuning === null) {
       this.cachedTuning = createDeliveryTuning(this.config.tuningOverrides);

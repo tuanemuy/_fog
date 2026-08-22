@@ -229,9 +229,8 @@ describe("state configs put the Durable Objects on the SQLite backend", () => {
 
 // The values that make "burn through the retries, then the DLQ" real
 // live in the request Worker's config, and the delivery tuning carries
-// them as declared values the constraint checks run against. They sat in
-// the `[env.consumer]` block that this Issue deleted, so they are exactly
-// the kind of value a restructure drops silently.
+// them as declared values the constraint checks run against. They are
+// exactly the kind of value a restructure drops silently.
 describe("queue consumer config matches the declared delivery tuning", () => {
   it.each(REQUEST_CONFIGS)("%s", (file) => {
     const consumers = queueConsumers(read(file));
@@ -305,8 +304,7 @@ describe("the DLQ is named the way the batch router recognises it", () => {
 // The diagnostic route takes no authentication and makes a Durable Object
 // round trip for any well-formed locator. Its whole containment is that
 // the variable turning it on exists in the local config and in no
-// deployed stage's, which until now was held by a comment in the
-// templates.
+// deployed stage's.
 describe("the diagnostic route is a local affordance only", () => {
   it("wrangler.toml declares it", () => {
     expect(read("wrangler.toml")).toMatch(/^DIAGNOSTICS_ENABLED = /m);

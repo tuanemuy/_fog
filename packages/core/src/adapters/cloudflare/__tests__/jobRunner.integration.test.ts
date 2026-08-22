@@ -399,8 +399,8 @@ describe("job runner", () => {
   });
 
   // One failing job neither aborts the rest of the pass nor escapes
-  // `alarm()`. #51 registers no handlers, so the missing-handler path is
-  // the realistic shape of that failure.
+  // `alarm()`. No handlers are registered yet, so the missing-handler
+  // path is the realistic shape of that failure.
   it("keeps going after a job with no registered handler", async () => {
     const stub = await initialiseUserData(nextUserId());
     let ran = 0;
@@ -439,8 +439,9 @@ describe("job runner", () => {
   });
 
   // Whether a roll-back stage exists is decided per row. With no stage
-  // registered — which is the whole of #51 — exhausting the attempts
-  // terminates the row directly and the terminal-mode write never fires.
+  // registered — which is the state production is in — exhausting the
+  // attempts terminates the row directly and the terminal-mode write
+  // never fires.
   it("enters terminal mode instead of poisoning when a roll-back stage exists", async () => {
     const stub = await initialiseUserData(nextUserId());
     const rollback: JobHandler = async () => ({ kind: "finished" });

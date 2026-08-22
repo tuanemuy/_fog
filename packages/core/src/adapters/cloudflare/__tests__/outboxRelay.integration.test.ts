@@ -150,7 +150,6 @@ describe("relay phase 1 — claim", () => {
         logger: recordingLogger(),
       });
 
-      // The two earliest are taken; what remains is the later one.
       expect(queue.sent.map((m) => m.eventId)).toEqual(["a", "b"]);
       const remaining = rows(state.storage).find((row) => row.id === "c");
       expect(remaining?.status).toBe("pending");

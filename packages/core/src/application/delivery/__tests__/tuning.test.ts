@@ -97,8 +97,8 @@ describe("delivery tuning declares every bound it is required to carry", () => {
   const tuning = createDeliveryTuning();
 
   // The three-tier bound on how much one wake-up touches. The middle one
-  // is not optional decoration: it is the threshold that makes "return
-  // the row to `pending` and release the lease" implementable at all.
+  // is the threshold that makes "return the row to `pending` and release
+  // the lease" implementable at all.
   it.each([
     ["jobsMaxJobsPerPass"],
     ["jobsMaxChunkIterations"],

@@ -93,10 +93,6 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
 
   for (const { row, ownerToken } of claimed) {
     try {
-      // Five items, taken from the row as they stand. The message is not
-      // a copy of the row: `aggregate_id` and the bookkeeping columns
-      // stay behind. `routingKey` is the one item the relay pushes at
-      // publish time — it is on neither the row nor the domain payload.
       await queue.send({
         eventId: row.id,
         type: row.type,
@@ -153,8 +149,7 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
 
 /**
  * The claim token has been taken over by a later claim, so the CAS wrote
- * nothing. The allow-list for logs still holds: `event.id` and `type` and
- * no more — never the message and never `owner_token`.
+ * nothing.
  */
 function warnLostLease(logger: Logger, row: OutboxRow): void {
   logger.warn("Outbox bookkeeping matched no row", {

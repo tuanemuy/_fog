@@ -461,7 +461,6 @@ describe("operator entry: list-quarantined-events", () => {
     expect(JSON.stringify(first.rows)).not.toContain("window-key");
     expect(JSON.stringify(first.rows)).not.toContain("tokenId");
 
-    // Continuing from a cursor skips what the cursor already covered.
     const rest = expectValue(
       await stub.listQuarantinedEvents({ completedAt: 1_000, eventId: "q1" }),
     );
@@ -626,7 +625,7 @@ describe("send-materials call guard", () => {
   // `status` is deliberately not one of the three conditions: the
   // consumer calls this *after* the relay moved the row to `published`,
   // so conditioning on `publishing` would kill the whole normal path.
-  // #51's material source is empty, so the answer is still
+  // The production material source is empty, so the answer is still
   // `nothing-to-send` — the three conditions are necessary for `send`,
   // not sufficient.
   it("passes the guard on a published row and stops at the empty material source (TC-outboxDelivery-023)", async () => {

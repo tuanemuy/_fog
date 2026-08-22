@@ -98,7 +98,7 @@ export type JobHandlerRegistry = Partial<Record<JobKind, JobHandler>>;
  * of terminating it, and the row becomes `poison` only if the roll-back
  * itself ends without completing.
  *
- * **#51 registers no handlers and no stages, so the default selector
+ * **No handlers and no stages are registered yet, so the default selector
  * answers "no stage" and the terminal-mode write never fires.** The
  * write only happens when a roll-back stage actually exists
  * (`spec/database/index.md`), and which kinds have one, what each does

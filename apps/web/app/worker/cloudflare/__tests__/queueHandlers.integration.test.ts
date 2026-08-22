@@ -175,8 +175,8 @@ afterEach(() => {
 });
 
 describe("mail consumer", () => {
-  // The bucket answers `nothing-to-send` because #51 has no material
-  // source; the consumer's contract is to ack either way, since
+  // The bucket answers `nothing-to-send` because there is no material
+  // source yet; the consumer's contract is to ack either way, since
   // `nothing-to-send` is not a failure.
   it("acks a message the bucket answers `nothing-to-send` for, without calling the provider", async () => {
     const deps = container();

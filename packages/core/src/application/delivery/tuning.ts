@@ -60,7 +60,7 @@ export type DeliveryTuning = Readonly<{
    * Tier 2: chunk iterations one job may run. Reaching it returns the
    * row to `pending` and releases `lease_until` / `owner_token` in the
    * same transaction that commits the progress — this threshold *is*
-   * what makes that rule implementable, so it cannot be omitted.
+   * what makes that rule implementable.
    */
   jobsMaxChunkIterations: number;
   /** Tier 3: rows one chunk may touch. */

@@ -190,7 +190,7 @@ describe("D1UserRepository (integration)", () => {
       "OPTIMISTIC_LOCK_FAILURE",
     );
     // `redactForClient` passes `conflict` messages through to the client,
-    // so the message must not leak internal identifiers — see #55.
+    // so the message must not leak internal identifiers.
     expect(isConflictError(error) && error.message).not.toContain(user.id);
     expect(isConflictError(error) && error.message).not.toContain(
       String(found.expectedVersion),

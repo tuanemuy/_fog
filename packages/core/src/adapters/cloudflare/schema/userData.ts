@@ -24,8 +24,8 @@ function applyV1(sql: SqlStorage): void {
   // material a later recovery reads (`spec/recovery/index.md`).
   //
   // The `kind` value domain is five tokens and that is all of them.
-  // #51 carries the schema but places no writer for `credential-change`
-  // or `withdrawal`: both stages belong to sagas outside this slice.
+  // No writer exists here for `credential-change` or `withdrawal`: both
+  // stages belong to sagas outside this slice.
   sql.exec(`CREATE TABLE IF NOT EXISTS operations (
     operation_id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('signup','link','unlink','credential-change','withdrawal')),

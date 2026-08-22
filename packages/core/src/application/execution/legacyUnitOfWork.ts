@@ -18,9 +18,9 @@ import type { UserRepository } from "@repo/core/domain/identity/ports/userReposi
  * It is deleted together with the D1 `users` path when those usecases
  * move into the User Data DO (#64). Nothing else may import it.
  *
- * The event-collection method that used to sit on this context is gone:
- * `outbox_events` lives in the emitting Durable Object now, and the only
- * write path into it is the canonical context's `enqueueEvent`.
+ * This context carries no event registration point: `outbox_events` lives
+ * in the emitting Durable Object, and the only write path into it is the
+ * canonical context's `enqueueEvent`.
  */
 export interface LegacyUnitOfWorkContext {
   userRepository: UserRepository;

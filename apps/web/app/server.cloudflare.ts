@@ -70,9 +70,9 @@ const DEFAULT_DIAGNOSTIC_LOCATOR = "dir:g1:b0";
  * from an untouched one, so accepting the other locator shape — a
  * `userId` — would answer whether an account holds data.
  *
- * **Kept permanently.** It is the regression gate for the boot failure
- * this Issue fixed; removing it would mean the next config change had to
- * rediscover the same `script_name` drift by hand.
+ * **Kept permanently.** It is the regression gate for that boot failure;
+ * removing it would mean the next config change had to rediscover the
+ * same `script_name` drift by hand.
  */
 async function handleDiagnostic(
   request: Request,

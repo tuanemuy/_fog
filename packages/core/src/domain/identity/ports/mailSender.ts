@@ -30,8 +30,8 @@ import type { Email } from "../valueObject";
  * the value object — that reconstruction is the second of the two
  * validation points, not a third one.
  *
- * #51 wires the development adapter only; the production provider adapter
- * arrives with the reset flow (#12).
+ * Only the development adapter is wired today; the production provider
+ * adapter arrives with the reset flow (#12).
  */
 export interface MailSender {
   sendPasswordResetMail(

@@ -13,8 +13,8 @@ export type ResetMailMaterial = Readonly<{
 }>;
 
 /**
- * The seam between the delivery machinery (#51) and the tables that hold
- * the material (#12).
+ * The seam between the delivery machinery and the tables that hold the
+ * material (#12).
  *
  * **Contract, fixed here so the implementation cannot widen it:** the
  * source returns material only when the token is inside its TTL, has not

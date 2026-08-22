@@ -30,9 +30,6 @@ describe("OCC guard via _occ_guard CHECK constraint", () => {
     const db = drizzle(env.DB, { schema: { users, occGuard } });
     await db.insert(users).values(seedRow("user-1"));
 
-    // Stale version: row is at v=0, attempt to advance from v=99 → v=100.
-    // The UPDATE will match zero rows, the guard INSERT will violate the
-    // CHECK constraint, and the entire batch must roll back.
     const stalePreviousVersion = 99;
     const promise = db.batch([
       db
@@ -60,7 +57,6 @@ describe("OCC guard via _occ_guard CHECK constraint", () => {
       version: 0,
     });
 
-    // The guard INSERT must have rolled back too — no stray rows.
     const guardRows = await db.select().from(occGuard);
     expect(guardRows).toHaveLength(0);
   });
@@ -98,9 +94,6 @@ describe("OCC guard via _occ_guard CHECK constraint", () => {
     const db = drizzle(env.DB, { schema: { users, occGuard } });
     await db.insert(users).values(seedRow("user-3"));
 
-    // An unrelated INSERT ahead of an OCC-guarded UPDATE that matches
-    // zero rows: the guard must abort the whole batch, so the INSERT
-    // must not persist either.
     const promise = db.batch([
       db.insert(users).values(seedRow("user-4")),
       db

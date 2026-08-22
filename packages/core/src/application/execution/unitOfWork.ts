@@ -61,7 +61,7 @@ export type EnqueueJobInput<TKind extends string> = Readonly<{
  * Value domain of `operations.kind` — five tokens, and that is the whole
  * of it (`spec/database/index.md`). Two of them (`credential-change` /
  * `withdrawal`) are reservations for sagas whose stages live outside this
- * spec; #51 carries the schema but places no writer for them.
+ * spec: the schema carries them, and no writer exists for them today.
  */
 export type OperationKind =
   | "signup"
@@ -121,7 +121,7 @@ export interface CommonUnitOfWorkContext<
 }
 
 /**
- * User Data DO context — the complete roster as of #51. Aggregate
+ * User Data DO context — the complete roster today. Aggregate
  * repositories and the remaining non-aggregate stores are added by the
  * slices that own them (#10 / #64).
  *
@@ -135,7 +135,7 @@ export interface UserDataUnitOfWorkContext
 }
 
 /**
- * Identity Directory DO context — the complete roster as of #51. The v1
+ * Identity Directory DO context — the complete roster today. The v1
  * schema of this DO class carries no business table at all (the window
  * and token tables are #12, `credential_mappings` is #64).
  */

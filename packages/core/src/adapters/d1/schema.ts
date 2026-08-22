@@ -69,13 +69,12 @@ export const users = sqliteTable(
   ],
 );
 
-// The outbox no longer lives here. An event row is written in the
-// Durable Object that emitted it, inside the same `transactionSync` as
-// the business data, because only the emitting DO's own tables can be
-// written atomically with the update that produced the event. The
-// `processed_events` table is gone with it: idempotency keys are declared
-// per consumer, and no shared processed-events store exists.
-// `0001_drop_d1_outbox.sql` drops both tables.
+// No outbox table here: an event row is written in the Durable Object
+// that emitted it, inside the same `transactionSync` as the business
+// data, because only the emitting DO's own tables can be written
+// atomically with the update that produced the event. There is no
+// `processed_events` table either — idempotency keys are declared per
+// consumer, and no shared processed-events store exists.
 
 // Name of the CHECK constraint on `_occ_guard.n > 0`. Exported so the
 // adapter's OCC-violation detector can match against it without

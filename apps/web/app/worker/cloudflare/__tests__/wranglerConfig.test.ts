@@ -138,6 +138,12 @@ function jsNumber(body: string, key: string): number | null {
   return raw === undefined ? null : Number(raw);
 }
 
+/** Seconds passed to `--message-retention-period-secs` in a deploy header. */
+function retentionPeriodSecs(toml: string): number | null {
+  const raw = /--message-retention-period-secs (\d+)/.exec(toml)?.[1];
+  return raw === undefined ? null : Number(raw);
+}
+
 function jsString(body: string, key: string): string | null {
   return new RegExp(`\\b${key}:\\s*"([^"]*)"`).exec(body)?.[1] ?? null;
 }
@@ -249,6 +255,20 @@ describe("queue consumer config matches the declared delivery tuning", () => {
     expect(events?.deadLetterQueue).toBe(dlq?.queue);
     // A dead-letter target on the DLQ itself would loop.
     expect(dlq?.deadLetterQueue).toBeNull();
+  });
+});
+
+// The DLQ's retention is a Queue-resource setting with no wrangler key,
+// so the only place the real value appears in the repository is the
+// `wrangler queues update` step in each deploy template's header. That
+// header is therefore the observable counterpart of the declared
+// `dlqRetentionMs`, and moving the declaration without it silently
+// breaks both constraints `createDeliveryTuning` checks the sum against.
+describe("the deploy headers set the DLQ retention the tuning declares", () => {
+  it.each(REQUEST_CONFIGS.slice(1))("%s", (file) => {
+    expect(retentionPeriodSecs(read(file))).toBe(
+      DELIVERY_TUNING_DEFAULTS.dlqRetentionMs / 1000,
+    );
   });
 });
 

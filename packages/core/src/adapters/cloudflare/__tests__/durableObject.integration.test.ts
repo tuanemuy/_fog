@@ -3,6 +3,7 @@ import { DELIVERY_TUNING_DEFAULTS } from "@repo/core/application/delivery/tuning
 import type {
   RpcEnvelope,
   SendMailMaterials,
+  SerializedRpcError,
 } from "@repo/core/application/delivery/types";
 import type { Logger } from "@repo/core/application/ports/logger";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
@@ -23,7 +24,7 @@ import {
   userDataStub,
 } from "./helpers";
 
-function expectError<T>(envelope: RpcEnvelope<T>): { code: string | null } {
+function expectError<T>(envelope: RpcEnvelope<T>): SerializedRpcError {
   expect(envelope.ok).toBe(false);
   if (envelope.ok) throw new Error("expected a failed envelope");
   return envelope.error;
@@ -578,6 +579,79 @@ describe("send-materials response", () => {
       expect(await keyOf("s1")).toBe(first);
       expect(await keyOf("s2")).not.toBe(first);
     });
+  });
+});
+
+// The envelope reaches the request Worker's logger and tracing before any
+// client-facing redaction, so it is bound by the same hygiene rule as a
+// `terminal_reason` — and by the same projection. The throw is planted in
+// the one entry that handles the delivery material, which is where a mail
+// provider's SDK would be the one writing the `message`.
+describe("the RPC envelope's failure projection", () => {
+  function throwFromMaterialSource(
+    instance: IdentityDirectoryDurableObject,
+    thrown: unknown,
+  ): void {
+    (
+      instance as unknown as { materialSource: ResetMailMaterialSource }
+    ).materialSource = {
+      resolve: () => {
+        throw thrown;
+      },
+    };
+  }
+
+  it("carries the code and the error name, never the thrown message", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      seedPublished(state.storage, "s1", LIVE_TOKEN_ID);
+      throwFromMaterialSource(
+        instance,
+        new TypeError(
+          `rejected request to ${MATERIAL.to} with ${MATERIAL.resetToken}`,
+        ),
+      );
+
+      const error = expectError(
+        await instance.getResetMailMaterials("s1", OWNER_TOKEN),
+      );
+
+      // What an operator triages on survives the projection.
+      expect(error.kind).toBe("system");
+      expect(error.code).toBe("UNCLASSIFIED_ERROR");
+      expect(error.message).toBe("TypeError");
+      expect(JSON.stringify(error)).not.toContain(MATERIAL.to);
+      expect(JSON.stringify(error)).not.toContain(MATERIAL.resetToken);
+    });
+  });
+
+  it("falls back to a fixed phrase for a thrown value that is not an Error", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      seedPublished(state.storage, "s2", LIVE_TOKEN_ID);
+      throwFromMaterialSource(instance, MATERIAL.to);
+
+      const error = expectError(
+        await instance.getResetMailMaterials("s2", OWNER_TOKEN),
+      );
+
+      expect(error.code).toBe("UNCLASSIFIED_ERROR");
+      expect(error.message).toBe("Durable Object entry failed");
+      expect(JSON.stringify(error)).not.toContain(MATERIAL.to);
+    });
+  });
+
+  it("keeps a CodedError's own serialized form", async () => {
+    const stub = await initialiseBucket(nextBucket());
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("UPDATE _meta SET schema_version = 99");
+    });
+
+    const error = expectError(await stub.listQuarantinedEvents());
+    expect(error.code).toBe("SCHEMA_VERSION_AHEAD");
+    expect(error.message.length).toBeGreaterThan(0);
   });
 });
 

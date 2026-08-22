@@ -470,6 +470,71 @@ describe("recordOperation", () => {
   });
 });
 
+// The distinction under test is the one the type declares: omitting
+// `terminalReason` leaves the recorded reason alone, and only `null`
+// clears it. A phase-only advance is the shape that would otherwise
+// erase it — `spec/recovery/index.md` L149 writes exactly that call.
+describe("updateOperation", () => {
+  it("keeps the recorded terminal reason through a phase-only advance and clears it on an explicit null", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const seam = seamOf<UserDataUnitOfWorkContext>(instance);
+      const locators = [{ credentialId: "cred-1", bucket: 3 }];
+      const readOperation = () =>
+        state.storage.sql
+          .exec<{
+            phase: string;
+            terminal_reason: string | null;
+            target_locators: string | null;
+          }>(
+            "SELECT phase, terminal_reason, target_locators FROM operations WHERE operation_id = 'op-terminal'",
+          )
+          .toArray()[0];
+
+      await seam.runUnitOfWork((ctx) => {
+        ctx.recordOperation({
+          operationId: "op-terminal",
+          kind: "link",
+          payload: {},
+          phase: "started",
+          targetLocators: locators,
+        });
+      });
+
+      await seam.runUnitOfWork((ctx) => {
+        ctx.updateOperation({
+          operationId: "op-terminal",
+          phase: "cleanup",
+          terminalReason: "forward-conflict op-terminal",
+        });
+      });
+      expect(readOperation()?.terminal_reason).toBe(
+        "forward-conflict op-terminal",
+      );
+
+      await seam.runUnitOfWork((ctx) => {
+        ctx.updateOperation({ operationId: "op-terminal", phase: "done" });
+      });
+      const advanced = readOperation();
+      expect(advanced?.phase).toBe("done");
+      expect(advanced?.terminal_reason).toBe("forward-conflict op-terminal");
+      expect(advanced?.target_locators).toBe(JSON.stringify(locators));
+
+      await seam.runUnitOfWork((ctx) => {
+        ctx.updateOperation({
+          operationId: "op-terminal",
+          phase: "done",
+          terminalReason: null,
+        });
+      });
+      const cleared = readOperation();
+      expect(cleared?.terminal_reason).toBeNull();
+      expect(cleared?.target_locators).toBe(JSON.stringify(locators));
+    });
+  });
+});
+
 function readNextRunAt(storage: DurableObjectStorage): number | null {
   return (
     storage.sql

@@ -57,6 +57,18 @@ export type RelayPassOptions = Readonly<{
  * a DO reset there leaves the row to be re-claimed once its lease expires
  * and published again.
  *
+ * **Phases 2 and 3 therefore fail differently and are caught separately.**
+ * `quarantined` is defined for a row the relay could not publish; once
+ * `send()` has returned, the message is on the Queue and the row is no
+ * longer a publish failure. Treating a failed phase 3 as one would advance
+ * `attempt` and, at the ceiling, quarantine a row whose message is already
+ * in flight — and the send-materials call guard would then answer
+ * `nothing-to-send`, so that event's mail would never arrive. A phase 3
+ * that throws writes nothing at all: the row stays `publishing` and its
+ * lease expiry re-claims it, which is the same recovery a DO reset in that
+ * gap takes. The re-publish is inside at-least-once and every consumer is
+ * idempotent on `event.id`.
+ *
  * **Phase 2 publishes row by row with `send()`; `sendBatch` is not used.**
  * `sendBatch` is all-or-nothing, so one message that trips a limit would
  * advance `attempt` on every row claimed in that wake-up, and the per-row
@@ -92,18 +104,6 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
         routingKey: options.routingKey,
         ownerToken,
       });
-      const matched = storage.transactionSync(() =>
-        finalizeRow(
-          storage.sql,
-          OUTBOX_TABLE,
-          row.id,
-          ownerToken,
-          "completed",
-          now,
-          null,
-        ),
-      );
-      if (!matched) warnLostLease(logger, row);
     } catch (error) {
       // The allow-list for logs is `event.id` and `type`. The message as
       // a whole never goes to a log, and `owner_token` never does; the
@@ -125,6 +125,28 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
           cause: failureLabel(bookkeepingError, "Bookkeeping failed"),
         });
       }
+      continue;
+    }
+
+    try {
+      const matched = storage.transactionSync(() =>
+        finalizeRow(
+          storage.sql,
+          OUTBOX_TABLE,
+          row.id,
+          ownerToken,
+          "completed",
+          now,
+          null,
+        ),
+      );
+      if (!matched) warnLostLease(logger, row);
+    } catch (error) {
+      logger.error("Failed to record outbox publish", {
+        eventId: row.id,
+        type: row.type,
+        cause: failureLabel(error, "Bookkeeping failed"),
+      });
     }
   }
 }

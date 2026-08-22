@@ -61,6 +61,32 @@ function partiallyFailingQueue(
   };
 }
 
+/**
+ * Wraps the storage so that the nth `transactionSync` call — and only
+ * that one — throws.
+ *
+ * Failing exactly one call is what makes the two phases distinguishable:
+ * if the failure-bookkeeping write that follows a shared catch also
+ * failed, the row would be left claimed for either implementation and the
+ * test could not tell them apart.
+ */
+function storageFailingTransaction(
+  storage: DurableObjectStorage,
+  failingCall: number,
+): DurableObjectStorage {
+  let calls = 0;
+  return {
+    get sql() {
+      return storage.sql;
+    },
+    transactionSync: <T>(fn: () => T): T => {
+      calls += 1;
+      if (calls === failingCall) throw new Error("storage unavailable");
+      return storage.transactionSync(fn);
+    },
+  } as unknown as DurableObjectStorage;
+}
+
 function seedEvent(
   storage: DurableObjectStorage,
   id: string,
@@ -353,6 +379,97 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
       });
 
       expect(queue.sent).toHaveLength(0);
+    });
+  });
+
+  // Once `send()` has returned the message is on the Queue, so a phase 3
+  // that throws is not a publish failure. Advancing `attempt` for it would
+  // quarantine a row whose message is already in flight, and the
+  // send-materials guard would then answer `nothing-to-send` — that
+  // event's mail would never arrive.
+  it("leaves a published row claimed when only the finalize fails, and never quarantines it", async () => {
+    const stub = await initialiseBucket(nextBucket());
+    // The attempts are already spent, so a phase 3 failure classified as
+    // a publish failure terminates this row instead of releasing it.
+    const limited = createDeliveryTuning({ relayMaxAttempts: 1 });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "e1", 1_000);
+
+      const queue = recordingQueue();
+      const logger = recordingLogger();
+      await runRelayPass({
+        // Call 1 is the claim; call 2 is the finalize.
+        storage: storageFailingTransaction(state.storage, 2),
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning: limited,
+        now: NOW,
+        logger,
+      });
+
+      expect(queue.sent.map((m) => m.eventId)).toEqual(["e1"]);
+
+      const row = rows(state.storage)[0];
+      expect(row?.status).toBe("publishing");
+      expect(row?.attempt).toBe(0);
+      expect(row?.terminal_reason).toBeNull();
+      expect(row?.completed_at).toBeNull();
+      // Still leased, so the lease expiry is what brings it back.
+      expect(row?.lease_until).toBe(NOW + limited.relayLeaseMs);
+
+      // Recorded under its own label: an operator reading "publish
+      // failed" for a message that did go out would chase the wrong side.
+      expect(
+        logger.entries.filter((e) => e.message === "Outbox publish failed"),
+      ).toHaveLength(0);
+      const entry = logger.entries.find(
+        (e) => e.message === "Failed to record outbox publish",
+      );
+      expect(Object.keys(entry?.meta ?? {}).sort()).toEqual([
+        "cause",
+        "eventId",
+        "type",
+      ]);
+      expect(entry?.meta?.cause).toBe("Error");
+    });
+  });
+
+  it("re-claims and re-publishes that row once its lease expires", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "e1", 1_000);
+
+      const first = recordingQueue();
+      await runRelayPass({
+        storage: storageFailingTransaction(state.storage, 2),
+        queue: first,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      const second = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue: second,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW + tuning.relayLeaseMs + 1,
+        logger: recordingLogger(),
+      });
+
+      // Delivered twice, which is inside at-least-once: every consumer is
+      // idempotent on `event.id`.
+      expect(second.sent.map((m) => m.eventId)).toEqual(["e1"]);
+      expect(second.sent[0]?.ownerToken).not.toBe(first.sent[0]?.ownerToken);
+
+      const row = rows(state.storage)[0];
+      expect(row?.status).toBe("published");
+      expect(row?.attempt).toBe(0);
+      expect(row?.terminal_reason).toBeNull();
     });
   });
 

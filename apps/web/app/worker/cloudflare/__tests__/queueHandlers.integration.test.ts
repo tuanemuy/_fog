@@ -122,10 +122,31 @@ const message = (
   ...overrides,
 });
 
+const batchOfMany = (queue: string, bodies: readonly OutboxQueueMessage[]) =>
+  createMessageBatch<OutboxQueueMessage>(
+    queue,
+    bodies.map((body, index) => ({
+      id: `m${index + 1}`,
+      timestamp: new Date(),
+      attempts: 1,
+      body,
+    })),
+  );
+
 const batchOf = (queue: string, body: OutboxQueueMessage) =>
-  createMessageBatch<OutboxQueueMessage>(queue, [
-    { id: "m1", timestamp: new Date(), attempts: 1, body },
-  ]);
+  batchOfMany(queue, [body]);
+
+// A body the message's own type says cannot occur. The relay is the only
+// publisher and always sends the five items, so this stands for the shape
+// the boundary is declared to hold against rather than a reachable input.
+const unreadableBody = null as unknown as OutboxQueueMessage;
+
+function throwingLogger(): Logger {
+  const fail = (): never => {
+    throw new Error("logger unavailable");
+  };
+  return { info: fail, warn: fail, error: fail };
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -302,10 +323,50 @@ describe("mail consumer", () => {
       expect(JSON.stringify(entry.meta)).not.toContain(OWNER_TOKEN);
     }
   });
+
+  // Isolation is per message, not per message whose body could be read:
+  // the body is destructured inside the boundary, so an unreadable one
+  // takes the same disposition as any other failure and the message after
+  // it still gets its own.
+  it("isolates a message whose body cannot be read from the rest of the batch", async () => {
+    const deps = container();
+    const batch = batchOfMany(EVENTS_QUEUE, [unreadableBody, message()]);
+
+    await expect(handleEventsBatch(batch, deps)).resolves.toBeUndefined();
+
+    const result = await getQueueResult(batch, createExecutionContext());
+    expect(result.retryMessages).toEqual([{ msgId: "m1" }]);
+    expect(result.explicitAcks).toEqual(["m2"]);
+    const entry = entries(deps)[0];
+    expect(entry?.meta.eventId).toBeNull();
+    expect(entry?.meta.type).toBeNull();
+  });
+
+  // The catch is what keeps `queue()` free of unhandled rejections, so it
+  // may not itself throw: a logger that fails still leaves the message
+  // with a disposition.
+  it("lets no throw escape when the log of a caught failure fails", async () => {
+    const deps = container({
+      logger: throwingLogger(),
+      bindings: {
+        USER_DATA: env.USER_DATA,
+        IDENTITY_DIRECTORY: unreachableDirectory(),
+      },
+    });
+    const batch = batchOf(EVENTS_QUEUE, message());
+
+    await expect(handleEventsBatch(batch, deps)).resolves.toBeUndefined();
+
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
+    ).toEqual([{ msgId: "m1" }]);
+  });
 });
 
 describe("DLQ handler", () => {
-  it("records the event id, type and attempt count, then acks", async () => {
+  // The allow-list is `event.id` and `type`, which is the whole of what
+  // a log may carry about a queue message.
+  it("records the event id and type, then acks", async () => {
     const deps = container();
     const batch = batchOf(DLQ_QUEUE, message());
 
@@ -315,15 +376,39 @@ describe("DLQ handler", () => {
       (await getQueueResult(batch, createExecutionContext())).retryMessages,
     ).toEqual([]);
     const entry = entries(deps)[0];
-    // `attempts` is delivery metadata on the batch, not an item of the
-    // message body, so it falls outside the message allow-list. The body
-    // itself is still never logged.
-    expect(Object.keys(entry?.meta ?? {}).sort()).toEqual([
-      "attempts",
-      "eventId",
-      "type",
-    ]);
+    expect(Object.keys(entry?.meta ?? {}).sort()).toEqual(["eventId", "type"]);
     expect(JSON.stringify(entry?.meta)).not.toContain(OWNER_TOKEN);
+  });
+
+  // This is the terminal sink: a throw out of here becomes a batch-wide
+  // retry that the DLQ consumer answers with permanent discard, taking
+  // the record with it. So a message nothing can be read from is still
+  // acked, and what could be read is logged as `null`.
+  it("acks a message whose body cannot be read, recording what it could", async () => {
+    const deps = container();
+    const batch = batchOf(DLQ_QUEUE, unreadableBody);
+
+    expect(() => handleDlqBatch(batch, deps)).not.toThrow();
+
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
+    ).toEqual([]);
+    const entry = entries(deps)[0];
+    expect(entry?.meta).toEqual({ eventId: null, type: null });
+  });
+
+  // The record is best effort and the ack is not: recording is what the
+  // handler is for, but letting a throw reach `queue()` is what it must
+  // never do.
+  it("acks even when the log itself fails", async () => {
+    const deps = container({ logger: throwingLogger() });
+    const batch = batchOf(DLQ_QUEUE, message());
+
+    expect(() => handleDlqBatch(batch, deps)).not.toThrow();
+
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
+    ).toEqual([]);
   });
 
   // Forwarding a DLQ message to an external monitoring or log-aggregation

@@ -87,3 +87,37 @@ fix内訳: domain 5 / application 6 / adapter 10 / worker-infra 7
 
 R2: 新規 18 / fix 17 / fix-editorial 0 / wont-fix 1 / defer 1 / 継承 1（方針フェーズ: 実施）
 fix内訳: domain 3 / application 4 / adapter 6 / worker-infra 4
+
+## Round 3
+
+判定の詳細と実行計画は `triage-plan-003.md` を正とする。
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `adapters/cloudflare/outboxRelay.ts:runRelayPass/相3` | R3 | fix | **配送が落ちる実害**。相2と相3が同じ `try` にあり、publish 成功後の finalize 失敗が publish 失敗として `attempt` を進め、上限で `quarantined` になる。`spec/database/index.md` L535 は「at-least-once の根拠は相2と相3のあいだ」、`spec/async/index.md` L167 は `quarantined` を「publish **できない**」場合に限っている。`jobRunner.ts` も同型 | 0 |
+| `apps/web/app/worker/cloudflare/queueHandlers.ts:handleDlqBatch/catch-boundary` | R3 | fix | DLQ ハンドラに catch 境界が無く throw が `queue()` から抜ける。**裁定: 失敗時は `ack` + 読めた範囲のベストエフォートのログ**（`max_retries=1` で先の DLQ も無いため retry は耐久性の錯覚にしかならない） | 0 |
+| `adapters/cloudflare/stores/operationsStore.ts:writeUpdatedOperation` | R3 | fix | `terminalReason` を省いた `updateOperation` が既存値を無条件で NULL に潰す（`targetLocators` は保持しており非対称） | 0 |
+| `apps/web/app/worker/cloudflare/queueHandlers.ts:handleEventsBatch/catch-boundary` | R3 | fix | 分割代入と `createQueueContainer(env)` が catch 境界の外にある | 0 |
+| `adapters/cloudflare/durableObjectBase.ts:serializeRpcError/hygiene` | R3 | fix | `failureLabel` が拒否している `error.message` を RPC エンベロープ側では丸ごと載せている | 0 |
+| `apps/web/package.json:7-8/型生成の衝突` | R3 | fix | `skipLibCheck: true` だけが TS2717 / TS2300 を隠している。**裁定: tsconfig の `exclude` で衝突を成立させない形にし、ADR-023 の記述を実態へ是正する。生成コマンド2本は AC-15 の要求なので残す** | 0 |
+| `apps/web/app/worker/cloudflare/queueHandlers.ts:153/ログ衛生` | R3 | fix | DLQ ハンドラの `attempts` が spec の許可リストをコードコメントだけの例外で上書きしている | 0 |
+| `apps/web/wrangler.*.toml.tpl:20/設定整合` | R3 | fix | `--message-retention-period-secs 600` と `dlqRetentionMs` を繋ぐテストが無く、他の宣言値／実設定ペアと形が揃っていない | 0 |
+| `domain/common/event.ts:EventId/テスト・正規化` | R3 | fix | 非空不変条件のテストが0件で、`trim()` した値で判定して raw を返すため `UserId` と正規化が非対称 | 0 |
+| `docs/backend_implementation_example.md/docs-drift` | R1 | fix | **判定継承**。R1 はバナー追加で決着したが、本文が退役 API を教え続けている点は残っている。バナーでは足りないという主張を新事実として採り、本文を直す | 1 |
+| `apps/web/wrangler.{staging,production}.toml.tpl:29/未確定の #NN` | R3 | wont-fix | R2 で「番号は Phase 5 で追記」と決着済み。`#NN` は置換の合図として意図的なプレースホルダで、表現を変えると手掛かりが消える（Phase 5 で実番号へ置換する） | 0 |
+| `CLAUDE.md:117/docs` | R3 | wont-fix | 本スキルでは `CLAUDE.md` を書き換えない。指摘の中身は妥当なので **Phase 7 で提案としてユーザーに上げる** | 0 |
+
+### 要確認の裁定（メイン）
+
+1. **DLQ ハンドラの失敗時の処分** → **`ack` + ベストエフォートのログ**。DLQ は終端のシンクで、ハンドラの契約は「記録して止まる」。`max_retries=1` かつ先の DLQ が無い以上 retry は結果を変えず、耐久性の錯覚を作るだけ。ログ自体が失敗しても catch して `ack` する（throw を `queue()` から出さないことが最優先）
+2. **型生成の衝突の閉じ方** → **tsconfig の `exclude` で衝突を成立させない形にし、ADR-023 の「マージは型エラーにならない」という記述を実態（`skipLibCheck` が隠しているだけ）へ是正する**。生成コマンド2本は AC-15 が明文で要求しているので残す
+
+### 検証で確定した事実（Round 3）
+
+- **relay の相分離**: 主張は**成立する**。正しい形は相2と相3を別 `try` に分け、相3 の失敗では `attempt` を進めず行を `publishing`（jobs なら `running`）のまま残して lease 満了の再 claim に委ね、ログだけ記帳失敗の別ラベルで残すこと
+- **型生成の衝突**: `apps/web/tsconfig.json` は `skipLibCheck: true` かつ `include: ["**/*"]` で、生成物2本が同一プログラムに入り `TS2717` / `TS2300` が隠れている。`StateEnv` は参照0件
+
+### ラウンドブロック
+
+R3: 新規 11 / fix 10 / fix-editorial 0 / wont-fix 2 / defer 0 / 継承 1（方針フェーズ: 実施）
+fix内訳: domain 2 / application 3 / adapter 2 / worker-infra 3

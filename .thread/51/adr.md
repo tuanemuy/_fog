@@ -519,17 +519,26 @@ AC-15 / ステップ12 は `start:cf` を `wrangler dev -c wrangler.toml -c wran
 - **同じ未解決は `wrangler deploy` にも及ぶ。** `wrangler deploy -c wrangler.toml --dry-run` は同じ3件（`#tanstack-start-entry` / `#tanstack-router-entry` / `tanstack-start-manifest:v`）を解決できずに失敗する。ステージ別 `.tpl` の `main` も同じソース entry なので、`pnpm deploy:<stage>` と `pnpm deploy:<stage>:all` の後半も同じ形で落ちる。**落ちるのは request 側だけで、state 側（`wrangler deploy -c wrangler.state.toml --dry-run` / `pnpm deploy:<stage>:state`）は成功する。** 両 `.tpl` のヘッダの deploy 手順はこの但し書きを持つ。
 - `wrangler` をソース entry に対して直接走らせる形を成立させるには TanStack Start 側の alias 設定が要る。**dev / deploy 双方を射程に含めて、本 Issue のスコープ外の別 Issue として起票する対象**（Phase 5）。request Worker の deploy については、Vite プラグインが吐く `dist/server/wrangler.json` を `wrangler deploy -c` に渡す形へ切り替える解もあるが、その生成物の設定はローカル `wrangler.toml` 由来なのでステージ別の名前と vars を別途手当てする必要がある。
 
-## ADR-023: `wrangler types` を2本走らせても `Cloudflare.Env` はマージされる
+## ADR-023: state 側の生成物は `apps/web/tsconfig.json` の `exclude` に置き、同一プログラムに入れない
 
 ### Context
 
-ステップ12 は「同じファイルへ2本生成すると `Cloudflare.Env` がグローバルに衝突する」ので出力先と interface 名を分けよ、としていた。分けて生成したところ、`__BaseEnv_Env` / `__BaseEnv_StateEnv` と `Env` / `StateEnv` は確かに分かれたが、**両ファイルとも `declare namespace Cloudflare { interface Env extends … }` を出力する**ので、`Cloudflare.Env` は2 Worker の bindings の**和集合**として interface マージされる。
+ステップ12 は「同じファイルへ2本生成すると `Cloudflare.Env` がグローバルに衝突する」ので出力先と interface 名を分けよ、としていた。分けて生成したところ、`__BaseEnv_Env` / `__BaseEnv_StateEnv` と `Env` / `StateEnv` は確かに分かれたが、グローバルの衝突は分離しきれていない。
+
+- **両ファイルとも `declare namespace Cloudflare { interface Env extends … }` を出力する**ので、`Cloudflare.Env` は2 Worker の bindings の**和集合**として interface マージされる。
+- 加えて**両ファイルが `Cloudflare.GlobalProps.mainModule` と `StringifyValues` を出力する**ので、`include: ["**/*"]` の同一プログラムに両方が入ると `worker-configuration.state.d.ts(13,3) TS2717`（`mainModule` は `app/server.cloudflare` と `app/worker/cloudflare/state` のどちらか一方にしかなれない）と `(19,6) TS2300: Duplicate identifier 'StringifyValues'` が立つ。**この2件は `skipLibCheck: true` が隠していただけ**で、`false` にすると実際に3件（request 側にも同名の `TS2300` が1件）現れる。
 
 ### Decision
 
-据え置く。本 Issue のコードは `Cloudflare.Env` を1箇所も参照していない — request Worker は `ServerEnv`、DO は `StateWorkerEnv` を明示的に定義して受け取る。`Cloudflare.Env` を読むのは `cloudflare:test` の `env` だけで、テストの `env.d.ts` がそこへ必要な binding を足している。
+`apps/web/tsconfig.json` の `exclude` に `worker-configuration.state.d.ts` を足し、衝突が成立しない形にする。`skipLibCheck` の値には依存させない。生成コマンド2本（`postinstall` / `predev:cf` / `cf:types`）は AC-15 の明文の要求なので残す。
+
+`StateEnv` はこの時点で**リポジトリ内の参照が0件**である — DO 側は `packages/core` に手書きした `StateWorkerEnv` を受け取っており、`apps/web` のどのモジュールも state 側の生成物を読まない。よって除外しても壊れる参照は無い。将来 `StateEnv` を使う側が来たら、その file から明示的に `import` する（グローバル宣言としては見えない）。
+
+`Cloudflare.Env` については据え置く。本 Issue のコードは1箇所も参照していない — request Worker は `ServerEnv`、DO は `StateWorkerEnv` を明示的に定義して受け取る。`Cloudflare.Env` を読むのは `cloudflare:test` の `env` だけで、テストの `env.d.ts` がそこへ必要な binding を足している。
 
 ### Consequences
 
-- マージは型エラーにならない（プロパティ集合がほぼ交わらず、重なる秘密は同じ `string` 型）。
-- **限界**: `Cloudflare.Env` は「どちらか一方の Worker にしか無い binding」も持っているように見える。**本 Issue のコードはそこを読まないので実害が無い**が、将来 `Cloudflare.Env` を直接使うコードを書くなら、その時点でこの和集合が誤りであることを踏まえる必要がある。ADR-010 の Consequences が言う「request 側との二重管理」の実体はここである。
+- 除外後は `Cloudflare.Env` / `Cloudflare.GlobalProps` とも request 側の生成物だけから決まる。`mainModule` は `app/server.cloudflare` に一意で、`Cloudflare.Exports` / `ctx.exports` がどちらの Worker のものか不定になる状態も消える。
+- **検証**: `skipLibCheck: false` で `pnpm typecheck` を回すと、除外前に出ていた上記3件が除外後は0件になる。残る差分は `worker-configuration.d.ts` と `lib: ["DOM", …]` の重複宣言だけで、これは本 ADR 以前から `skipLibCheck: true` が担っている射程であり本件とは独立である。
+- **限界**: `StateEnv` は `apps/web` のプログラムから見えないので、state 側 binding の増減が `apps/web` の typecheck では検出されない。検出は state 側の wrangler config と DO が受け取る `StateWorkerEnv` の対応に委ねられており、その一致を見るテストは無い。
+- **限界**: `Cloudflare.Env` は request 側の binding だけになったので、state 側にしか無い binding を `cloudflare:test` の `env` から読むテストは、テスト側の `env.d.ts` で宣言を足す必要がある（DO テストの `EVENTS_QUEUE` は既にその形になっている）。ADR-010 の Consequences が言う「request 側との二重管理」の実体はここである。

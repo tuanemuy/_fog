@@ -81,10 +81,17 @@ export type RecordOperationInput = Readonly<{
 export type UpdateOperationInput = Readonly<{
   operationId: string;
   phase: string;
-  terminalReason?: string;
   /**
-   * Replaces the stored array when present. Never emptied on completion:
-   * the locators stay as recovery material (`spec/recovery/index.md`).
+   * Omitted leaves the stored reason as it is; `null` clears it. The two
+   * are distinct because a call that only advances the phase must not
+   * erase a termination already recorded, and only the type says which of
+   * the two a caller meant — `terminalReason?: string` alone cannot.
+   */
+  terminalReason?: string | null;
+  /**
+   * Replaces the stored array when present, on the same terms. Never
+   * emptied on completion: the locators stay as recovery material
+   * (`spec/recovery/index.md`), so there is no clearing form for them.
    */
   targetLocators?: readonly Record<string, unknown>[];
 }>;

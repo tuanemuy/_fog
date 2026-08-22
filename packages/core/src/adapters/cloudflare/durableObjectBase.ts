@@ -32,6 +32,7 @@ import { failureLabel, newOwnerToken, updateMatchedRow } from "./rowRunner";
 import type { MigrationPlan } from "./schema/plan";
 
 const WAKE_UP_FAILED = "Wake-up step failed";
+const DO_ENTRY_FAILED = "Durable Object entry failed";
 
 /**
  * Bindings the state Worker gives its Durable Object classes.
@@ -446,12 +447,22 @@ function toQuarantinedSummary(row: QuarantinedRow): QuarantinedEventSummary {
  * not name the storage layer for either. It is also distinct from the code
  * `callDurableObject` raises when the stub call itself failed, so a log
  * says whether the DO fell over or was never reached.
+ *
+ * **The residue's `message` is the same code-owned projection the runners
+ * write to `terminal_reason`**, taken from {@link failureLabel} rather
+ * than reimplemented, so the hygiene rule of `spec/async/index.md` cannot
+ * come apart between the two places. The thrown value's own `message` is
+ * never taken: it is written by whoever threw it, a mail provider's SDK
+ * puts the rejected request — recipient and raw token — in it, and this
+ * value reaches the request Worker's logger and tracing un-redacted (the
+ * client-facing redaction in `errorResponse.ts` happens later and only for
+ * the client). `kind` and `code` survive, which is what the caller
+ * discriminates on.
  */
 function serializeRpcError(error: unknown): SerializedRpcError {
   if (isCodedError(error)) return error.toSerialized();
   return new SystemError(
     SystemErrorCode.UnclassifiedError,
-    error instanceof Error ? error.message : "Durable Object entry failed",
-    error,
+    failureLabel(error, DO_ENTRY_FAILED),
   ).toSerialized();
 }

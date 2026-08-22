@@ -1,6 +1,16 @@
 {
   "include": ["**/*"],
-  "exclude": ["node_modules", "**/*.stories.*", "dist/**"],
+  // `worker-configuration.state.d.ts` is excluded because both generated
+  // files declare `Cloudflare.GlobalProps.mainModule` and `StringifyValues`
+  // globally: holding them in one program is a TS2717 / TS2300 collision that
+  // only `skipLibCheck` would hide. A consumer of `StateEnv` imports it from
+  // the file explicitly.
+  "exclude": [
+    "node_modules",
+    "**/*.stories.*",
+    "dist/**",
+    "worker-configuration.state.d.ts"
+  ],
   "compilerOptions": {
     "lib": ["DOM", "DOM.Iterable", "ES2022"],
     "types": ["node", "vite/client"],

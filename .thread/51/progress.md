@@ -171,3 +171,7 @@ TC-47（saga の終端と回収）の3手段は**すべて #51 スコープ外**
 ### (m) 追加で起票が要る対象（本実装で判明）
 
 - **`wrangler dev` がソース entry を解決できない**（`#tanstack-start-entry` / `#tanstack-router-entry` / `tanstack-start-manifest:v`）。**#51 以前からの事象**で、単一 config でも同じ形で再現する。state Worker 単独は起動する。TanStack Start 側の alias 設定が要る（ADR-022）。
+
+### (n) `docs/backend_implementation_example.md` は #51 内で同期済み（→ #38 への引き継ぎは無い）
+
+本文を現行実装（同期 UoW 契約と `enqueueJob` / `enqueueEvent`、ドメイン層のイベント型定義点、DO の RPC エンベロープと `alarm()` の固定順、relay / job runner、request Worker の queue consumer / DLQ ハンドラ、OCC の実装形）へ書き替え、**陳腐化バナーは撤去した**。したがって**このファイルについて #38 が受け取るものは無い**。#38 のドキュメント側スコープは `docs/runtime_cloudflare.md` と README に限られる。

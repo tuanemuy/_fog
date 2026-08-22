@@ -102,6 +102,14 @@ export type JobPassOptions = Readonly<{
  * the two places retry lives inside a DO (the other is the Outbox relay);
  * it is never delegated to the platform.
  *
+ * **Running the handler and recording its result are caught separately.**
+ * Only the handler failing is a job failure. Once it has returned, a
+ * bookkeeping write that throws writes nothing at all — no `attempt`
+ * advance and no `poison` — and the row is left `running` for its lease
+ * expiry to re-claim, which is the same recovery a DO reset between the
+ * two takes. Job execution is at-least-once and every handler is
+ * idempotent, so re-running is the correct side to fall on.
+ *
  * The count limit is held independently of the relay's, so a backlog in
  * one pass cannot starve the other. Work is bounded by counts and never
  * by elapsed time — `Date.now()` does not advance while code runs.
@@ -117,6 +125,7 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
   });
 
   for (const { row, ownerToken } of claimed) {
+    let result: JobHandlerResult;
     try {
       // `status IN ('pending','running') AND terminal_reason IS NOT NULL`
       // is the definition of terminal mode. A row in it stops advancing
@@ -132,7 +141,7 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
       if (handler === null) {
         throw new Error(`No handler registered for job kind ${row.kind}`);
       }
-      const result = await handler({
+      result = await handler({
         storage,
         row,
         payload: JSON.parse(row.payload) as unknown,
@@ -140,10 +149,6 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
         now,
         tuning,
       });
-      const matched = storage.transactionSync(() =>
-        applyJobResult(storage, row, ownerToken, result, now),
-      );
-      if (!matched) warnLostLease(logger, row);
     } catch (error) {
       logger.error("Job execution failed", {
         kind: row.kind,
@@ -172,6 +177,20 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
           cause: failureLabel(bookkeepingError, "Bookkeeping failed"),
         });
       }
+      continue;
+    }
+
+    try {
+      const matched = storage.transactionSync(() =>
+        applyJobResult(storage, row, ownerToken, result, now),
+      );
+      if (!matched) warnLostLease(logger, row);
+    } catch (error) {
+      logger.error("Failed to record job result", {
+        kind: row.kind,
+        operationKey: row.operation_key,
+        cause: failureLabel(error, "Bookkeeping failed"),
+      });
     }
   }
 }

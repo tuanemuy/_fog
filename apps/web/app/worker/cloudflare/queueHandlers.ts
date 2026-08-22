@@ -20,8 +20,31 @@ import { isCodedError } from "@repo/core/lib/error";
  * constants, so it carries nothing from the call it describes; anything
  * else collapses to `null`.
  */
-function loggableCause(error: unknown): string | null {
+export function loggableCause(error: unknown): string | null {
   return isCodedError(error) ? error.code : null;
+}
+
+/**
+ * The two items a log may carry about a queue message, read defensively.
+ *
+ * `spec/async/index.md` allows `event.id` and `type` and nothing else, and
+ * this is the only place either is projected for a log. It is total: the
+ * bodies it runs for are the ones a handler could not destructure, so a
+ * body that is not an object — or that carries neither item as a string —
+ * yields `null` rather than throwing a second time.
+ */
+function loggableIdentity(body: unknown): {
+  eventId: string | null;
+  type: string | null;
+} {
+  const record: Record<string, unknown> =
+    typeof body === "object" && body !== null
+      ? (body as Record<string, unknown>)
+      : {};
+  return {
+    eventId: typeof record.eventId === "string" ? record.eventId : null,
+    type: typeof record.type === "string" ? record.type : null,
+  };
 }
 
 /**
@@ -69,17 +92,27 @@ function loggableCause(error: unknown): string | null {
  * the only place an operator can see that the reset never went out;
  * acking would discard it silently.
  *
+ * **The body is read inside the per-message boundary.** Isolation is per
+ * message, not per message whose body could be destructured: a body that
+ * is not the shape this signature promises fails like any other
+ * processing failure, and the messages after it still get their own
+ * disposition.
+ *
  * Logs carry `event.id`, `type` and the projection above, and nothing
  * more. The message as a whole is never logged: it carries `owner_token`,
  * which is a reusable secret.
+ *
+ * Limit: `ack()` / `retry()` themselves are assumed not to throw. They are
+ * the runtime's own handles on the message, and there is no disposition
+ * left to fall back to if they fail.
  */
 export async function handleEventsBatch(
   batch: MessageBatch<OutboxQueueMessage>,
   deps: QueueContainer,
 ): Promise<void> {
   for (const message of batch.messages) {
-    const { eventId, type, routingKey, ownerToken } = message.body;
     try {
+      const { eventId, type, routingKey, ownerToken } = message.body;
       if (type !== PASSWORD_RESET_REQUESTED) {
         deps.logger.warn("No consumer for queue message type", {
           eventId,
@@ -117,11 +150,18 @@ export async function handleEventsBatch(
       }
       message.ack();
     } catch (error) {
-      deps.logger.error("Mail consumer failed", {
-        eventId,
-        type,
-        cause: loggableCause(error),
-      });
+      try {
+        const { eventId, type } = loggableIdentity(message.body);
+        deps.logger.error("Mail consumer failed", {
+          eventId,
+          type,
+          cause: loggableCause(error),
+        });
+      } catch {
+        // Best effort by design: what this boundary owes `queue()` is the
+        // disposition below, so a log that cannot be written must not
+        // become a second failure that escapes it.
+      }
       message.retry();
     }
   }
@@ -134,20 +174,35 @@ export async function handleEventsBatch(
  * monitoring or log-aggregation sink — that prohibition is the price of
  * carrying `owner_token` on the message at all.
  *
- * `attempts` is delivery metadata supplied by `MessageBatch` rather than
- * an item of the message body, so it sits outside the body's allow-list.
- * The body as a whole is still never logged.
+ * The log carries `event.id` and `type` and nothing else, which is the
+ * whole of what `spec/async/index.md` allows about a queue message.
+ *
+ * **A failure here acks, and logs whatever could still be read.** This is
+ * the terminal sink: the DLQ consumer has no dead-letter queue of its own,
+ * so a retry is one redelivery followed by permanent discard and changes
+ * nothing except how much an operator is left with. The handler's contract
+ * is to record and stop, so the record is best effort — even a log that
+ * throws ends in an ack, because the one thing that must not happen is a
+ * throw escaping `queue()`.
+ *
+ * Limit: `ack()` itself is assumed not to throw; it is the runtime's own
+ * handle on the message and there is no disposition left below it.
  */
 export function handleDlqBatch(
   batch: MessageBatch<OutboxQueueMessage>,
   deps: QueueContainer,
 ): void {
   for (const message of batch.messages) {
-    deps.logger.error("Queue message reached the dead-letter queue", {
-      eventId: message.body.eventId,
-      type: message.body.type,
-      attempts: message.attempts,
-    });
+    try {
+      const { eventId, type } = loggableIdentity(message.body);
+      deps.logger.error("Queue message reached the dead-letter queue", {
+        eventId,
+        type,
+      });
+    } catch {
+      // The ack below is the disposition this handler owes `queue()`, and
+      // it must survive a message nothing could be read from.
+    }
     message.ack();
   }
 }

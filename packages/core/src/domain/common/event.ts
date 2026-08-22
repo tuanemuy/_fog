@@ -5,8 +5,8 @@ declare const eventIdBrand: unique symbol;
 export type EventId = string & { readonly [eventIdBrand]: true };
 
 // As with `UserId`, the domain treats event ids as opaque, non-empty
-// strings. Format (UUIDv7 in this template) is the `IdGenerator`'s
-// responsibility.
+// strings and normalises them by trimming. Format (UUIDv7 in this
+// template) is the `IdGenerator`'s responsibility.
 //
 // Its limit: minting is the only point of validation. Ids read back out
 // of a DO's own tables — by the relay's claim, the send-materials guard,
@@ -15,10 +15,11 @@ export type EventId = string & { readonly [eventIdBrand]: true };
 // them and so are not a transport boundary.
 export const EventId = {
   create: (id: string): EventId => {
-    if (id.trim().length === 0) {
+    const trimmed = id.trim();
+    if (trimmed.length === 0) {
       throw new BusinessRuleError("INVALID_EVENT_ID", "Invalid event id");
     }
-    return id as EventId;
+    return trimmed as EventId;
   },
 };
 

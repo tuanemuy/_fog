@@ -104,9 +104,17 @@ export type DeliveryTuning = Readonly<{
    * (`cli.js`), so a queue nobody configured keeps Cloudflare's documented
    * default of 4 days — 345,600,000 ms, at which
    * `queueMaxRetryPeriodMs + dlqRetentionMs` exceeds `resetTokenTtlMs` and
-   * `publishedRetentionMs` alike. Those checks hold over the declared
-   * values only; nothing in this repository can observe the queue's real
-   * setting.
+   * `publishedRetentionMs` alike.
+   *
+   * The staging and production deploy templates carry that step in their
+   * headers, and
+   * `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts` pins
+   * the seconds those headers pass to this declaration, so moving one
+   * without the other turns the suite red. What is pinned is the
+   * instruction, not the queue: whether anyone ran it, and what the Queue
+   * resource ended up set to, is observable nowhere in this repository, so
+   * the checks in {@link createDeliveryTuning} still hold over the declared
+   * values only.
    */
   dlqRetentionMs: number;
   /**

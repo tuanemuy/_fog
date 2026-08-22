@@ -32,6 +32,46 @@ function recordingLogger(): Logger & { errors: LogMeta[] } {
   };
 }
 
+function recordingErrorLogger(): Logger & {
+  entries: { message: string; meta: LogMeta }[];
+} {
+  const entries: { message: string; meta: LogMeta }[] = [];
+  return {
+    entries,
+    info: () => {},
+    warn: () => {},
+    error: (message, meta) => {
+      entries.push({ message, meta: meta ?? {} });
+    },
+  };
+}
+
+/**
+ * Wraps the storage so that the nth `transactionSync` call — and only
+ * that one — throws.
+ *
+ * Failing exactly one call is what makes running the handler and
+ * recording its result distinguishable: if the failure-bookkeeping write
+ * that follows a shared catch also failed, the row would be left claimed
+ * for either implementation and the test could not tell them apart.
+ */
+function storageFailingTransaction(
+  storage: DurableObjectStorage,
+  failingCall: number,
+): DurableObjectStorage {
+  let calls = 0;
+  return {
+    get sql() {
+      return storage.sql;
+    },
+    transactionSync: <T>(fn: () => T): T => {
+      calls += 1;
+      if (calls === failingCall) throw new Error("storage unavailable");
+      return storage.transactionSync(fn);
+    },
+  } as unknown as DurableObjectStorage;
+}
+
 // A provider SDK routinely puts the rejected request into the message it
 // throws, which for the mail path is the recipient and the raw token.
 // Handlers here throw one so the assertions fail if the message is taken.
@@ -331,6 +371,88 @@ describe("job runner", () => {
       // Deliberately not written: the row has not terminated.
       expect(row?.completed_at).toBeNull();
       expect(row?.attempt).toBe(0);
+    });
+  });
+
+  // Only the handler failing is a job failure. Once it has returned, a
+  // bookkeeping write that throws must not advance `attempt` — and must
+  // not poison the row — because the work itself did run.
+  it("leaves a job claimed when only the result bookkeeping fails, and never poisons it", async () => {
+    const stub = await initialiseUserData(nextUserId());
+    // The attempts are already spent, so a bookkeeping failure classified
+    // as a job failure terminates this row instead of releasing it.
+    const limited = createDeliveryTuning({ jobsMaxAttempts: 1 });
+    const registry: JobHandlerRegistry = {
+      "purge-trash": async () => ({ kind: "finished" }),
+    };
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedJob(state.storage, "purge-trash", "purge-trash");
+      const logger = recordingErrorLogger();
+
+      await runJobsPass({
+        // Call 1 is the claim; call 2 is the result bookkeeping.
+        storage: storageFailingTransaction(state.storage, 2),
+        tuning: limited,
+        now: NOW,
+        registry,
+        logger,
+      });
+
+      const row = jobRows(state.storage)[0];
+      expect(row?.status).toBe("running");
+      expect(row?.attempt).toBe(0);
+      expect(row?.terminal_reason).toBeNull();
+      expect(row?.completed_at).toBeNull();
+      // Still leased, so the lease expiry is what brings it back.
+      expect(row?.lease_until).toBe(NOW + limited.jobsLeaseMs);
+
+      expect(
+        logger.entries.filter((e) => e.message === "Job execution failed"),
+      ).toHaveLength(0);
+      expect(
+        logger.entries.find((e) => e.message === "Failed to record job result")
+          ?.meta.cause,
+      ).toBe("Error");
+    });
+  });
+
+  it("re-runs that job once its lease expires", async () => {
+    const stub = await initialiseUserData(nextUserId());
+    let ran = 0;
+    const registry: JobHandlerRegistry = {
+      "purge-trash": async () => {
+        ran += 1;
+        return { kind: "finished" };
+      },
+    };
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedJob(state.storage, "purge-trash", "purge-trash");
+
+      await runJobsPass({
+        storage: storageFailingTransaction(state.storage, 2),
+        tuning,
+        now: NOW,
+        registry,
+        logger: silentLogger,
+      });
+
+      await runJobsPass({
+        storage: state.storage,
+        tuning,
+        now: NOW + tuning.jobsLeaseMs + 1,
+        registry,
+        logger: silentLogger,
+      });
+
+      // Run twice, which is inside at-least-once: every handler is
+      // idempotent.
+      expect(ran).toBe(2);
+      const row = jobRows(state.storage)[0];
+      expect(row?.status).toBe("done");
+      expect(row?.attempt).toBe(0);
+      expect(row?.terminal_reason).toBeNull();
     });
   });
 

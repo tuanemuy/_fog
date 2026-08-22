@@ -60,32 +60,38 @@ export function writeRecordedOperation(
 /**
  * `updateOperation` — advances the phase and writes the terminal reason.
  *
- * `target_locators` is replaced only when the caller supplies a new
- * array; it is never emptied, not even on completion, because it is the
- * material a later recovery reads and the idempotency material against
- * double issuance (`spec/recovery/index.md`).
+ * `phase` is the only column every call writes. The two nullable columns
+ * are addressed the same way: omitting one leaves the stored value alone
+ * and passing an explicit value replaces it, so a call that only advances
+ * the phase erases neither. `terminal_reason` is on those terms because a
+ * termination already recorded is what an operator reads, and
+ * `target_locators` because it is the material a later recovery reads and
+ * the idempotency material against double issuance
+ * (`spec/recovery/index.md`) — which is also why `null` clears only
+ * `terminal_reason`: the locators have no clearing form at all.
  */
 export function writeUpdatedOperation(
   sql: SqlStorage,
   input: UpdateOperationInput,
 ): void {
-  const matched =
-    input.targetLocators !== undefined
-      ? updateMatchedRow(
-          sql,
-          "UPDATE operations SET phase = ?, terminal_reason = ?, target_locators = ? WHERE operation_id = ?",
-          input.phase,
-          input.terminalReason ?? null,
-          JSON.stringify(input.targetLocators),
-          input.operationId,
-        )
-      : updateMatchedRow(
-          sql,
-          "UPDATE operations SET phase = ?, terminal_reason = ? WHERE operation_id = ?",
-          input.phase,
-          input.terminalReason ?? null,
-          input.operationId,
-        );
+  const assignments = ["phase = ?"];
+  const bindings: SqlStorageValue[] = [input.phase];
+
+  if (input.terminalReason !== undefined) {
+    assignments.push("terminal_reason = ?");
+    bindings.push(input.terminalReason);
+  }
+  if (input.targetLocators !== undefined) {
+    assignments.push("target_locators = ?");
+    bindings.push(JSON.stringify(input.targetLocators));
+  }
+
+  const matched = updateMatchedRow(
+    sql,
+    `UPDATE operations SET ${assignments.join(", ")} WHERE operation_id = ?`,
+    ...bindings,
+    input.operationId,
+  );
 
   if (!matched) {
     throw new SystemError(

@@ -198,3 +198,20 @@ fix内訳: domain 0→休止 / application 0→休止 / adapter 0→休止 / wor
 R7: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規1件）
 fix内訳: general 1（Domain / Application / Adapter / Worker-Infra は休止中で、その範囲は General Review が確認）
 **`fix` を修正したラウンドは最終ラウンドにできないため、Round 8 で確認ラウンドを行う。**
+
+## Round 8（確認ラウンド）
+
+新規指摘ゼロ。台帳 ID の紐づけ44件・23 TC を spec の各行と照合して誤り0件を確認、受け入れ基準は 22/23 充足（残る1点は defer 済みの AC-15）。
+
+### ラウンドブロック
+
+R8: 新規 0 / fix 0 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規指摘ゼロ）
+fix内訳: general 0（Domain / Application / Adapter / Worker-Infra は休止中で、その範囲は General Review が確認）
+**`fix` ゼロのラウンドを観測。レビューループ完了 — APPROVED。**
+
+## 総括
+
+- ラウンド数: 8（フル4観点 = R1〜R5、Worker/Infra 単独 = R6、General Review 確認 = R7〜R8）
+- 取り込んだ指摘: fix 66 / fix-editorial 2
+- 見送り: wont-fix 5 / defer 3
+- 再指摘は最大1回で、3回のエスカレーション閾値には到達しなかった

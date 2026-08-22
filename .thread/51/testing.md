@@ -349,17 +349,20 @@ production は `staging` を `production` に読み替える（`pnpm cf:render:p
 - **期待結果:** 手順2 の**トップページは正常に描画される**（config 読み込みでは落ちない）一方、手順3 は 200 を返さずエラーになる。手順5 の unit テストが `script_name` と state config `name` の不一致で fail する。手順4 で両方とも回復する
 - **確認ポイント:** 手順3 がなお 200 を返す場合、診断経路が DO stub を経由していない（`doStubs.ts` を通っていない / 応答を固定値で返している）ので、AC-19 の判定 (2) が空振りしている
 
-### 2. 未初期化の User Data DO への診断 `read-schema-version`
+### 2. 未初期化の DO への診断 `read-schema-version`
 
 - **検証手段:** browser
 - **目的:** 診断エントリが migration ゲートを通らず、**1行も書かずに**未初期化を未初期化として返すこと（AC-23 (3)）を、実際の配線の上で確認する
 - **手順:**
   1. ローカルの DO 状態を消してから起動する（`apps/web/.wrangler/state` 配下の DO ストレージを削除する / 未使用の locator を指定する）
-  2. `pnpm dev` を起動し、**User Data DO の locator**（ユーザー ID 形式）を指す診断 HTTP 経路を開く
+  2. `pnpm dev` を起動し、**未使用の Identity Directory bucket の locator**（`dir:g{n}:b{m}` 形式。例: `dir:g9:b99`）を指す診断 HTTP 経路を開く
   3. 続けて同じ経路をもう一度開く
-  4. Identity Directory の locator（`dir:g{n}:b{m}` 形式）を指す診断経路を開く
-- **期待結果:** 手順2 が 200 で「未初期化」を表す応答を返し、**初期化は起きない**。手順3 も同じ応答（2回目で初期化済みに変わらない = 書き込みが起きていない証拠）。手順4 は Identity Directory 側なので `schema_version`（v1）が返る（無条件初期化）
-- **確認ポイント:** 手順3 で応答が「初期化済み」に変わったら、診断がゲートを通って `_meta` を書いている（AC-23 (3) 違反、かつ「空の DO を作らせない」構造的保証が崩れる）。手順2 が `SystemError` になった場合は、診断がゲートの fail-closed 側に落ちている（診断はゲートの例外として扱う仕様）
+  4. **User Data DO の locator**（ユーザー ID 形式）を指す診断経路を開く
+- **期待結果:** 手順2 が 200 で `schemaVersion: null`（未初期化）を返し、**初期化は起きない**。手順3 も同じ応答（2回目で初期化済みに変わらない = 書き込みが起きていない証拠）。手順4 は **400** で拒否される
+- **確認ポイント:**
+  - 手順3 で `schemaVersion` が値を持つように変わったら、診断がゲートを通って `_meta` を書いている（AC-23 (3) 違反、かつ「空の DO を作らせない」構造的保証が崩れる）
+  - **手順4 が 400 で拒否されるのは意図した境界検証**である。`schemaVersion` は「その DO が初期化済みか」を暴くので、ユーザー ID 形式の locator を通すと**アカウントの存在オラクル**になる。`handleDiagnostic` の JSDoc がこの理由を持つ。200 が返ったらその防御が壊れている
+  - **Identity Directory の「無条件で初期化」は、ゲートを通る RPC が最初に届いたときに起きる。** 診断エントリは AC-23 の要求どおりゲートを通らないので、診断だけを叩き続けても `schemaVersion` は `null` のままである。v1 が返るようになるのは `initialize-account`（#64）以降に実際の RPC が届いてから
 
 ### 3. state config を渡さずに単一 config で起動した場合
 

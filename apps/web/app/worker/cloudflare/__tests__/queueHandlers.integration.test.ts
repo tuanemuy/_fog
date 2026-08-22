@@ -8,6 +8,7 @@ import type { OutboxQueueMessage } from "@repo/core/adapters/cloudflare/queueMes
 import { createDeliveryTuning } from "@repo/core/application/delivery/tuning";
 import type { SendMailMaterials } from "@repo/core/application/delivery/types";
 import type { QueueContainer } from "@repo/core/application/di/serverCloudflare";
+import { SystemErrorCode } from "@repo/core/application/errors";
 import type { Logger, LogMeta } from "@repo/core/application/ports/logger";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 import type { MailSender } from "@repo/core/domain/identity/ports/mailSender";
@@ -16,6 +17,7 @@ import {
   handleDlqBatch,
   handleEventsBatch,
   handleQueueBatch,
+  runQueueBatch,
 } from "../queueHandlers";
 
 const EVENTS_QUEUE = "tanstack-start-template-events";
@@ -465,5 +467,67 @@ describe("queue routing", () => {
     expect(entries(deps).map((entry) => entry.message)).toEqual([
       "Queue message reached the dead-letter queue",
     ]);
+  });
+});
+
+// What `createQueueContainer` does inline: an unsatisfiable tuning throws
+// before any container exists. The failure is deterministic, so whatever
+// disposition it falls back to is the one every batch gets for as long as
+// the configuration stands.
+const unbuildableContainer = (): QueueContainer =>
+  container({ tuning: createDeliveryTuning({ resetTokenTtlMs: 1 }) });
+
+describe("batch-wide fallback", () => {
+  // Bounded by `max_retries` and ending in the DLQ, so the messages
+  // survive the configuration that produced the failure.
+  it("retries an events batch when the container cannot be built", async () => {
+    const logger = recordingLogger();
+    const batch = batchOf(EVENTS_QUEUE, message());
+
+    await expect(
+      runQueueBatch(batch, unbuildableContainer, logger),
+    ).resolves.toBeUndefined();
+
+    const result = await getQueueResult(batch, createExecutionContext());
+    expect(result.retryBatch.retry).toBe(true);
+    expect(result.ackAll).toBe(false);
+    expect(logger.entries.map((entry) => entry.message)).toEqual([
+      "Queue batch could not be handled",
+    ]);
+    expect(logger.entries[0]?.meta).toEqual({
+      cause: SystemErrorCode.ConfigurationError,
+    });
+  });
+
+  // The DLQ has no dead-letter queue of its own, so a retry here is one
+  // redelivery and then permanent discard — against a deterministic
+  // failure that discards every dead-lettered message. The ack is the
+  // handler's own contract, held for the batch that never reached it.
+  it("acks a dead-letter batch when the container cannot be built", async () => {
+    const logger = recordingLogger();
+    const batch = batchOf(DLQ_QUEUE, message());
+
+    await expect(
+      runQueueBatch(batch, unbuildableContainer, logger),
+    ).resolves.toBeUndefined();
+
+    const result = await getQueueResult(batch, createExecutionContext());
+    expect(result.ackAll).toBe(true);
+    expect(result.retryBatch.retry).toBe(false);
+    expect(JSON.stringify(logger.entries)).not.toContain(OWNER_TOKEN);
+  });
+
+  // The same rule the per-message boundaries hold: the record is best
+  // effort, the disposition is not.
+  it("keeps the disposition when the fallback log itself fails", async () => {
+    const batch = batchOf(EVENTS_QUEUE, message());
+
+    await expect(
+      runQueueBatch(batch, unbuildableContainer, throwingLogger()),
+    ).resolves.toBeUndefined();
+
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryBatch.retry,
+    ).toBe(true);
   });
 });

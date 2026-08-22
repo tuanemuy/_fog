@@ -3,11 +3,8 @@ import { SystemError, SystemErrorCode } from "../errors";
 /**
  * Every operational value the delivery machinery reads, in one place.
  *
- * **Values here are provisional.** `spec/database/index.md` asks #51 to
- * produce the three-tier count limits from a spike and #38 to fix them as
- * operating values; #51 registers zero job handlers, so no job actually
- * runs and there is no material to measure. The numbers below are
- * therefore declarations, not measurements.
+ * **Values here are provisional** — declarations, not measurements.
+ * `spec/database/index.md` leaves the operating values to #38.
  *
  * **Where a declared value meets the real setting.** `eventsMaxRetries`,
  * `dlqMaxRetries` and `eventsMaxBatchTimeoutMs` also appear in the request
@@ -37,8 +34,7 @@ import { SystemError, SystemErrorCode } from "../errors";
  * `cli.js`: `message_retention_period` accepts 60–1,209,600 seconds and
  * `delivery_delay` accepts 0–86,400 seconds. Both constraints below are
  * jointly satisfiable inside those ranges as long as the reset-token TTL
- * is not on the order of minutes. This note exists so #38 does not have
- * to repeat the check.
+ * is not on the order of minutes.
  */
 export type DeliveryTuning = Readonly<{
   /** Rows the relay pass may claim in one wake-up. */

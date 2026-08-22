@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   type JobHandler,
   type JobHandlerRegistry,
+  type JobHandlerResult,
   type JobRow,
   runJobsPass,
   runPrunePass,
@@ -76,6 +77,10 @@ function storageFailingTransaction(
 // throws, which for the mail path is the recipient and the raw token.
 // Handlers here throw one so the assertions fail if the message is taken.
 const SECRET_IN_MESSAGE = "to=victim@example.com token=raw-reset-token";
+
+// The progress a chunked job carries across wake-ups: a cursor in its own
+// payload.
+const CHECKPOINT = '{"target":"x","cursor":42}';
 
 function seedJob(
   storage: DurableObjectStorage,
@@ -204,6 +209,101 @@ describe("job runner", () => {
       expect(row?.attempt).toBe(2);
       expect(row?.lease_until).toBeNull();
       expect(row?.owner_token).toBeNull();
+    });
+  });
+
+  // The ceiling releases the row "in the same transaction that commits the
+  // progress made so far". The handler hands that progress over as a
+  // synchronous closure, and the runner runs it inside the transaction
+  // that issues the release.
+  it("commits a yielding handler's progress in the transaction that releases the row", async () => {
+    const stub = await initialiseUserData(nextUserId());
+    const registry: JobHandlerRegistry = {
+      reindex: async () => ({
+        kind: "yield",
+        nextRunAt: new Date(NOW + 1_000),
+        commit: (sql) => {
+          sql.exec(
+            "UPDATE jobs SET payload = ? WHERE operation_key = ?",
+            CHECKPOINT,
+            "reindex",
+          );
+        },
+      }),
+    };
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedJob(state.storage, "reindex", "reindex", { attempt: 2 });
+
+      await runJobsPass({
+        storage: state.storage,
+        tuning,
+        now: NOW,
+        registry,
+        logger: silentLogger,
+      });
+
+      const row = jobRows(state.storage)[0];
+      expect(row?.payload).toBe(CHECKPOINT);
+      expect(row?.status).toBe("pending");
+      expect(row?.next_run_at).toBe(NOW + 1_000);
+      expect(row?.lease_until).toBeNull();
+      expect(row?.owner_token).toBeNull();
+    });
+  });
+
+  // The other half of "same transaction": the progress cannot survive a
+  // release that did not land. Both roll back and the row stays claimed
+  // for its lease expiry, which re-runs the chunk — at-least-once, and
+  // every handler is idempotent.
+  it("rolls a yielding handler's progress back with the release when the commit throws", async () => {
+    const stub = await initialiseUserData(nextUserId());
+    const registry: JobHandlerRegistry = {
+      reindex: async () => ({
+        kind: "yield",
+        nextRunAt: new Date(NOW + 1_000),
+        commit: (sql) => {
+          sql.exec(
+            "UPDATE jobs SET payload = ? WHERE operation_key = ?",
+            CHECKPOINT,
+            "reindex",
+          );
+          throw new Error("checkpoint write blew up");
+        },
+      }),
+    };
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedJob(state.storage, "reindex", "reindex", { attempt: 2 });
+      const logger = recordingErrorLogger();
+
+      await runJobsPass({
+        storage: state.storage,
+        tuning,
+        now: NOW,
+        registry,
+        logger,
+      });
+
+      const row = jobRows(state.storage)[0];
+      expect(row?.payload).toBe('{"target":"x"}');
+      expect(row?.status).toBe("running");
+      expect(row?.next_run_at).toBe(1_000);
+      expect(row?.lease_until).toBe(NOW + tuning.jobsLeaseMs);
+      expect(row?.owner_token).not.toBeNull();
+      // Nothing failed on the handler's side, so no backoff and no
+      // termination either.
+      expect(row?.attempt).toBe(2);
+      expect(row?.terminal_reason).toBeNull();
+      expect(row?.completed_at).toBeNull();
+
+      expect(
+        logger.entries.filter((e) => e.message === "Job execution failed"),
+      ).toHaveLength(0);
+      expect(
+        logger.entries.find((e) => e.message === "Failed to record job result")
+          ?.meta.cause,
+      ).toBe("Error");
     });
   });
 
@@ -481,6 +581,23 @@ describe("job runner", () => {
 
       expect(ran).toBe(2);
     });
+  });
+});
+
+// The `undefined` return type is the entirety of "the progress write is
+// synchronous": a `void` return type accepts a `Promise` too, and an
+// `async` closure cannot run inside `transactionSync` — it would return
+// before writing anything and the release would commit alone. The closure
+// below is never invoked; what is under test is that it does not compile.
+describe("the `commit` closure a yielding job hands over", () => {
+  it("type-rejects an `async` closure", () => {
+    const rejected = (): JobHandlerResult => ({
+      kind: "yield",
+      nextRunAt: new Date(NOW),
+      // @ts-expect-error An `async` commit closure must not type-check.
+      commit: async () => {},
+    });
+    expect(typeof rejected).toBe("function");
   });
 });
 

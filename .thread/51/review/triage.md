@@ -121,3 +121,39 @@ fix内訳: domain 3 / application 4 / adapter 6 / worker-infra 4
 
 R3: 新規 11 / fix 10 / fix-editorial 0 / wont-fix 2 / defer 0 / 継承 1（方針フェーズ: 実施）
 fix内訳: domain 2 / application 3 / adapter 2 / worker-infra 3
+
+## Round 4
+
+判定の詳細と実行計画は `triage-plan-004.md` を正とする。
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `apps/web/app/server.cloudflare.ts:queue()/DLQ の retryAll` | R4 | fix | **R3 修正のリグレッション**。batch 全体 catch が DLQ にも `retryAll()` を呼び、R3 の裁定（DLQ は `ack`）を entry 側が破っている | 0 |
+| `apps/web/tsconfig.json:exclude/型生成` | R4 | fix | **R3 修正のリグレッション**。`exclude` で state 側の生成物がどの program からも到達不能になり型検査が0になった | 0 |
+| `apps/web/app/server.cloudflare.ts:138/cross-layer catch` | R4 | fix | 最外 catch のログが `retryAll()` の前に無防備で、ログが投げると rejection が `queue()` を抜ける | 0 |
+| `adapters/cloudflare/durableObjectBase.ts:363/worker→root catch` | R4 | fix | fail-closed 経路の `setAlarm` だけ catch 外で「This never throws.」に担保が無い | 0 |
+| `コメント/スコープ弁明の JSDoc` | R4 | fix | 「なぜ #51 でそうしなかったか」を述べる記述が本番モジュールに残っている | 0 |
+| `adapters/cloudflare/jobRunner.ts + rowRunner.ts:releaseForNextWakeUp/チャンク上限` | R4 | fix | `spec/database/index.md` L481 の「同じトランザクション」を字面で満たしていない。**裁定: `yield` に同期 `commit` クロージャを足す**（ハンドラ0件の今が最小コスト。JSDoc の限界化は spec 差を docs に記録することになり CLAUDE.md に反する） | 0 |
+| `adapters/cloudflare/durableObjectBase.ts:runUnitOfWork/migration ゲート` | R4 | fix | 書き込みの唯一の口がゲートを通らない穴が残る。**裁定: シーム先頭で `enterRpc()` を呼ぶ**（ゲートは冪等。読み取り専用エントリがあるのでエントリ側の呼び出しは残す） | 0 |
+| `docs/runtime_cloudflare.md/旧 D1 本文とバナー` | R4 | fix | 旧 D1 本文が残ったままバナーが差分の経緯を列挙している（CLAUDE.md「経緯は docs に書かない」）。**裁定: 本文のスタブ化は #51 の後始末、新しい運用手順の執筆は #38** | 0 |
+| `domain/identity/__tests__/eventTypeRoster.test.ts:74/テスト実効性` | R4 | fix | 常設ゲートが `identity.` 接頭辞の型しか見ておらず、その限界が限界節に無い | 0 |
+| `domain/common/event.ts:11-15/限界記述の不正確さ` | R4 | fix | 「送信材料 RPC のガード」を「DO 自身の表から読み戻した id」に数えているが、その id は Queue を往復して戻る値。**裁定: 限界節を2文に割る**（`EventId.create()` 経由は応答契約に触るので不可） | 0 |
+| `README.md:55,81,126/docs-drift` | R2 | wont-fix | **判定継承**。R2 の裁定で「参照先ごとに局所の但し書きを添える」と決めた産物。1箇所へ集約すると「無条件の配備手順として指している」という R2 指摘が再発する | 1 |
+
+### 要確認の裁定（メイン）— いずれも方針フェーズの推奨を採用
+
+1. **state 側の型検査** → `exclude` は維持したまま、生成物＋型表明だけを含む state 専用 program（`tsconfig.state.json`）を足して `typecheck` を2本走らせる。表明は config 由来の項目に限り、生成コマンド2本（AC-15）はそのまま
+2. **チャンク上限の解放** → `yield` に同期 `commit` クロージャを足して同一トランザクションにする
+3. **ゲートの責務** → `runUnitOfWork` 先頭で `enterRpc()` を呼び、RPC エントリ側の呼び出しも残す
+4. **`EventId` の限界記述** → 限界節を2文に割る
+5. **運用ドキュメントの線引き** → 本文のスタブ化は #51、新しい運用手順の執筆は #38、README は集約しない
+
+### リグレッションを再発させない形（メイン確認済み）
+
+- **DLQ の `retryAll`**: fallback を `queueHandlers.ts` のテスト可能な関数へ移し、`DLQ_QUEUE_SUFFIX` 判定で DLQ = `ackAll()` / events = `retryAll()` に分岐。ログは自前 `try/catch` で包んで disposition の後段へ。決定的 throw を2 batch で駆動するテストを2本置く（R3 の裁定と R1 の「接尾辞判定は1箇所」を同時に満たす）
+- **state 側の型**: `exclude` は維持（衝突は成立させない）まま、state 専用 program を `typecheck` に載せる
+
+### ラウンドブロック
+
+R4: 新規 10 / fix 9 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 2（方針フェーズ: 実施）
+fix内訳: domain 2 / application 3 / adapter 2 / worker-infra 2

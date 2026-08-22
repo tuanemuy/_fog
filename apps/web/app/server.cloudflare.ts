@@ -19,10 +19,7 @@ import {
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
 import { default as defaultEntry } from "@tanstack/react-start/server-entry";
-import {
-  handleQueueBatch,
-  loggableCause,
-} from "./worker/cloudflare/queueHandlers";
+import { runQueueBatch } from "./worker/cloudflare/queueHandlers";
 
 // SSR and RSC are separate module graphs in the same isolate; pin the
 // ALS on `globalThis` (and on `import.meta.hot.data` for HMR) so both
@@ -118,27 +115,16 @@ export default {
    * classification asks is who owns a delivery's completion — the queue's
    * retry and its DLQ — not which Worker the consumer runs in.
    *
-   * **Building the container is inside the boundary too.** It runs the
-   * delivery-tuning validation, which throws on a configuration the
-   * declared values cannot satisfy — and a throw out of `queue()` is the
-   * one thing the consumers' own catches exist to prevent. There is no
-   * container yet at that point, so the fallback is the batch-wide retry
-   * and a log through the default logger; the failure is deterministic, so
-   * what the retry buys is an operator-visible record rather than a
-   * different outcome.
+   * Container construction, routing and the batch-wide boundary all live
+   * in `runQueueBatch`, which this entry only supplies the environment to:
+   * this module pulls in the TanStack Start server entry and its virtual
+   * modules, so nothing placed here can be driven by a test.
    */
   async queue(
     batch: MessageBatch<OutboxQueueMessage>,
     env: AppEnv,
     _ctx: ExecutionContext,
   ): Promise<void> {
-    try {
-      await handleQueueBatch(batch, createQueueContainer(env));
-    } catch (error) {
-      ConsoleLogger.error("Queue batch could not be handled", {
-        cause: loggableCause(error),
-      });
-      batch.retryAll();
-    }
+    await runQueueBatch(batch, () => createQueueContainer(env), ConsoleLogger);
   },
 };

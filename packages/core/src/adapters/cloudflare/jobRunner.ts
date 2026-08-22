@@ -40,14 +40,28 @@ export type JobRow = Readonly<{
  *   applying it would drop the update whenever the new due time is later
  *   than the current `next_run_at`, and the row would fall to `done` and
  *   never wake again.
- * `yield` — the chunk-iteration ceiling was reached. Progress commits,
- *   the lease is released, and the row waits for the next wake-up rather
- *   than being re-claimed in this one.
+ * `yield` — the chunk-iteration ceiling was reached. The row goes back to
+ *   `pending`, the lease is released, and it waits for the next wake-up
+ *   rather than being re-claimed in this one. `commit` carries the
+ *   progress the handler wants persisted with that release: the runner
+ *   runs it inside the very `transactionSync` that issues the release, so
+ *   the two land or roll back together as `spec/database/index.md`
+ *   requires. Progress written by the handler outside that closure is a
+ *   separate transaction and does not have that guarantee.
+ *
+ * `commit` is **synchronous**, and its `undefined` return type is what
+ * enforces it: a `void` return type accepts a `Promise` as well, and with
+ * it an `async` closure — which cannot run inside `transactionSync` and
+ * would let the release commit on its own.
  */
 export type JobHandlerResult =
   | Readonly<{ kind: "finished" }>
   | Readonly<{ kind: "rearm"; nextRunAt: Date }>
-  | Readonly<{ kind: "yield"; nextRunAt: Date }>;
+  | Readonly<{
+      kind: "yield";
+      nextRunAt: Date;
+      commit?: (sql: SqlStorage) => undefined;
+    }>;
 
 export type JobHandlerContext = Readonly<{
   storage: DurableObjectStorage;
@@ -58,6 +72,16 @@ export type JobHandlerContext = Readonly<{
   tuning: DeliveryTuning;
 }>;
 
+/**
+ * Runs one claimed job.
+ *
+ * **The three-tier ceilings on chunked work are the handler's to honour.**
+ * `jobsMaxChunkIterations` / `jobsMaxRowsPerChunk` reach it through
+ * {@link JobHandlerContext.tuning}, and the runner cannot enforce them:
+ * the iteration happens inside the handler, and all the runner sees is the
+ * `yield` the handler reports when it stops. Only the per-pass job count
+ * (`jobsMaxJobsPerPass`) is held by the runner itself.
+ */
 export type JobHandler = (
   context: JobHandlerContext,
 ) => Promise<JobHandlerResult>;
@@ -105,10 +129,11 @@ export type JobPassOptions = Readonly<{
  * **Running the handler and recording its result are caught separately.**
  * Only the handler failing is a job failure. Once it has returned, a
  * bookkeeping write that throws writes nothing at all — no `attempt`
- * advance and no `poison` — and the row is left `running` for its lease
- * expiry to re-claim, which is the same recovery a DO reset between the
- * two takes. Job execution is at-least-once and every handler is
- * idempotent, so re-running is the correct side to fall on.
+ * advance, no `poison`, and none of the progress a `yield` hands over —
+ * and the row is left `running` for its lease expiry to re-claim, which
+ * is the same recovery a DO reset between the two takes. Job execution is
+ * at-least-once and every handler is idempotent, so re-running is the
+ * correct side to fall on.
  *
  * The count limit is held independently of the relay's, so a backlog in
  * one pass cannot starve the other. Work is bounded by counts and never
@@ -228,6 +253,7 @@ function applyJobResult(
     );
   }
   if (result.kind === "yield") {
+    result.commit?.(sql);
     return releaseForNextWakeUp(
       sql,
       JOBS_TABLE,

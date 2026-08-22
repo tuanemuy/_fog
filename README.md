@@ -52,7 +52,7 @@ The template targets **Cloudflare Workers + per-user SQLite-backed Durable Objec
 
 To target a different runtime (Bun, Fly Machines, etc.), add a new adapter group under `packages/core/src/adapters/{provider}/` and a paired entry point — the inward layers stay put.
 
-Operational guidance: the deploy order, the per-stage resource names and the out-of-band queue settings live in the headers of `apps/web/wrangler.<stage>.toml.tpl` / `apps/web/wrangler.state.<stage>.toml.tpl`, and the secret-ownership table in [`apps/web/.dev.vars.example`](apps/web/.dev.vars.example). [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md) still describes the D1-era topology and the commands in it do not exist; [#38](https://github.com/tuanemuy/fog/issues/38) rewrites it.
+Operational guidance: the deploy order, the per-stage resource names and the out-of-band queue settings live in the headers of `apps/web/wrangler.<stage>.toml.tpl` / `apps/web/wrangler.state.<stage>.toml.tpl`, and the secret-ownership table in [`apps/web/.dev.vars.example`](apps/web/.dev.vars.example). [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md) indexes those authorities until [#38](https://github.com/tuanemuy/fog/issues/38) writes the runbook there.
 
 ## Requirements
 
@@ -78,7 +78,7 @@ pnpm build
 
 `pnpm preview` runs that output locally on workerd: the top page responds, and `/__diagnostics/schema-version` makes one round trip from the request Worker into a Durable Object, which is what proves the cross-Worker binding is actually wired. `pnpm start` (`wrangler dev`) is the one local path that does not boot — see [Development commands](#development-commands) for the cause.
 
-To deploy, follow the checklist in the header of `apps/web/wrangler.<stage>.toml.tpl`: render the configs, install each secret against the config of the Worker that owns it, set the DLQ retention out of band, then deploy the **state Worker first** and the request Worker second. Which secret belongs to which Worker is declared in [`apps/web/.dev.vars.example`](apps/web/.dev.vars.example). [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md) covers deployment, secrets and queues for the D1-era topology only, until [#38](https://github.com/tuanemuy/fog/issues/38) rewrites it.
+To deploy, follow the checklist in the header of `apps/web/wrangler.<stage>.toml.tpl`: render the configs, install each secret against the config of the Worker that owns it, set the DLQ retention out of band, then deploy the **state Worker first** and the request Worker second. Which secret belongs to which Worker is declared in [`apps/web/.dev.vars.example`](apps/web/.dev.vars.example). [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md) holds no deployment steps of its own until [#38](https://github.com/tuanemuy/fog/issues/38) writes them there.
 
 ## Development commands
 
@@ -123,7 +123,7 @@ pnpm db:migrate                        # alias of db:migrate:cf
 pnpm db:migrate:cf                     # wrangler d1 migrations apply (local D1)
 ```
 
-Per-stage D1 migrations run through `pnpm db:apply:staging` / `pnpm db:apply:production`, which apply the same committed SQL with `wrangler d1 migrations apply --remote` against the stage's rendered config; `pnpm db:execute:<stage> <file.sql>` runs one-off SQL the same way. [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md) documents this for the D1-era topology only, until [#38](https://github.com/tuanemuy/fog/issues/38) rewrites it.
+Per-stage D1 migrations run through `pnpm db:apply:staging` / `pnpm db:apply:production`, which apply the same committed SQL with `wrangler d1 migrations apply --remote` against the stage's rendered config; `pnpm db:execute:<stage> <file.sql>` runs one-off SQL the same way. These commands are documented here and nowhere else until [#38](https://github.com/tuanemuy/fog/issues/38) writes the migration runbook into [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md).
 
 ## License
 

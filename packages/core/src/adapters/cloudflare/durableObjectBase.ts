@@ -138,7 +138,8 @@ export abstract class AsyncWorkDurableObject<
   }
 
   /**
-   * Runs at the head of every RPC entry except the two diagnostics:
+   * Runs at the head of every RPC entry except the two diagnostics, and
+   * at the head of {@link runUnitOfWork}:
    * resolve the locator, build the tuning, pass the schema gate, and — if
    * the gate seeded job rows — arm the Alarm for them before the body
    * runs. The gate cannot arm it itself, because it holds its exclusion
@@ -163,22 +164,24 @@ export abstract class AsyncWorkDurableObject<
 
   /**
    * The **only** place a unit of work is run and the Alarm re-armed
-   * afterwards.
+   * afterwards. **Later slices route their usecase RPCs through here**
+   * instead of calling `provider.run` and writing their own re-arm;
+   * otherwise the rule "whoever added a runnable row arms the Alarm"
+   * splits per path.
    *
-   * #51 has no production caller: the RPC entries it defines (the
-   * diagnostic, the two operator entries and the send-materials entry) go
-   * through neither `enqueueJob` nor `enqueueEvent`, and the usecases
-   * that do belong to #12 / #64. It is production code all the same,
-   * because it is what lets the re-arm rule be tested as something the
-   * production code does rather than something a test does on its behalf.
-   *
-   * **Later slices route their usecase RPCs through here** instead of
-   * calling `provider.run` and writing their own re-arm; otherwise the
-   * rule "whoever added a runnable row arms the Alarm" splits per path.
+   * **The gate runs here as well as at each RPC entry**, so an entry
+   * written as `envelope(() => this.runUnitOfWork(...))` fails closed
+   * without doing anything further: this is the only write path into the
+   * DO, and a `schema_version` ahead of this build has to stop it. The
+   * duplication is cheap and harmless — the gate is idempotent (two
+   * reads, and no row at all on a DO that may not initialise) — and the
+   * entry-side call stays because the read-only entries need the gate
+   * without running a unit of work.
    */
   protected async runUnitOfWork<T>(
     fn: (ctx: TCtx) => T extends Promise<unknown> ? never : T,
   ): Promise<T> {
+    await this.enterRpc();
     const provider = this.createUnitOfWorkProvider();
     const result = provider.run(fn);
     if (provider.takeRearmRequest()) await rearm(this.ctx.storage);
@@ -360,7 +363,13 @@ export abstract class AsyncWorkDurableObject<
       const interval =
         this.cachedTuning?.failClosedRearmIntervalMs ??
         DELIVERY_TUNING_DEFAULTS.failClosedRearmIntervalMs;
-      await storage.setAlarm(now + interval);
+      try {
+        await storage.setAlarm(now + interval);
+      } catch (rearmError) {
+        this.config.logger.error("Fail-closed re-arm failed", {
+          cause: failureLabel(rearmError, WAKE_UP_FAILED),
+        });
+      }
       return;
     }
 

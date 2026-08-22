@@ -1,0 +1,56 @@
+### Domain
+
+#### 前提と検証方法
+
+`CLAUDE.md`（Layers / Key concepts / 非同期実行契約 / Error handling）・`spec/domains/identity.md`（「共通の契約」「identity.passwordResetRequested」「draft ファクトリ」「MailSender」）・`spec/async/index.md`（全数表・不変条件・衛生規則・送信材料 RPC）・`spec/inventory/domain.md` DOM-identity-033 / 045〜052 と `.thread/51/plan.md`（AC-1・スコープ節）を基準に、前ラウンドの指摘を前提にせずゼロベースで判定した。`triage-keys.md` の7件は蒸し返していない。
+
+機械的に確認した事実:
+
+- **ドメイン層から application / adapters への import は0本。** `packages/core/src/domain/` 配下の import specifier を全数列挙すると `../*` / `./*`（domain 内）・`@repo/core/domain/*`・`@repo/core/lib/error`・テスト用の `vitest` / `fast-check` / `node:*` だけで、`@repo/core/application` / `@repo/core/adapters` は1つも無い。向きは application / adapters → `domain/identity/passwordResetRequested`・`domain/identity/ports/mailSender` の一方向のみ。
+- **AC-1 の `grep` 2本が成立。** `event.type` の文字列リテラルはリポジトリ全体で `domain/identity/passwordResetRequested.ts:20` の1箇所のみ（`domain/common/event.ts:76` の言及はバッククォート内の散文）、`application/` 配下の定義は0件（`PasswordResetRequestedEvent` の type import のみ）。退役3型（`identity.userRegistered` / `passwordChanged` / `trashRetentionChanged`）と `EventDecoder` / `attachEventIds` / `collectEvents` は `.ts` / `.tsx` から消えている。
+- **常設ゲートが実効的に働くことを実地確認した。** `packages/core/src/__mutcheck.ts` に `"identity.fakeThing"` を1行足して `eventTypeRoster.test.ts` を走らせると当該ケースが赤くなり、ファイルパスを添えて失敗する（確認後に削除済み）。AC-1 の「一度きりの目視 `grep`」が常設テストに落ちている。
+- **DOM-identity-045〜048 の形が spec と一致。** `EventId`（不透明・非空・`BusinessRuleError("INVALID_EVENT_ID")`）/ draft `{type, payload, occurredAt, aggregateId}`（`id` を持たない）/ イベント = draft + `{id: EventId}` / `WithEventDrafts = {entity, eventDrafts}`（DOM-identity-048 のとおり実インスタンス0件で型だけ残り、JSDoc が理由を書いている）。`User.registerWithPassword` / `registerWithSso` / `changePassword` / `changeTrashRetentionDays` はすべて `): User;` に戻っており、`spec/domains/identity.md` L706 と一致する。
+- **round-3 W-001 は閉じている。** `domain/common/__tests__/event.test.ts` が空文字・空白のみ・正常値・前後空白の4ケースを押さえ、`EventId.create` は `UserId` と同じく `trimmed` を返す形に揃った。ドメイン6ファイル110ケースが green。
+- **round-3 W-002 も閉じている。** `docs/backend_implementation_example.md` の Domain Event 章は `attachEventIds` / `EventDecoder` / `collectEvents` を教えなくなり、「1イベント型1ファイル（`type` 定数 + payload 型 + イベント型 + draft ファクトリ）」「decoder もレジストリも無い」「draft を測るのは UoW コンテキストの `TEvent` 束縛」に置き換わっている。退役 API 名は `docs/` / `README.md` / `CLAUDE.md` から0件。
+- **DOM-identity-049 の payload が型で閉じている。** `CommonUnitOfWorkContext<TKind, TEvent extends DomainEvent = never>` がイベント型そのもので拘束し、Identity Directory 側は `PasswordResetRequestedEvent`、User Data 側は既定 `never`（`EventDraft<never>` が潰れて `[]` だけが通る）。`adapters/cloudflare/__tests__/unitOfWork.integration.test.ts:57-84` の `@ts-expect-error` 2本（User Data に draft を渡せない / payload に `email` を足せない）が `pnpm typecheck` で赤くなる形で固定している。
+- **ドメインは I/O・時計・採番に触れない。** `domain/`（テスト除く）に `new Date()` / `Date.now()` / `crypto.*` / `fetch(` / `process.env` は0件。`occurredAt` は draft の値がそのまま `outbox_events.occurred_at` に入り（`stores/outboxWriter.ts:43`）、`EventId` は UoW 実装が `EventId.create(this.idGenerator.next())` で採番する（`adapters/cloudflare/unitOfWork.ts:95`）。書き込み口は `enqueueEvent` の1本だけでドメインポートではない（DOM-identity-047）。
+- **`MailSender` の signature が spec L671-682 / DOM-identity-033 / ADP-identity-016 と一字一致**（`sendPasswordResetMail(to: Email, resetToken: string, providerIdempotencyKey: string): Promise<void>`）。consumer は `Email.create(materials.to)` で値オブジェクトを再構築し（`queueHandlers.ts:144`）、第3引数を `send` 応答の値そのままで渡す。`queueHandlers.integration.test.ts` の fake が3引数の受け渡し順まで観測しているので AC-10 の継ぎ目が振る舞いで守られている。dev アダプターは宛先・生トークン・URL・導出キーのいずれもログに出さない。
+- **payload の衛生**: `tokenId` / `mailKind` の2項目のみ、`tokenId` は nullable でなく、宛先・生トークン・`userId`・routing key はいずれも含まない。`MailKind` は union で裸の `string` ではない。
+- **スコープ逸脱なし。** `passwordResetRequestedDraft`（DOM-identity-052）・`claimWindow`（050）・`mintDecoyTokenId`（051）・本番 provider アダプターはいずれも入っておらず、ドメイン側の追加は「`type` 定数 + payload 型 + イベント型 + `MailKind` + `MailSender` ポート」に限定されている。`instanceof` によるエラー識別の新規追加も0件。
+
+#### Blockers
+
+なし
+
+#### Warnings
+
+- **[W-001]** `event.type` の常設ゲートが `identity.` で始まる型しか見ておらず、その限界だけが限界節に書かれていない
+  - 場所: `packages/core/src/domain/identity/__tests__/eventTypeRoster.test.ts:74`（`EVENT_TYPE_LITERAL = /["'](identity\.[A-Za-z0-9_.]+)["']/g`）・限界節は `:24-30`
+  - 理由: AC-1 が検証ゲートに載せた `grep` は「**全数表に無い `event.type` が1件も出ない**」であり、全数表（`spec/async/index.md`）に載る型は `identity.` 接頭辞に限られない（同表は User Data DO のイベント型を将来足す前提を持ち、`spec/async/index.md` の衛生規則も「User Data DO のイベントを足すときは routing key の扱いを同時に決める」と将来の追加を明示している）。実地に確認したところ、`"identity.fakeThing"` は検出されるが**同じファイルに並べた `"memo.created"` は1件も落ちない**。つまりこのゲートは「identity ドメイン以外がイベント型を定義しない」ことを前提に成立しており、その前提が破れた瞬間から静かに空振りする。この限界だけがコメントの限界節（「クオート内リテラルしか見えない / テンプレートリテラルは不可視 / バッククォートは意図的に除外」）に書かれていないので、読み手は接頭辞によらず全型を見ていると読む。CLAUDE.md の「保証にはテストか型か、さもなくば限界を1文で並記する」に照らすと、書かれていない限界がここ1つだけ残っている。
+  - 提案: 限界節に1文足して「走査は `identity.` 接頭辞に限る。イベント型を定義するドメインは identity だけであるという `spec/domains/identity.md` の宣言に依存しており、別ドメインが型を足したらこの走査は空振りする」と明示する（正規表現を任意の `word.word` に広げると `"node:fs"` 等ではなく `"foo.bar"` 形のプロパティ文字列を大量に拾うので、広げる側の修正は勧めない）。
+
+- **[W-002]** `EventId` の限界コメントが「送信材料 RPC のガード」を「DO 自身の表から読み戻した id」に数えているが、その id は Queue を通って DO の外を往復してきた**引数**であり、挙げている理由（行が DO を出ていないから transport boundary ではない）がこの1項目には掛からない
+  - 場所: `packages/core/src/domain/common/event.ts:11-15`
+  - 理由: 実装では `getResetMailMaterials(eventId, ownerToken)` が受け取った `eventId` をそのまま `SELECT ... WHERE id = ?` の bind に使う（`adapters/cloudflare/identityDirectoryDurableObject.ts:124-143`）。この `eventId` は relay が Queue メッセージへ載せ、request Worker の consumer が読み、RPC 引数として戻ってきた値であって、「行が DO を出ていない」という理由が成立するのは `relay の claim` と `list-quarantined-events` の2項目だけである。CLAUDE.md は「DO への RPC ホップは第3の検証点ではない — facade はプリミティブを取り、**値オブジェクトは DO の中で組み直され、その組み直しが第2の検証点である**」と定めており、隣の `owner_token` は spec の要求どおり型・長さを照合前に検査している（同ファイル `:135-136`）のに対し `eventId` だけが無検査で通る形になっている。**機能上の欠陥は無い** — 空文字や空白は行に一致せずガードの条件1（行の存在）で `nothing-to-send` に落ちるので、非空という唯一の不変条件は行の存在条件に吸収される。問題は、その「吸収されるから組み直さない」という本当の理由ではなく、**この経路には当てはまらない理由**が限界として書かれていることで、読み手が「Queue から戻る値も transport boundary ではない」と一般化しうる。
+  - 提案: 限界節を2文に割り、`relay の claim` / `list-quarantined-events`（DO の表から読み戻した id）と、`送信材料 RPC のガード`（Queue を往復して RPC 引数として戻る id）を分けて書く。後者には「非空という唯一の不変条件はガードの条件1（行の存在）が包含するので値オブジェクトを組み直さない」を理由として書く。あるいは RPC エントリで `EventId.create(eventId)` を通して CLAUDE.md の「組み直しが第2の検証点」に素直に揃える（その場合は空文字が `BusinessRuleError` になるので、`nothing-to-send` へ倒す変換を1本挟む必要がある — 理由を漏らさない応答契約を壊さないため）。
+
+#### その他の観察（指摘ではない）
+
+- `WithEventDrafts` は本 PR 後に参照0件だが、DOM-identity-048 が「現在インスタンスは0件」「将来イベントを発行する遷移が現れたときの契約」と明記しており、JSDoc も同じことを書いているので未使用型としての誤読は起きない。指摘にしない。
+- `domain/identity/ports/mailSender.ts` / `passwordResetRequested.ts` の JSDoc に Issue 番号（#12 / #51）が現れるが、`application/execution/unitOfWork.ts` の「the complete roster as of #51」等と同じくリポジトリ全体で採られている書き方で、いずれも「今どこまでが実在するか」という現在の射程の宣言（`passwordResetRequested.ts` の側は「2つ目のファイルを開かない」という規範）であって弁明や経緯の記述ではない。
+- `EventId.create` が `BusinessRuleError` に渡すコードが `IdentityErrorCode` の enum ではなく裸の `"INVALID_EVENT_ID"` である点は、同じ `domain/common/` の `version.ts`（`"INVALID_VERSION"`）と揃っており、ドメイン固有の enum を持たない `common/` の既存規約どおり。
+- `entity.test.ts` から平文 / ハッシュの payload 混入スキャン（positive control 付き）が消えたのは、エンティティ遷移がイベントを返さなくなった帰結として正しい。同等の保証は `TEvent` 束縛と `@ts-expect-error` テストへ移っている。
+
+#### カバレッジ
+
+- 確認: `packages/core/src/domain/common/event.ts`, `packages/core/src/domain/common/__tests__/event.test.ts`, `packages/core/src/domain/identity/entity.ts`, `packages/core/src/domain/identity/__tests__/entity.test.ts`, `packages/core/src/domain/identity/__tests__/eventTypeRoster.test.ts`, `packages/core/src/domain/identity/passwordResetRequested.ts`, `packages/core/src/domain/identity/ports/mailSender.ts`, `packages/core/src/domain/identity/events.ts`（削除・残存参照0を確認）, `packages/core/src/application/execution/unitOfWork.ts`, `packages/core/src/application/delivery/types.ts`, `packages/core/src/application/identity/registerWithPassword.ts`, `packages/core/src/application/events/buildDecoder.ts`（削除）, `packages/core/src/application/identity/eventDecoders.ts`（削除）, `packages/core/src/application/identity/__tests__/eventDecoders.test.ts`（削除）, `packages/core/src/adapters/cloudflare/unitOfWork.ts`, `packages/core/src/adapters/cloudflare/stores/outboxWriter.ts`, `packages/core/src/adapters/cloudflare/resetMailMaterials.ts`, `packages/core/src/adapters/cloudflare/__tests__/unitOfWork.integration.test.ts`, `packages/core/src/adapters/console/mailSender.ts`, `apps/web/app/worker/cloudflare/queueHandlers.ts`, `apps/web/app/worker/cloudflare/__tests__/queueHandlers.integration.test.ts`, `docs/backend_implementation_example.md`（22件）
+- スキップ:
+  - `.thread/51/`（25件: `adr.md`, `plan.md`, `progress.md`, `steps.md`, `testing.md`, `review/*` 20件）— 計画・レビューの成果物でコードではない（`plan.md` / `triage-keys.md` / `steps.md` は判定基準として参照した）
+  - `.gitignore`, `README.md`, `package.json`, `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/.dev.vars.example`, `apps/web/scripts/render-wrangler.ts`, `apps/web/vite.config.cloudflare.ts`, `apps/web/wrangler.toml`, `apps/web/wrangler.state.toml`, `apps/web/wrangler.{production,staging}.toml.tpl`, `apps/web/wrangler.state.{production,staging}.toml.tpl`, `infra/cloudflare/pulumi/resources/index.ts`（15件）— ビルド / 配備 / 秘密の帰属 / ツールチェイン設定で、イベント契約とドメイン層の配置に関わらない
+  - `docs/runtime_cloudflare.md`, `docs/test.md`（2件）— 運用・テスト実行の手引きで、ドメイン契約を教える章を持たない
+  - `vitest.config.d1.ts`, `vitest.config.do.ts`, `vitest.config.integration.ts`（3件）— テスト実行構成。ドメインテストが Node プールに載ることだけ確認した
+  - `apps/web/app/server.cloudflare.ts`, `apps/web/app/worker/cloudflare/state.ts`, 同 `{consumer,dlq,handlers,pruner,relay}.ts`（削除）, 同 `__tests__/{env.d.ts,handlers.integration.test.ts（削除）,wranglerConfig.test.ts}`（10件）— Worker エントリ / 旧 D1 パイプラインの削除 / Worker 構成テスト。ドメイン定数への参照の有無だけ `grep` で確認し、内容は worker・インフラ観点へ委ねる
+  - `packages/core/src/adapters/cloudflare/{alarmSchedule,doStubs,durableObjectBase,identityDirectoryDurableObject,jobRunner,migrationGate,outboxRelay,payloadDigest,queueMessage,rowRunner,rpcErrors,userDataDurableObject,serviceBindingRelayTrigger（削除）}.ts`, 同 `workers-runtime.d.ts`, 同 `schema/{identityDirectory,plan,userData}.ts`, 同 `stores/{jobWriter,operationsStore}.ts`（19件）— 配送機構の物理形（DDL / CAS / lease / backoff / prune / ゲート）でアダプター観点の担当（`identityDirectoryDurableObject.ts` は送信材料 RPC のガードの形だけ W-002 の根拠として参照した）
+  - `packages/core/src/adapters/cloudflare/__tests__/{alarmSchedule,durableObject,jobRunner,outboxRelay,schema}.integration.test.ts`, 同 `{helpers.ts,testWorker.ts,payloadDigest.test.ts}`（8件）— 同上の機構テストとその足場
+  - `packages/core/src/adapters/d1/`（15件: `__tests__/` 8件・`migrations/` 3件・`repositories/{idempotencyStore,outboxRepository}.ts`・`schema.ts`・`unitOfWork.ts`）— D1 レガシー経路の削除。イベント契約への残存参照0は常設 roster テストと `grep` で確認済みで、SQL / migration の妥当性はアダプター観点の担当
+  - `packages/core/src/application/{__tests__/helpers.ts, delivery/tuning.ts, delivery/__tests__/{jobKinds,tuning}.test.ts, di/serverCloudflare.ts, di/types.ts, di/env.ts（削除）, di/__tests__/{queueContainer.test.ts,serverCloudflare.test.ts（削除）}, errors.ts, execution/legacyUnitOfWork.ts, identity/__tests__/{identity.integration.test.ts,loginWithPassword.test.ts}, ports/{idempotencyStore,outboxRepository,relayTrigger}.ts（削除）, workers/{eventRelayWorker,outboxPrune}.ts（削除）, workers/__tests__/{eventRelayWorker.integration,outboxPrune}.test.ts（削除）}`（20件）— DI 配線・配送チューニング・`jobs.kind` roster・旧ポートの削除・既存ユースケースのテスト追随。アプリケーション観点の担当

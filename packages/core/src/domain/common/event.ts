@@ -8,11 +8,17 @@ export type EventId = string & { readonly [eventIdBrand]: true };
 // strings and normalises them by trimming. Format (UUIDv7 in this
 // template) is the `IdGenerator`'s responsibility.
 //
-// Its limit: minting is the only point of validation. Ids read back out
-// of a DO's own tables — by the relay's claim, the send-materials guard,
-// `list-quarantined-events` — stay raw strings and are never rebuilt as
-// value objects, because those rows never left the object that wrote
-// them and so are not a transport boundary.
+// Its limit: minting is the only point of validation, and the ids the
+// relay's claim and `list-quarantined-events` read back out of a DO's own
+// tables stay raw strings — those rows never left the object that wrote
+// them, so nothing about them crossed a transport boundary.
+//
+// The `eventId` the send-materials RPC takes did cross one — it rode a
+// Queue message out and came back as an RPC argument — and is not rebuilt
+// either, because non-emptiness is the only invariant `EventId` carries
+// and the guard subsumes it: an empty argument is rejected ahead of the
+// row lookup and a blank one matches no row, both answering
+// `nothing-to-send`.
 export const EventId = {
   create: (id: string): EventId => {
     const trimmed = id.trim();

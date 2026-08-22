@@ -5,6 +5,11 @@ import type {
   SendMailMaterials,
   SerializedRpcError,
 } from "@repo/core/application/delivery/types";
+import { isSystemError } from "@repo/core/application/errors";
+import type {
+  IdentityDirectoryUnitOfWorkContext,
+  UserDataUnitOfWorkContext,
+} from "@repo/core/application/execution/unitOfWork";
 import type { Logger } from "@repo/core/application/ports/logger";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 import { describe, expect, it } from "vitest";
@@ -14,6 +19,7 @@ import type { ResetMailMaterialSource } from "../resetMailMaterials";
 import type { MigrationPlan } from "../schema/plan";
 import type { UserDataMigrationJobKind } from "../schema/userData";
 import {
+  countRows,
   identityStub,
   inIdentityDirectory,
   initialiseBucket,
@@ -21,6 +27,7 @@ import {
   inUserData,
   nextBucket,
   nextUserId,
+  seamOf,
   userDataStub,
 } from "./helpers";
 
@@ -95,6 +102,27 @@ function eraseDerivationKey(instance: IdentityDirectoryDurableObject): void {
   const patched = instance as unknown as { env: StateWorkerEnv };
   Object.defineProperty(patched, "env", {
     value: { ...patched.env, PROVIDER_IDEMPOTENCY_KEY: undefined },
+    configurable: true,
+  });
+}
+
+/**
+ * Swaps the instance's `ctx` for one whose `setAlarm` always rejects,
+ * leaving every other storage call on the real object. Nothing else can
+ * make `setAlarm` fail inside miniflare.
+ */
+function failSetAlarm(instance: object, state: DurableObjectState): void {
+  const storage = new Proxy(state.storage, {
+    get(target, property, receiver) {
+      if (property === "setAlarm") {
+        return () => Promise.reject(new Error("storage unavailable"));
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  Object.defineProperty(instance, "ctx", {
+    value: { storage },
     configurable: true,
   });
 }
@@ -216,6 +244,127 @@ describe("fail-closed on a schema version ahead of the code", () => {
         .exec<{ status: string }>("SELECT status FROM outbox_events")
         .toArray()[0];
       expect(row?.status).toBe("pending");
+    });
+  });
+
+  // "Never throws" covers the re-arm the fail-closed branch itself
+  // issues. A DO that let this escape would surface a storage blip as an
+  // unhandled rejection out of `alarm()`; the Alarm is still armed from
+  // step (1) or from whatever armed it before, so the next wake-up
+  // retries the gate.
+  it("does not throw when the fail-closed re-arm is what fails", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO outbox_events (id, type, payload, aggregate_id, occurred_at, created_at, attempt, next_run_at, status, lease_until, owner_token, terminal_reason, completed_at)
+         VALUES ('stuck', ?, '{}', 'agg', 1, 1, 0, 1000, 'pending', NULL, NULL, NULL, NULL)`,
+        PASSWORD_RESET_REQUESTED,
+      );
+      state.storage.sql.exec("UPDATE _meta SET schema_version = 99");
+      failSetAlarm(instance, state);
+
+      await expect(instance.alarm()).resolves.toBeUndefined();
+    });
+  });
+});
+
+// The unit-of-work seam is the only write path into a DO, so it carries
+// the gate itself: an entry written as
+// `envelope(() => this.runUnitOfWork(...))` fails closed with nothing
+// added on its side.
+describe("the schema gate on the unit-of-work seam", () => {
+  it("refuses a unit of work on a DO ahead of the code, writing no row", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      state.storage.sql.exec("UPDATE _meta SET schema_version = 99");
+
+      let caught: unknown;
+      try {
+        await seamOf<IdentityDirectoryUnitOfWorkContext>(
+          instance,
+        ).runUnitOfWork((ctx) =>
+          ctx.enqueueJob({
+            operationKey: "sweep-reset-tokens",
+            kind: "sweep-reset-tokens",
+            payload: {},
+            nextRunAt: new Date(Date.now() + 60_000),
+          }),
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(isSystemError(caught)).toBe(true);
+      expect(isSystemError(caught) && caught.code).toBe("SCHEMA_VERSION_AHEAD");
+      expect(countRows(state.storage, "jobs")).toBe(0);
+      expect(countRows(state.storage, "outbox_events")).toBe(0);
+    });
+  });
+
+  // Both the RPC entry and the seam run the gate, so the duplication has
+  // to cost nothing: no re-application of a step the stored
+  // `schema_version` already covers. A bucket is driven from empty, so
+  // the seam's own call is what has to create the tables its unit of work
+  // then writes to.
+  it("stays idempotent across the entry and repeated seam calls", async () => {
+    const locator = nextBucket();
+    const stub = identityStub(locator);
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      const seam = seamOf<IdentityDirectoryUnitOfWorkContext>(instance);
+      const enqueue = (operationKey: string) =>
+        seam.runUnitOfWork((ctx) =>
+          ctx.enqueueJob({
+            operationKey,
+            kind: "sweep-reset-tokens",
+            payload: {},
+            nextRunAt: new Date(Date.now() + 60_000),
+          }),
+        );
+
+      await enqueue("first");
+      expectValue(await instance.listQuarantinedEvents());
+      await enqueue("second");
+
+      const meta = state.storage.sql
+        .exec<{ n: number; schema_version: number; self_locator: string }>(
+          "SELECT count(*) AS n, schema_version, self_locator FROM _meta",
+        )
+        .toArray()[0];
+      expect(meta).toEqual({ n: 1, schema_version: 1, self_locator: locator });
+      expect(countRows(state.storage, "jobs")).toBe(2);
+    });
+  });
+
+  // The User Data class may not initialise itself, so the same seam has
+  // to answer an uninitialised DO without creating one.
+  it("refuses a unit of work on an uninitialised User Data DO", async () => {
+    const stub = userDataStub(nextUserId());
+
+    await inUserData(stub, async (instance, state) => {
+      let caught: unknown;
+      try {
+        await seamOf<UserDataUnitOfWorkContext>(instance).runUnitOfWork((ctx) =>
+          ctx.recordOperation({
+            operationId: "op-gate",
+            kind: "signup",
+            payload: {},
+            phase: "started",
+          }),
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(isSystemError(caught) && caught.code).toBe("NOT_INITIALIZED");
+      const tables = state.storage.sql
+        .exec<{ n: number }>(
+          "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'",
+        )
+        .toArray()[0];
+      expect(tables?.n).toBe(0);
     });
   });
 });

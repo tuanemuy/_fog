@@ -396,6 +396,14 @@ AC-5 の TC-028 は3経路を測る。(c) の migration ゲート経路は #51 �
 - トレードオフ: #51 の時点で呼び出し元0件の本番コードが1本残る。**シームを置かないと後続が経路を割る**ことが引き継ぎの理由なので、その理由を JSDoc に1文で書いて閉じる
 - トレードオフ: 「必ずシームを通す」は型では強制されない（`provider` を直接触ることは技術的に可能）。限界として JSDoc とステップ16 (l) の引き継ぎで守る
 
+### 追補（Round 4）: シームは migration ゲートも負う
+
+**`runUnitOfWork` の先頭で `enterRpc()`（locator 解決 → `runMigrationGate` → tuning 構築 → ゲートがジョブ行を撒いたときだけ張り直し）を呼ぶ。** シームは DO への唯一の書き込みの口なので、fail-closed の要件「書き込みを1行も通さない」がシーム自身で閉じていなければ、後続スライスが `envelope(() => this.runUnitOfWork(...))` と書いた瞬間に `schema_version` が先行した DO へ書き込みが通る。ADR-017 の「判定は RPC エントリと `alarm()` の先頭に置く」とは矛盾しない — シームはエントリ本体の内側なので、throw はそのまま値エンベロープに載る。
+
+- RPC エントリ側の `enterRpc()` は**残す**。`list-quarantined-events` のように UoW を走らせない読み取り専用エントリもゲートを要するので、シームへ一本化はできない
+- 二重実行の追加コストは `sqlite_master` と `_meta` の読み2本で、`allowInitialize: false` の DO は1行も書かない。この冪等性は `durableObject.integration.test.ts` の「the schema gate on the unit-of-work seam」3本が固定する
+- 上の「型では強制されない」限界の射程は狭まる — シームを通れば fail-closed は効くので、残る限界は「`provider` を直接触ってシームを迂回すること」だけになる
+
 ---
 
 ## ADR-017: locator の判定とチューニング構築の throw は、コンストラクタではなく RPC エントリ / `alarm()` の先頭に置く
@@ -542,3 +550,11 @@ AC-15 / ステップ12 は `start:cf` を `wrangler dev -c wrangler.toml -c wran
 - **検証**: `skipLibCheck: false` で `pnpm typecheck` を回すと、除外前に出ていた上記3件が除外後は0件になる。残る差分は `worker-configuration.d.ts` と `lib: ["DOM", …]` の重複宣言だけで、これは本 ADR 以前から `skipLibCheck: true` が担っている射程であり本件とは独立である。
 - **限界**: `StateEnv` は `apps/web` のプログラムから見えないので、state 側 binding の増減が `apps/web` の typecheck では検出されない。検出は state 側の wrangler config と DO が受け取る `StateWorkerEnv` の対応に委ねられており、その一致を見るテストは無い。
 - **限界**: `Cloudflare.Env` は request 側の binding だけになったので、state 側にしか無い binding を `cloudflare:test` の `env` から読むテストは、テスト側の `env.d.ts` で宣言を足す必要がある（DO テストの `EVENTS_QUEUE` は既にその形になっている）。ADR-010 の Consequences が言う「request 側との二重管理」の実体はここである。
+
+### 追記（Round 4）: 生成物を読む state 専用プログラムを足す
+
+`exclude` は維持したまま（衝突は成立させない）、`apps/web/tsconfig.state.json` を足した。`include` は `worker-configuration.state.d.ts` と `app/worker/cloudflare/stateEnv.check.ts` の2本だけで、生成物の `mainModule: typeof import("./app/worker/cloudflare/state")` が state entry を引き込む。`@repo/web` の `typecheck` は `tsgo && tsgo -p tsconfig.state.json` の2本になり、root の `pnpm typecheck` に載る。表明ファイルも main program からは `exclude` する（`StateEnv` はこの program にしか存在しない）。
+
+- 上の Decision が書いた「将来 `StateEnv` を使う側が来たら、その file から明示的に `import` する」は**成立しない** — 生成物は import / export を持たないグローバルスクリプトで、`StateEnv` は `declare` された global interface だからである。読む経路はこの program1本に限られる。
+- 表明は2本: `Cloudflare.GlobalProps["durableNamespaces"]` が state entry の export 名に含まれること（`new_sqlite_classes` と再 export のズレが赤くなる）、`StateEnv["EVENTS_QUEUE"]` が `StateWorkerEnv["EVENTS_QUEUE"]` に代入可能であること（Queue producer binding の消失・型違いが赤くなる）。
+- これで上の1つ目の**限界**は `wrangler.state.toml` から決まる項目に限って閉じる。**残る限界**: 生成物の secret 項目は `wrangler types` がローカルの `.dev.vars`（gitignore 対象）から拾うので機械ごとに異なり、`PROVIDER_IDEMPOTENCY_KEY` を含めて表明の対象にできない。

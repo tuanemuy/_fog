@@ -19,6 +19,14 @@ import { PASSWORD_RESET_REQUESTED } from "../passwordResetRequested";
 // quotes and nothing else. A type assembled at runtime (a template
 // literal, a concatenation) is invisible to it. Backticks are excluded on
 // purpose — they are how prose in a JSDoc block names the type.
+//
+// Its other limit: the pattern matches the `identity.` prefix and nothing
+// else. Every type on the roster carries it because identity is the only
+// domain that defines one today — `spec/async/index.md` counts User Data
+// DO event types as zero and expects that to change — so the first type
+// under another prefix passes this scan unseen until the prefix is added
+// to the pattern. Widening the pattern to any dotted literal is not the
+// fix: file names, module paths and version strings have that shape.
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../../../../..");

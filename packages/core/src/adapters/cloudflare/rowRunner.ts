@@ -246,10 +246,14 @@ export function releaseWithBackoff(
 }
 
 /**
- * Releases a row that hit the chunk-iteration ceiling. The progress made
- * so far commits in the same transaction; `attempt` is untouched because
- * nothing failed. The released row is not re-claimed in the same wake-up
- * — allowing that would make the ceiling meaningless.
+ * Releases a row that hit the chunk-iteration ceiling. `attempt` is
+ * untouched because nothing failed. The released row is not re-claimed in
+ * the same wake-up — allowing that would make the ceiling meaningless.
+ *
+ * **The progress made so far has to be written into the transaction this
+ * statement runs in**, which is the caller's to arrange: `runJobsPass`
+ * does it by running the handler's `commit` closure immediately before
+ * this call, inside the same `transactionSync`.
  *
  * Returns whether the CAS matched, on the same terms as
  * {@link releaseWithBackoff}.

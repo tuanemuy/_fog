@@ -6,6 +6,7 @@ import {
 } from "@repo/core/adapters/cloudflare/doStubs";
 import type { OutboxQueueMessage } from "@repo/core/adapters/cloudflare/queueMessage";
 import type { QueueContainer } from "@repo/core/application/di/serverCloudflare";
+import type { Logger } from "@repo/core/application/ports/logger";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 import { Email } from "@repo/core/domain/identity/valueObject";
 import { isCodedError } from "@repo/core/lib/error";
@@ -210,25 +211,78 @@ export function handleDlqBatch(
 const DLQ_QUEUE_SUFFIX = "-dlq";
 
 /**
- * Routes one batch to the handler that owns its queue.
- *
- * The routing lives here rather than in the Worker entry so it can be
- * driven by a test: the entry module pulls in the TanStack Start server
- * entry, whose virtual modules do not resolve outside the app's own vite
- * pipeline.
+ * Whether a batch arrived on the dead-letter queue.
  *
  * Limit: the DLQ is recognised by the suffix its name is minted with
  * (`${prefix}-events-dlq`). That this constant and the deployed queue
  * name agree is a naming convention held in the wrangler config and in
  * the Pulumi resources, and nothing in this module can check it.
  */
+function isDlqBatch(batch: MessageBatch<OutboxQueueMessage>): boolean {
+  return batch.queue.endsWith(DLQ_QUEUE_SUFFIX);
+}
+
+/**
+ * Routes one batch to the handler that owns its queue.
+ *
+ * The routing lives here rather than in the Worker entry so it can be
+ * driven by a test: the entry module pulls in the TanStack Start server
+ * entry, whose virtual modules do not resolve outside the app's own vite
+ * pipeline.
+ */
 export async function handleQueueBatch(
   batch: MessageBatch<OutboxQueueMessage>,
   deps: QueueContainer,
 ): Promise<void> {
-  if (batch.queue.endsWith(DLQ_QUEUE_SUFFIX)) {
+  if (isDlqBatch(batch)) {
     handleDlqBatch(batch, deps);
     return;
   }
   await handleEventsBatch(batch, deps);
+}
+
+/**
+ * Builds the container and runs one batch, holding the batch-wide
+ * boundary that `queue()` needs.
+ *
+ * **Building the container is inside that boundary.** It runs the
+ * delivery-tuning validation, which throws on a configuration the
+ * declared values cannot satisfy, and there is no container to log
+ * through at that point — hence the injected fallback logger.
+ *
+ * **The fallback disposition follows the batch's queue, the same way the
+ * routing above does.** A batch-wide retry on the events queue is bounded
+ * by `max_retries` and ends in the DLQ, so nothing is lost. The DLQ has no
+ * dead-letter queue of its own, so a retry there is one redelivery
+ * followed by permanent discard: a deterministic failure such as an
+ * unsatisfiable tuning would discard every dead-lettered message for as
+ * long as the configuration stands. The DLQ batch is therefore acked, on
+ * the same terms as the handler's own contract to record and stop.
+ *
+ * The log carries the projected cause only, comes after the disposition
+ * and is guarded on its own, because a throw escaping `queue()` is the one
+ * thing this boundary exists to prevent.
+ *
+ * Limit: `ackAll()` / `retryAll()` themselves are assumed not to throw;
+ * they are the runtime's own handles on the batch and there is no
+ * disposition left below them.
+ */
+export async function runQueueBatch(
+  batch: MessageBatch<OutboxQueueMessage>,
+  createContainer: () => QueueContainer,
+  fallbackLogger: Logger,
+): Promise<void> {
+  try {
+    await handleQueueBatch(batch, createContainer());
+  } catch (error) {
+    if (isDlqBatch(batch)) batch.ackAll();
+    else batch.retryAll();
+    try {
+      fallbackLogger.error("Queue batch could not be handled", {
+        cause: loggableCause(error),
+      });
+    } catch {
+      // Best effort by design, as in the per-message boundaries above.
+    }
+  }
 }

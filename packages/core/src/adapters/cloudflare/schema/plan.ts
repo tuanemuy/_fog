@@ -1,20 +1,35 @@
 import type { JobKind } from "@repo/core/application/delivery/types";
 
 /**
+ * The two `jobs.kind` values that reach the table through the migration
+ * gate rather than through `enqueueJob` — they are not enqueued from
+ * usecases at all.
+ */
+export type MigrationSeedableJobKind = Extract<
+  JobKind,
+  "reindex" | "migrate-bulk"
+>;
+
+/**
  * A job the migration gate seeds when a step needs data rewritten or the
  * search index rebuilt.
  *
- * Only `reindex` and `migrate-bulk` reach the table through this path —
- * they are not enqueued from usecases at all. Seeding is a synchronous
- * single-row write, so it does not break the gate's "not one `await`"
- * rule; arming the Alarm for it happens **outside** the gate, because
- * `setAlarm()` is asynchronous.
+ * `TKind` is the seeding DO class's own share of
+ * {@link MigrationSeedableJobKind}, so the gate is bound to the per-class
+ * roster in `spec/async/index.md` on the same terms `enqueueJob` is. A
+ * class that owns neither of the two kinds resolves it to `never` and can
+ * therefore declare no seed at all.
+ *
+ * Seeding is a synchronous single-row write, so it does not break the
+ * gate's "not one `await`" rule; arming the Alarm for it happens
+ * **outside** the gate, because `setAlarm()` is asynchronous.
  */
-export type MigrationJobSeed = Readonly<{
-  operationKey: string;
-  kind: Extract<JobKind, "reindex" | "migrate-bulk">;
-  payload: Record<string, unknown>;
-}>;
+export type MigrationJobSeed<TKind extends MigrationSeedableJobKind> =
+  Readonly<{
+    operationKey: string;
+    kind: TKind;
+    payload: Record<string, unknown>;
+  }>;
 
 /**
  * One forward-only step. `version` is the `schema_version` the DO carries
@@ -27,10 +42,10 @@ export type MigrationJobSeed = Readonly<{
  * already-large table is re-runnable and still will not finish in one
  * input.
  */
-export type MigrationStep = Readonly<{
+export type MigrationStep<TKind extends MigrationSeedableJobKind> = Readonly<{
   version: number;
   apply(sql: SqlStorage): void;
-  seedJobs?: readonly MigrationJobSeed[];
+  seedJobs?: readonly MigrationJobSeed<TKind>[];
 }>;
 
 /**
@@ -45,9 +60,11 @@ export type MigrationStep = Readonly<{
  * extended v1, and the fail-closed gate's expected maximum would diverge
  * between them.
  */
-export type MigrationPlan = Readonly<{
+export type MigrationPlan<
+  TKind extends MigrationSeedableJobKind = MigrationSeedableJobKind,
+> = Readonly<{
   targetVersion: number;
-  steps: readonly MigrationStep[];
+  steps: readonly MigrationStep<TKind>[];
 }>;
 
 /**

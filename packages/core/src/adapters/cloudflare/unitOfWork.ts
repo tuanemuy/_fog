@@ -12,8 +12,8 @@ import type {
 } from "@repo/core/application/execution/unitOfWork";
 import type { Clock } from "@repo/core/application/ports/clock";
 import type { IdGenerator } from "@repo/core/application/ports/idGenerator";
-import { EventId } from "@repo/core/domain/common/event";
-import type { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
+import { type DomainEvent, EventId } from "@repo/core/domain/common/event";
+import type { PasswordResetRequestedEvent } from "@repo/core/domain/identity/passwordResetRequested";
 import { writeEnqueuedJob } from "./stores/jobWriter";
 import {
   writeRecordedOperation,
@@ -79,8 +79,8 @@ abstract class DurableObjectUnitOfWorkProvider<TCtx>
 
   protected commonContext<
     TKind extends JobKind,
-    TEventType extends string = never,
-  >(): CommonUnitOfWorkContext<TKind, TEventType> {
+    TEvent extends DomainEvent = never,
+  >(): CommonUnitOfWorkContext<TKind, TEvent> {
     const sql = this.storage.sql;
     return {
       enqueueJob: (input: EnqueueJobInput<TKind>) => {
@@ -119,7 +119,7 @@ export class IdentityDirectoryUnitOfWorkProvider extends DurableObjectUnitOfWork
   protected override createContext(): IdentityDirectoryUnitOfWorkContext {
     return this.commonContext<
       IdentityDirectoryJobKind,
-      typeof PASSWORD_RESET_REQUESTED
+      PasswordResetRequestedEvent
     >();
   }
 }

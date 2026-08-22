@@ -13,6 +13,7 @@ import {
   pruneCompleted,
   releaseForNextWakeUp,
   releaseWithBackoff,
+  updateMatchedRow,
 } from "./rowRunner";
 
 export type JobRow = Readonly<{
@@ -139,9 +140,10 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
         now,
         tuning,
       });
-      storage.transactionSync(() => {
-        applyJobResult(storage, row, ownerToken, result, now);
-      });
+      const matched = storage.transactionSync(() =>
+        applyJobResult(storage, row, ownerToken, result, now),
+      );
+      if (!matched) warnLostLease(logger, row);
     } catch (error) {
       logger.error("Job execution failed", {
         kind: row.kind,
@@ -149,7 +151,7 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
         cause: failureLabel(error, "Job failed"),
       });
       try {
-        storage.transactionSync(() => {
+        const matched = storage.transactionSync(() =>
           applyJobFailure(
             storage,
             row,
@@ -158,8 +160,9 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
             now,
             tuning,
             selectTerminalStage,
-          );
-        });
+          ),
+        );
+        if (!matched) warnLostLease(logger, row);
       } catch (bookkeepingError) {
         // Even the bookkeeping write is not allowed to escape `alarm()`;
         // the lease expiring is what recovers the row in that case.
@@ -173,16 +176,29 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
   }
 }
 
+/**
+ * The claim token has been taken over by a later claim, so the CAS wrote
+ * nothing at all. Reporting it is what keeps "zero rows means somebody
+ * else holds it" observable rather than indistinguishable from a write
+ * that landed; the row itself is left to whoever holds it now.
+ */
+function warnLostLease(logger: Logger, row: JobRow): void {
+  logger.warn("Job bookkeeping matched no row", {
+    kind: row.kind,
+    operationKey: row.operation_key,
+  });
+}
+
 function applyJobResult(
   storage: DurableObjectStorage,
   row: JobRow,
   ownerToken: string,
   result: JobHandlerResult,
   now: number,
-): void {
+): boolean {
   const sql = storage.sql;
   if (result.kind === "finished") {
-    finalizeRow(
+    return finalizeRow(
       sql,
       JOBS_TABLE,
       row.operation_key,
@@ -191,20 +207,18 @@ function applyJobResult(
       now,
       null,
     );
-    return;
   }
   if (result.kind === "yield") {
-    releaseForNextWakeUp(
+    return releaseForNextWakeUp(
       sql,
       JOBS_TABLE,
       row.operation_key,
       ownerToken,
       result.nextRunAt.getTime(),
     );
-    return;
   }
   // Re-arm: a successful run, so `attempt` returns to zero.
-  releaseWithBackoff(
+  return releaseWithBackoff(
     sql,
     JOBS_TABLE,
     row.operation_key,
@@ -222,12 +236,12 @@ function applyJobFailure(
   now: number,
   tuning: DeliveryTuning,
   selectTerminalStage: TerminalStageSelector,
-): void {
+): boolean {
   const sql = storage.sql;
   const nextAttempt = row.attempt + 1;
 
   if (nextAttempt < tuning.jobsMaxAttempts) {
-    releaseWithBackoff(
+    return releaseWithBackoff(
       sql,
       JOBS_TABLE,
       row.operation_key,
@@ -240,7 +254,6 @@ function applyJobFailure(
           tuning.jobsBackoffMaxDelayMs,
         ),
     );
-    return;
   }
 
   const reason = failureLabel(error, "Job failed");
@@ -251,7 +264,8 @@ function applyJobFailure(
   // extra wait and no new operating value is introduced — the next run
   // time is what the ordinary backoff rule gives for `attempt = 0`.
   if (row.terminal_reason === null && selectTerminalStage(row) !== null) {
-    sql.exec(
+    return updateMatchedRow(
+      sql,
       `UPDATE jobs SET status = 'pending', attempt = 0, terminal_reason = ?,
          next_run_at = ?, lease_until = NULL, owner_token = NULL
        WHERE operation_key = ? AND owner_token = ?`,
@@ -265,10 +279,9 @@ function applyJobFailure(
       row.operation_key,
       ownerToken,
     );
-    return;
   }
 
-  finalizeRow(
+  return finalizeRow(
     sql,
     JOBS_TABLE,
     row.operation_key,

@@ -177,10 +177,24 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
 const TOKEN_ID_KEY = "tokenId" satisfies keyof PasswordResetRequestedPayload;
 
 function readTokenId(payload: string): string | null {
-  const parsed: unknown = JSON.parse(payload);
+  // A payload that does not parse collapses into the same empty branch as
+  // every other rejection. `enqueueEvent` is the only writer, so the
+  // normal path cannot produce one — but letting it throw would make the
+  // *kind* of the response depend on the shape of a stored payload, and a
+  // consumer would burn its Queue retries into the DLQ over a row that
+  // can never yield a send.
+  const parsed: unknown = parseJson(payload);
   if (parsed === null || typeof parsed !== "object") return null;
   const tokenId = (parsed as Record<string, unknown>)[TOKEN_ID_KEY];
   return typeof tokenId === "string" && tokenId.length > 0 ? tokenId : null;
+}
+
+function parseJson(payload: string): unknown {
+  try {
+    return JSON.parse(payload) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 // The comparison decides whether a bearer credential matches, so it does

@@ -28,8 +28,13 @@ export type { AppConfig, RequestContainer, SharedDeps } from "./types";
  *
  * It carries no repository and no unit of work: a consumer makes no
  * business judgement, so there is no aggregate for it to mutate. What it
- * needs is the Durable Object bindings (to call the send-materials RPC),
- * the mail provider adapter, and the delivery tuning.
+ * needs is the Durable Object bindings (to call the send-materials RPC)
+ * and the mail provider adapter.
+ *
+ * **`tuning` is held so that building the container checks the declared
+ * operating values, and neither handler reads it.** The constraints on
+ * those values are enforced at construction, and this is one of the two
+ * places construction happens.
  *
  * There is deliberately no processed-events store on it. Idempotency is
  * declared per consumer, and this one keeps no key at all.

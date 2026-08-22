@@ -111,6 +111,34 @@ export type ClaimOptions = Readonly<{
 }>;
 
 /**
+ * Issues one conditional `UPDATE` and answers whether it matched a row.
+ *
+ * This is the form `spec/database/index.md` names for reading a
+ * conditional update's outcome: the returned rows are what says whether
+ * anything matched, because the semantics then close inside the statement
+ * itself. `changes()` is the second choice and the billing counter
+ * `rowsWritten` — which counts index writes as well — is excluded
+ * outright.
+ *
+ * The statement is appended to, so callers pass one without a `RETURNING`
+ * clause of their own.
+ */
+export function updateMatchedRow(
+  sql: SqlStorage,
+  statement: string,
+  ...bindings: SqlStorageValue[]
+): boolean {
+  return (
+    sql
+      .exec<{ matched: number }>(
+        `${statement} RETURNING 1 AS matched`,
+        ...bindings,
+      )
+      .toArray().length > 0
+  );
+}
+
+/**
  * Claims up to `limit` runnable rows inside one `transactionSync`.
  *
  * The selection is the **runnable set** (`status` alone) intersected with
@@ -158,7 +186,8 @@ export function claimRows<TRow extends Record<string, SqlStorageValue>>(
     for (const row of candidates) {
       const key = row[descriptor.keyColumn];
       const ownerToken = newOwnerToken();
-      const cursor = sql.exec(
+      const matched = updateMatchedRow(
+        sql,
         `UPDATE ${descriptor.table} SET status = ?, lease_until = ?, owner_token = ?
          WHERE ${descriptor.keyColumn} = ?
            AND (status = 'pending' OR (status = ? AND lease_until < ?))`,
@@ -169,9 +198,7 @@ export function claimRows<TRow extends Record<string, SqlStorageValue>>(
         descriptor.leasedStatus,
         options.now,
       );
-      // `rowsWritten` bills index writes too, so it is not a row count.
-      // Only "zero ⟺ nothing matched" is relied on here.
-      if (cursor.rowsWritten === 0) continue;
+      if (!matched) continue;
       claimed.push({ row, ownerToken });
     }
     return claimed;
@@ -193,6 +220,10 @@ export function claimRows<TRow extends Record<string, SqlStorageValue>>(
  * bearer token immediately, so a consumer holding the old pair falls
  * through to `nothing-to-send`. The row itself is re-claimed and
  * re-published, so no delivery is lost.
+ *
+ * **Returns whether the CAS matched.** Zero rows means somebody else
+ * holds the row now, so nothing was written; the caller reports it rather
+ * than reading the write as done.
  */
 export function releaseWithBackoff(
   sql: SqlStorage,
@@ -201,8 +232,9 @@ export function releaseWithBackoff(
   ownerToken: string,
   attempt: number,
   nextRunAt: number,
-): void {
-  sql.exec(
+): boolean {
+  return updateMatchedRow(
+    sql,
     `UPDATE ${descriptor.table}
      SET status = 'pending', attempt = ?, next_run_at = ?, lease_until = NULL, owner_token = NULL
      WHERE ${descriptor.keyColumn} = ? AND owner_token = ?`,
@@ -218,6 +250,9 @@ export function releaseWithBackoff(
  * so far commits in the same transaction; `attempt` is untouched because
  * nothing failed. The released row is not re-claimed in the same wake-up
  * — allowing that would make the ceiling meaningless.
+ *
+ * Returns whether the CAS matched, on the same terms as
+ * {@link releaseWithBackoff}.
  */
 export function releaseForNextWakeUp(
   sql: SqlStorage,
@@ -225,8 +260,9 @@ export function releaseForNextWakeUp(
   key: SqlStorageValue,
   ownerToken: string,
   nextRunAt: number,
-): void {
-  sql.exec(
+): boolean {
+  return updateMatchedRow(
+    sql,
     `UPDATE ${descriptor.table}
      SET status = 'pending', next_run_at = ?, lease_until = NULL, owner_token = NULL
      WHERE ${descriptor.keyColumn} = ? AND owner_token = ?`,
@@ -241,6 +277,11 @@ export function releaseForNextWakeUp(
  * clobbered. `completed_at` is written on both terminal statuses —
  * `next_run_at` cannot stand in for it, since backoff pushes that one
  * into the future.
+ *
+ * Returns whether the CAS matched. A terminal write that matched nothing
+ * is the one the guarantee turns on: the row is now leased by a later
+ * claim, and reading the write as a completion would report work as
+ * finished that no row records.
  */
 export function finalizeRow(
   sql: SqlStorage,
@@ -250,7 +291,7 @@ export function finalizeRow(
   status: "completed" | "failed",
   now: number,
   terminalReason: string | null,
-): void {
+): boolean {
   const nextStatus =
     status === "completed"
       ? descriptor.completedStatus
@@ -263,7 +304,8 @@ export function finalizeRow(
     "next_run_at = NULL",
     ...(descriptor.clearsOwnerTokenOnTerminal ? ["owner_token = NULL"] : []),
   ].join(", ");
-  sql.exec(
+  return updateMatchedRow(
+    sql,
     `UPDATE ${descriptor.table} SET ${assignments}
      WHERE ${descriptor.keyColumn} = ? AND owner_token = ?`,
     nextStatus,

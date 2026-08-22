@@ -92,7 +92,7 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
         routingKey: options.routingKey,
         ownerToken,
       });
-      storage.transactionSync(() => {
+      const matched = storage.transactionSync(() =>
         finalizeRow(
           storage.sql,
           OUTBOX_TABLE,
@@ -101,8 +101,9 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
           "completed",
           now,
           null,
-        );
-      });
+        ),
+      );
+      if (!matched) warnLostLease(logger, row);
     } catch (error) {
       // The allow-list for logs is `event.id` and `type`. The message as
       // a whole never goes to a log, and `owner_token` never does; the
@@ -113,9 +114,10 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
         cause: failureLabel(error, PUBLISH_FAILED),
       });
       try {
-        storage.transactionSync(() => {
-          applyPublishFailure(storage, row, ownerToken, error, now, tuning);
-        });
+        const matched = storage.transactionSync(() =>
+          applyPublishFailure(storage, row, ownerToken, error, now, tuning),
+        );
+        if (!matched) warnLostLease(logger, row);
       } catch (bookkeepingError) {
         logger.error("Failed to record outbox publish failure", {
           eventId: row.id,
@@ -127,6 +129,18 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
   }
 }
 
+/**
+ * The claim token has been taken over by a later claim, so the CAS wrote
+ * nothing. The allow-list for logs still holds: `event.id` and `type` and
+ * no more — never the message and never `owner_token`.
+ */
+function warnLostLease(logger: Logger, row: OutboxRow): void {
+  logger.warn("Outbox bookkeeping matched no row", {
+    eventId: row.id,
+    type: row.type,
+  });
+}
+
 function applyPublishFailure(
   storage: DurableObjectStorage,
   row: OutboxRow,
@@ -134,10 +148,10 @@ function applyPublishFailure(
   error: unknown,
   now: number,
   tuning: DeliveryTuning,
-): void {
+): boolean {
   const nextAttempt = row.attempt + 1;
   if (nextAttempt < tuning.relayMaxAttempts) {
-    releaseWithBackoff(
+    return releaseWithBackoff(
       storage.sql,
       OUTBOX_TABLE,
       row.id,
@@ -150,9 +164,8 @@ function applyPublishFailure(
           tuning.relayBackoffMaxDelayMs,
         ),
     );
-    return;
   }
-  finalizeRow(
+  return finalizeRow(
     storage.sql,
     OUTBOX_TABLE,
     row.id,

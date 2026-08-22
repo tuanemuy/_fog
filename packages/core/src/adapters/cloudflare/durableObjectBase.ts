@@ -28,7 +28,7 @@ import {
 import { readSchemaVersion, runMigrationGate } from "./migrationGate";
 import { runRelayPass } from "./outboxRelay";
 import type { OutboxQueueMessage } from "./queueMessage";
-import { failureLabel, newOwnerToken } from "./rowRunner";
+import { failureLabel, newOwnerToken, updateMatchedRow } from "./rowRunner";
 import type { MigrationPlan } from "./schema/plan";
 
 const WAKE_UP_FAILED = "Wake-up step failed";
@@ -74,12 +74,7 @@ export type DurableObjectRuntimeConfig = Readonly<{
 export abstract class AsyncWorkDurableObject<
   TCtx,
 > extends DurableObject<StateWorkerEnv> {
-  /**
-   * Mutable so a test can drive a later-version plan through
-   * `runInDurableObject` without the RPC surface growing a
-   * test-only entry.
-   */
-  protected migrationPlan: MigrationPlan;
+  protected readonly migrationPlan: MigrationPlan;
   protected readonly config: DurableObjectRuntimeConfig;
   /**
    * `ctx.id.name` — the DO's own locator, readable from inside the object
@@ -215,8 +210,10 @@ export abstract class AsyncWorkDurableObject<
    * The page is bounded: quarantine is retained indefinitely and happens
    * *en masse* (a Queue producer binding outage quarantines everything at
    * once), so an unbounded listing would be the only path in the system
-   * that grows with the row count. `completed_at` ascending is the one
-   * order `outbox_completed_idx` resolves without a sort.
+   * that grows with the row count. The `completed_at` ordering is
+   * resolved by `outbox_completed_idx`; what costs a sort is only the
+   * `id` tie-break within a group of equal `completed_at`, and that
+   * tie-break is what makes the cursor stable.
    *
    * Read-only, so it does not re-arm the Alarm.
    */
@@ -292,19 +289,17 @@ export abstract class AsyncWorkDurableObject<
     return this.envelope(async () => {
       await this.enterRpc();
       const now = this.config.clock.now().getTime();
-      const requeued = this.ctx.storage.transactionSync(() => {
-        const cursor = this.ctx.storage.sql.exec(
+      const requeued = this.ctx.storage.transactionSync(() =>
+        updateMatchedRow(
+          this.ctx.storage.sql,
           `UPDATE outbox_events
            SET status = 'pending', next_run_at = ?, attempt = 0, completed_at = NULL, owner_token = ?
            WHERE id = ? AND status = 'quarantined'`,
           now,
           newOwnerToken(),
           eventId,
-        );
-        // `rowsWritten` bills index writes too, so it is not a row count.
-        // Only "zero ⟺ nothing matched" is relied on here.
-        return cursor.rowsWritten > 0;
-      });
+        ),
+      );
       if (requeued) await rearm(this.ctx.storage);
       return { requeued };
     });

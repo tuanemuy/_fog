@@ -19,7 +19,14 @@
 #      `wrangler queues update ${DLQ_QUEUE_NAME} --message-retention-period-secs 600`
 #   5. **Deploy the state Worker first**, then the request Worker: the
 #      `script_name` below must already exist for the DO bindings to bind.
-#      `pnpm deploy:staging:all` does the two in that order.
+#      `pnpm deploy:staging:all` runs the two in that order, but only its
+#      first half lands today. `pnpm deploy:staging:state` deploys the state
+#      Worker; the request half (`pnpm deploy:staging`) fails while bundling,
+#      because `main` below is the TanStack Start source entry and
+#      `wrangler deploy` cannot resolve its virtual modules
+#      (`#tanstack-start-entry`, `#tanstack-router-entry`,
+#      `tanstack-start-manifest:v`) — the same unresolved point that keeps
+#      `pnpm start` from booting. Tracking: #NN.
 #   6. `pulumi -C infra/cloudflare/pulumi/routes -s staging up`
 # =========================================================================
 name = "${RESOURCE_PREFIX}"

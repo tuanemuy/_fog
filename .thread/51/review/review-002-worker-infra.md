@@ -1,0 +1,48 @@
+### Worker / Infra
+
+Round 2 ゼロベース。config・エントリポイント・ビルド配線は静的読解に加えて実地で検証した:
+
+- `pnpm typecheck` / `pnpm lint` / `pnpm format:check` / `pnpm test`（unit 904 + integration 151）すべて green（AC-20）
+- `pnpm build` → `dist/server/` と `dist/tanstack_start_template_state/` の2 Worker が出力され、生成された `wrangler.json` に `script_name = "tanstack-start-template-state"` の DO binding 2本・consumer 2本（`max_retries` 3 / 1、`dead_letter_queue`）・state 側 producer 1本・`migrations[].new_sqlite_classes` が正しく載る
+- `pnpm preview` 実起動 → トップページ 307→200、`GET /__diagnostics/schema-version` が 200 `{"locator":"dir:g1:b0","schemaVersion":null}`（request Worker → state Worker の DO RPC が1往復）、不正 locator は 400。**AC-19 の2点は実測で満たされている**
+- built request Worker に `async queue(batch, env, _ctx)` が残存（`handleQueueBatch` / `createQueueContainer` 呼び出しを確認）、かつ DO クラス本体は request 側バンドルに1つも入っていない（`class UserDataDurableObject` の出現 0）。module scope の throw も無い（#40 の再発なし）
+- `wrangler deploy --config wrangler.state.toml --dry-run` 成功（54.70 KiB、`EVENTS_QUEUE` binding 認識）
+- `@cloudflare/vite-plugin` 1.47.0 の `dist/index.d.mts` を実読し、`auxiliaryWorkers: AuxiliaryWorkerConfig[]` / `AuxiliaryWorkerFileConfig { configPath: string }` が実在する API であることを裏取り。Vite 環境名は entry が `ssr`(+`rsc` child)、aux が `tanstack_start_template_state` で衝突なし（ビルドログで確認）
+
+AC-10 / AC-15 / AC-16 / AC-17（config 側）/ AC-19 は満たされている。4 Worker 分の deploy スクリプト・cron・Service Binding・`[env.*]` ブロック・`OUTBOX_*` vars は完全に消えており、スコープ外の変更は見当たらない。
+
+#### Blockers
+
+- **[B-001]** `docs/test.md` が本 PR の vitest プロジェクト分割に追随しておらず、**「テストが黙ってどこでも走らない」ことを防ぐための記述自体が誤った宛先を指している**
+  - 場所: `/Users/hikaru/github.com/tuanemuy/fog/docs/test.md:46`, `:50`, `:61`（併せて `:11`, `:13`, `:21`, `:63`, `:79`）
+  - 理由: 本 PR は `vitest.config.integration.ts` を `projects: ["vitest.config.d1.ts", "vitest.config.do.ts"]` だけの薄い委譲に変え、`include` 許可リストと `setupFiles` を2つの子 config へ移した。ところが `docs/test.md` は依然として次を述べる —
+    - L46「`vitest.config.integration.ts` handles the pool configuration, and `packages/core/src/adapters/d1/__tests__/setup.ts` handles applying migrations and the `beforeEach` TRUNCATE」→ pool 設定は子 config、setup は **d1 プロジェクトのみ**（DO プロジェクトには適用されない）
+    - L50「`vitest.config.integration.ts` selects integration tests through an explicit `include` allow-list … When you add integration tests under a new directory, add it to `include` in the same change.」→ その `include` は既に存在しない。指示どおり `vitest.config.integration.ts` を編集した人のテストは**この一文が防ごうとしている当の「どこでも走らない」状態**になる。しかも今は「d1 と do のどちらの `include` に足すか」という新しい分岐が生まれているのに、そこに一言も触れていない
+    - L61「if an integration test needs a longer ceiling, set it in `vitest.config.integration.ts`」→ projects モードのルート `test` オプションはプロジェクトへ伝播しないため、この助言は効かない
+    - L11 / L13 / L21 / L63 は本 PR が削除した `outboxPrune` / `eventDecoders.test.ts` / `outboxRepository.integration.test.ts` / `idempotencyStore.integration.test.ts` を現存物として挙げ、L79 は「per-row isolation of relay-worker decode failures」を coverage の目安として挙げる（decoder 機構は AC-1 で全削除済み）
+  - 加えて: 本 PR は `docs/backend_implementation_example.md` と `docs/runtime_cloudflare.md` には陳腐化バナーを入れている。`docs/test.md` だけ素通りしているのは PR 内部で不整合であり、CLAUDE.md「ギャップは閉じるか Issue で追跡する — docs に記録しない」に対しても閉じても追跡してもいない状態になる（#38 のスコープは `docs/runtime_cloudflare.md` / README 同期であって `docs/test.md` を含まない）
+  - 提案: 最小でも L46 / L50 / L61 を新構成に書き替える（「`include` は `vitest.config.d1.ts` / `vitest.config.do.ts` の各プロジェクトが持ち、新しいディレクトリは**どちらのプロジェクトか**を選んで追加する」「`setupFiles` は d1 プロジェクトのみ」「タイムアウトは該当プロジェクトの config」）。L11 / L13 / L21 / L63 / L79 の削除済みモジュール名は現存物（`payloadDigest.test.ts` / `outboxRelay.integration.test.ts` / `jobRunner.integration.test.ts` など）へ差し替える。全面改訂を #51 のスコープ外とするなら、他2ドキュメントと同じ形の陳腐化バナー + 追跡 Issue を置くこと（#38 に含めるならその旨を Phase 5 の起票一覧へ）
+
+#### Warnings
+
+- **[W-001]** `pnpm deploy:<stage>` / `deploy:<stage>:all` は request Worker のバンドルに失敗するのに、本 PR が両 `.tpl` のヘッダへ「`pnpm deploy:<stage>:all` がこの順で2本やる」という手順を新規に書き足している
+  - 場所: `/Users/hikaru/github.com/tuanemuy/fog/apps/web/wrangler.staging.toml.tpl:17-19`, `/Users/hikaru/github.com/tuanemuy/fog/apps/web/wrangler.production.toml.tpl:17-19`, `/Users/hikaru/github.com/tuanemuy/fog/apps/web/package.json:16-17,23-24`
+  - 理由: 実地確認した。`wrangler deploy --config wrangler.toml --dry-run` は `#tanstack-start-entry` / `#tanstack-router-entry` / `tanstack-start-manifest:v` の3件を解決できずに失敗する。`.tpl` の `main` も同じ `app/server.cloudflare.ts` なので `deploy:staging` / `deploy:production`、したがって `:all` の後半も同じ形で落ちる（state Worker 側は `wrangler deploy --config wrangler.state.toml --dry-run` が成功するので落ちるのは request 側のみ）。**これは #51 以前からの事象**で、根本原因は defer 済みの `pnpm start` 項目（ADR-022）と同一だが、**ADR-022 は `wrangler dev` についてしか決着しておらず `wrangler deploy` への波及を記録していない**。その状態で本 PR が「deploy はこの順でこのスクリプト」という手順文を新設したため、読み手には完走する手順に見える
+  - 提案: ADR-022 の Consequences に `wrangler deploy` にも同じ未解決が及ぶことを1行追記し、Phase 5 の起票対象を `pnpm start` から「`wrangler` をソース entry に直接走らせる形（dev / deploy 双方）」へ広げる。恒久解は request Worker の deploy を Vite プラグインが吐く `dist/server/wrangler.json` 経由（`wrangler deploy -c dist/server/wrangler.json`）に切り替えることだが、#51 で踏み込まないなら `.tpl` ヘッダの手順に「request 側は現状 `wrangler deploy` が通らない（追跡: #NN）」の但し書きを添えること
+- **[W-002]** README が3箇所で `docs/runtime_cloudflare.md` を無条件に「deployment, secrets, queues の参照先」として指しているが、当のドキュメントは本 PR で「コードにも設計にも一致しない／ここのコマンドは存在しない」と自ら宣言している
+  - 場所: `/Users/hikaru/github.com/tuanemuy/fog/README.md:55`, `:81`, `:126`
+  - 理由: 本 PR 後、実際の配備手順（state → request の順序・秘密の帰属と `wrangler secret put --config` の宛先・DLQ 保持期間の帯域外設定）は `.tpl` ヘッダと `.dev.vars.example` にしか無い。README の導線はそれらを一切指さず、削除済みトポロジのドキュメントだけを指す。バナーがあるので誤配備には至りにくいが、「読むべき場所」が README から辿れない
+  - 提案: L55 / L81 に「現行の手順は `apps/web/wrangler.<stage>.toml.tpl` のヘッダと `apps/web/.dev.vars.example` を見る。`docs/runtime_cloudflare.md` は #38 で書き替わるまで D1 期の記述」の一言を足す（README 同期そのものが #38 の担当であることは承知のうえで、リンク先が「使えない」と書かれている以上、代替の導線だけは #51 で示すべき）
+- **[W-003]** `vitest.config.do.ts` の先頭コメントが test entry の役割を誤って説明しており、その説明に合わせて作られた `TestQueueContainer` が誰にも使われていない
+  - 場所: `/Users/hikaru/github.com/tuanemuy/fog/vitest.config.do.ts:5-8`, `/Users/hikaru/github.com/tuanemuy/fog/packages/core/src/adapters/cloudflare/__tests__/testWorker.ts:15`
+  - 理由: コメントは「`main` points at a test entry that re-exports both Durable Object classes **and hosts the queue handlers**」と書くが、`testWorker.ts` は DO クラス2本の re-export と 404 を返す `fetch` しか持たず、`queue()` ハンドラを持たない。queue 系テストは `handleEventsBatch` / `handleDlqBatch` / `handleQueueBatch` を直接呼び `getQueueResult` で処分を観測する形なので、entry に queue ハンドラは不要。`export type TestQueueContainer = QueueContainer;` はリポジトリ全体で参照 0 件（grep 済み）で、この誤った説明の名残に見える
+  - 提案: コメントから "and hosts the queue handlers" を落とし（`main` が要るのは `runInDurableObject` が同一 isolate のインスタンスを返すため、という現に成立している理由だけを残す）、`TestQueueContainer` を削除する
+
+#### カバレッジ
+
+- 確認: `.gitignore`, `README.md`, `docs/test.md`（差分外・B-001 の根拠として全文確認）, `docs/runtime_cloudflare.md`, `docs/backend_implementation_example.md`, `package.json`, `apps/web/package.json`, `apps/web/.dev.vars.example`, `apps/web/vite.config.cloudflare.ts`, `apps/web/scripts/render-wrangler.ts`, `apps/web/wrangler.toml`, `apps/web/wrangler.staging.toml.tpl`, `apps/web/wrangler.production.toml.tpl`, `apps/web/wrangler.state.toml`, `apps/web/wrangler.state.staging.toml.tpl`, `apps/web/wrangler.state.production.toml.tpl`, `apps/web/app/server.cloudflare.ts`, `apps/web/app/worker/cloudflare/queueHandlers.ts`, `apps/web/app/worker/cloudflare/state.ts`, `apps/web/app/worker/cloudflare/consumer.ts`(削除), `apps/web/app/worker/cloudflare/dlq.ts`(削除), `apps/web/app/worker/cloudflare/handlers.ts`(削除), `apps/web/app/worker/cloudflare/pruner.ts`(削除), `apps/web/app/worker/cloudflare/relay.ts`(削除), `apps/web/app/worker/cloudflare/__tests__/queueHandlers.integration.test.ts`, `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts`, `apps/web/app/worker/cloudflare/__tests__/env.d.ts`, `apps/web/app/worker/cloudflare/__tests__/handlers.integration.test.ts`(削除), `infra/cloudflare/pulumi/resources/index.ts`, `infra/cloudflare/pulumi/routes/index.ts`（差分外・state Worker に custom domain が付かないことの確認）, `vitest.config.d1.ts`, `vitest.config.do.ts`, `vitest.config.integration.ts`, `packages/core/src/application/di/serverCloudflare.ts`, `packages/core/src/application/di/env.ts`(削除), `packages/core/src/application/di/__tests__/queueContainer.test.ts`, `packages/core/src/application/di/__tests__/serverCloudflare.test.ts`(削除), `packages/core/src/application/delivery/tuning.ts`, `packages/core/src/application/delivery/types.ts`, `packages/core/src/adapters/cloudflare/doStubs.ts`, `packages/core/src/adapters/cloudflare/queueMessage.ts`, `packages/core/src/adapters/cloudflare/serviceBindingRelayTrigger.ts`(削除), `packages/core/src/adapters/cloudflare/__tests__/testWorker.ts`, `packages/core/src/adapters/console/mailSender.ts`, `packages/core/src/adapters/d1/__tests__/env.d.ts`（`Cloudflare.Env` の宣言マージ検証のため）
+- スキップ: `.thread/51/**`（13件）— 計画・レビュー成果物でありコードではない
+- スキップ: `packages/core/src/adapters/cloudflare/` の残り（`alarmSchedule.ts` / `durableObjectBase.ts` / `identityDirectoryDurableObject.ts` / `jobRunner.ts` / `migrationGate.ts` / `outboxRelay.ts` / `payloadDigest.ts` / `resetMailMaterials.ts` / `rowRunner.ts` / `rpcErrors.ts` / `schema/*` 3件 / `stores/*` 3件 / `unitOfWork.ts` / `userDataDurableObject.ts` / `workers-runtime.d.ts` と `__tests__/` の8件）— DO 内部機構でありアダプター観点
+- スキップ: `packages/core/src/adapters/d1/` の残り（`migrations/*` 3件 / `repositories/*` 2件 / `schema.ts` / `unitOfWork.ts` / `__tests__/` 6件）— D1 レガシー経路の縮退でありアダプター観点
+- スキップ: `packages/core/src/application/` の残り（`__tests__/helpers.ts` / `delivery/__tests__/*` 2件 / `di/types.ts` / `errors.ts` / `events/buildDecoder.ts` / `execution/*` 2件 / `identity/*` 5件 / `ports/*` 3件 / `workers/*` 4件）— ユースケース・契約であり Application 観点
+- スキップ: `packages/core/src/domain/**`（7件）— イベント契約とエンティティであり Domain 観点

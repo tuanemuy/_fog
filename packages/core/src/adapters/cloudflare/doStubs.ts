@@ -18,13 +18,18 @@ export const DIRECTORY_LOCATOR = /^dir:g\d+:b\d+$/;
  * **The mapping from locator shape to namespace is complete as written:**
  * a locator matching `dir:g{n}:b{m}` addresses an Identity Directory
  * bucket, and every other locator is a `userId` addressing that user's
- * User Data DO. Nothing else is a locator. That completeness matters
- * because a Queue message carries only five items, so a consumer picks
- * the namespace from the *shape* of the routing key — and
- * `spec/async/index.md` warns that adding a User Data DO event type means
- * deciding the treatment of its routing key at the same time. Written as
- * a total mapping, a third locator shape fails here rather than being
- * routed to the wrong namespace.
+ * User Data DO. Nothing else is a locator, so a third shape fails here
+ * rather than being routed to the wrong namespace.
+ *
+ * **Every entry that takes a locator from outside decides the namespace
+ * from its *shape* before a stub exists**, because both namespaces open a
+ * Durable Object by name and an unchecked string would create one. The
+ * diagnostic route and the mail consumer each match `DIRECTORY_LOCATOR`
+ * against their input first; the consumer then addresses the Identity
+ * Directory directly, since the one event type in the roster is owned by
+ * that class. `spec/async/index.md` warns that adding a User Data DO
+ * event type means deciding the treatment of its routing key at the same
+ * time — this function is what such a consumer routes through.
  *
  * **`idFromName` is the only way a stub is obtained here, and
  * `idFromString` / `newUniqueId` are never used.** A DO reached through
@@ -51,6 +56,14 @@ export function selectDurableObjectStub(
   return bindings.USER_DATA.get(bindings.USER_DATA.idFromName(routingKey));
 }
 
+/**
+ * Addresses one Identity Directory bucket by its locator.
+ *
+ * The locator is not checked here: `idFromName` opens a bucket under any
+ * name it is given, and the namespace is already decided by the time this
+ * is called. Callers that take the locator from outside match
+ * `DIRECTORY_LOCATOR` first.
+ */
 export function identityDirectoryStub(
   bindings: DurableObjectBindings,
   locator: string,
@@ -58,13 +71,6 @@ export function identityDirectoryStub(
   return bindings.IDENTITY_DIRECTORY.get(
     bindings.IDENTITY_DIRECTORY.idFromName(locator),
   );
-}
-
-export function userDataStub(
-  bindings: DurableObjectBindings,
-  userId: string,
-): DurableObjectStub<UserDataDurableObject> {
-  return bindings.USER_DATA.get(bindings.USER_DATA.idFromName(userId));
 }
 
 /**

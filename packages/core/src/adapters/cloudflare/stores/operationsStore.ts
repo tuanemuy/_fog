@@ -8,6 +8,7 @@ import type {
   UpdateOperationInput,
 } from "@repo/core/application/execution/unitOfWork";
 import { canonicalPayloadDigest } from "../payloadDigest";
+import { updateMatchedRow } from "../rowRunner";
 
 /**
  * `recordOperation` — creates the row a saga records its progress on.
@@ -68,23 +69,25 @@ export function writeUpdatedOperation(
   sql: SqlStorage,
   input: UpdateOperationInput,
 ): void {
-  const cursor =
+  const matched =
     input.targetLocators !== undefined
-      ? sql.exec(
+      ? updateMatchedRow(
+          sql,
           "UPDATE operations SET phase = ?, terminal_reason = ?, target_locators = ? WHERE operation_id = ?",
           input.phase,
           input.terminalReason ?? null,
           JSON.stringify(input.targetLocators),
           input.operationId,
         )
-      : sql.exec(
+      : updateMatchedRow(
+          sql,
           "UPDATE operations SET phase = ?, terminal_reason = ? WHERE operation_id = ?",
           input.phase,
           input.terminalReason ?? null,
           input.operationId,
         );
 
-  if (cursor.rowsWritten === 0) {
+  if (!matched) {
     throw new SystemError(
       SystemErrorCode.DataIntegrityError,
       `Operation ${input.operationId} does not exist`,

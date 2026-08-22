@@ -30,6 +30,13 @@ import type { CodedError } from "@repo/core/lib/error";
  *
  * `serializedKind` is many-to-one by design, so this maps a contract to a
  * representative class, not back to the exact class that was thrown.
+ *
+ * **Both fallbacks land on `UnclassifiedError`, never on
+ * `DatabaseError`.** An unrecognised `kind` and a `code` outside
+ * `SystemErrorCode` both say the DO answered in a shape this build does
+ * not know, which is not a storage fault; `DatabaseError` is the code
+ * `callDurableObject` raises when the DO was never reached, and keeping
+ * the two apart is what lets a log say which of the two happened.
  */
 export function rebuildRpcError(serialized: SerializedRpcError): CodedError {
   const code = serialized.code ?? "UNKNOWN";
@@ -51,7 +58,7 @@ export function rebuildRpcError(serialized: SerializedRpcError): CodedError {
       return new SystemError(asSystemErrorCode(code), message);
     default:
       return new SystemError(
-        SystemErrorCode.DatabaseError,
+        SystemErrorCode.UnclassifiedError,
         `Durable Object returned an unrecognised error kind: ${serialized.kind}`,
       );
   }
@@ -61,5 +68,5 @@ function asSystemErrorCode(code: string): SystemErrorCode {
   const known = Object.values(SystemErrorCode) as string[];
   return known.includes(code)
     ? (code as SystemErrorCode)
-    : SystemErrorCode.DatabaseError;
+    : SystemErrorCode.UnclassifiedError;
 }

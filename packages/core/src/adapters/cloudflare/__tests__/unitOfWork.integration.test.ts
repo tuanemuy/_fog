@@ -49,6 +49,41 @@ describe("the canonical `run` signature", () => {
   });
 });
 
+// The two guarantees below live entirely in the type, exactly as `run`'s
+// does: nothing at runtime turns a wrong draft away, and the row counts
+// asserted further down are counting a table nobody wrote to. Both
+// callbacks are never invoked — what is under test is that the call does
+// not compile.
+describe("the event roster and payload carried by the type", () => {
+  it("type-rejects a draft on the User Data context", () => {
+    const rejected = (ctx: UserDataUnitOfWorkContext) => {
+      // @ts-expect-error The User Data DO declares zero event types, so `[]` is the only accepted argument.
+      ctx.enqueueEvent([draft("token-3")]);
+      ctx.enqueueEvent([]);
+    };
+    expect(typeof rejected).toBe("function");
+  });
+
+  it("type-rejects a payload field the domain did not declare", () => {
+    const rejected = (ctx: IdentityDirectoryUnitOfWorkContext) => {
+      ctx.enqueueEvent([
+        {
+          type: PASSWORD_RESET_REQUESTED,
+          payload: {
+            tokenId: "token-4",
+            mailKind: "password-reset",
+            // @ts-expect-error DOM-identity-046 — the payload carries `tokenId` and `mailKind` and nothing else.
+            email: "user@example.com",
+          },
+          occurredAt: OCCURRED_AT,
+          aggregateId: "window-key",
+        },
+      ]);
+    };
+    expect(typeof rejected).toBe("function");
+  });
+});
+
 // Three points — business data, the FTS5 projection and the event row —
 // cannot be observed together in any DO class today: the projection
 // exists only in the User Data DO, and the one defined event type is

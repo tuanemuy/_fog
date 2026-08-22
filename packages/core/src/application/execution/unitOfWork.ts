@@ -2,11 +2,8 @@ import type {
   IdentityDirectoryJobKind,
   UserDataJobKind,
 } from "@repo/core/application/delivery/types";
-import type {
-  DomainEventBase,
-  EventDraft,
-} from "@repo/core/domain/common/event";
-import type { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
+import type { DomainEvent, EventDraft } from "@repo/core/domain/common/event";
+import type { PasswordResetRequestedEvent } from "@repo/core/domain/identity/passwordResetRequested";
 
 /**
  * The canonical unit-of-work contract.
@@ -98,20 +95,22 @@ export type UpdateOperationInput = Readonly<{
  * a rollback unwinds them together with it.
  *
  * Both are bound to the roster their DO class is allowed to write:
- * `TKind` to that class's `jobs.kind` union, `TEventType` to its
- * `event.type` union. `TEventType` defaults to `never`, which makes a
- * draft unconstructable and leaves the empty array as the only accepted
- * argument — that is how a class whose enumerated event roster is empty
- * says so in the type rather than by convention (`spec/async/index.md`).
+ * `TKind` to that class's `jobs.kind` union, `TEvent` to the union of the
+ * **event types themselves** rather than of their `type` strings — so the
+ * domain's payload type is what a draft is measured against, and
+ * DOM-identity-046 ("no PII and no reusable secret in a payload") holds
+ * structurally instead of by review. `TEvent` defaults to `never`, which
+ * makes a draft unconstructable and leaves the empty array as the only
+ * accepted argument — that is how a class whose enumerated event roster
+ * is empty says so in the type rather than by convention
+ * (`spec/async/index.md`).
  */
 export interface CommonUnitOfWorkContext<
   TKind extends string,
-  TEventType extends string = never,
+  TEvent extends DomainEvent = never,
 > {
   enqueueJob(input: EnqueueJobInput<TKind>): void;
-  enqueueEvent(
-    drafts: readonly EventDraft<DomainEventBase<TEventType>>[],
-  ): void;
+  enqueueEvent(drafts: readonly EventDraft<TEvent>[]): void;
 }
 
 /**
@@ -119,8 +118,8 @@ export interface CommonUnitOfWorkContext<
  * repositories and the remaining non-aggregate stores are added by the
  * slices that own them (#10 / #64).
  *
- * Its event roster is empty and stays empty: `TEventType` is left at
- * `never`, so `enqueueEvent` here accepts nothing but `[]`.
+ * Its event roster is empty and stays empty: `TEvent` is left at `never`,
+ * so `enqueueEvent` here accepts nothing but `[]`.
  */
 export interface UserDataUnitOfWorkContext
   extends CommonUnitOfWorkContext<UserDataJobKind> {
@@ -136,7 +135,7 @@ export interface UserDataUnitOfWorkContext
 export interface IdentityDirectoryUnitOfWorkContext
   extends CommonUnitOfWorkContext<
     IdentityDirectoryJobKind,
-    typeof PASSWORD_RESET_REQUESTED
+    PasswordResetRequestedEvent
   > {}
 
 export type UserDataUnitOfWorkProvider =

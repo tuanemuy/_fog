@@ -75,6 +75,7 @@ TC-001(b) / 002(b) は理由が別で、**送る側の業務行（窓行・ト�
 - **spec との差**: `spec/database/index.md` L480（同形 L785）は「3階層の上限の値は **#51 が spike で出して** #38 が運用値として確定する」としているが、**#51 は handler 登録が0件で実測材料（実際に走るジョブ）を1つも作れないため spike が成立せず、暫定値に留めた。** #38 は「#51 が spike 済み」の前提で受け取らないこと。
 - **Queues の値域の裏取りは #51 が済ませてある**（`tuning.ts` の JSDoc）: `message_retention_period` は 60〜1,209,600 秒、`delivery_delay` は 0〜86,400 秒。制約2本を同時に満たす値域はリセットトークン TTL が分オーダーでない限り実在する。#38 は同じ確認を繰り返さなくてよい。
 - **`DLQ 保持期間` は wrangler config のキーではない。** Queue リソース側の設定で `wrangler queues update <name> --message-retention-period-secs` でしか設定できず、`@pulumi/cloudflare` 5.49.1 の `QueueArgs` は `accountId` / `name` しか取らない。**したがって `deliveryTuning` が持つのは宣言値だけで、実設定は帯域外の運用操作として #38 に残る。** `.tpl` の「Before first deploy」手順に該当コマンドを書いてある。
+- **その帯域外の操作は任意ではなく必須である。** wrangler 4.114.0 の `queues create` / `queues update` は `--message-retention-period-secs` が無ければリクエストボディから `settings.message_retention_period` を落とすので（`cli.js` で確認）、誰も設定しなければキューは Cloudflare 既定の4日（345,600,000 ms）を保持期間に持つ。その値では `queueMaxRetryPeriodMs + dlqRetentionMs` が `resetTokenTtlMs`（3,600,000）も `publishedRetentionMs`（86,400,000）も上回り、**制約2本が両方とも破れる**。`createDeliveryTuning` の検査が成立しているのは宣言値の世界だけで、キューの実設定はこのリポジトリのどこからも観測できない。
 - **Queue の実測上限3つ**（1バッチ100件 / 1バッチ288,000 B / 1メッセージ128,000 B）も宣言値として持っている。行ごとの `send()` を採っているので直接効くのは 128,000 B だけだが、将来 `sendBatch` へ寄せる変更が上限を見落とせない形にするために3つ揃えてある。
 
 ### (e) #10 依存で閉じない TC 行

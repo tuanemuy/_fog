@@ -51,3 +51,39 @@
 
 R1: 新規 31 / fix 28 / fix-editorial 0 / wont-fix 1 / defer 2 / 継承 0（方針フェーズ: 実施）
 fix内訳: domain 5 / application 6 / adapter 10 / worker-infra 7
+
+## Round 2
+
+判定の詳細と実行計画は `triage-plan-002.md` を正とする。
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `docs/test.md:46,50,61/docs-drift` | R2 | fix | vitest プロジェクト分割に追随せず、存在しない `include` / `setupFiles` を指している | 0 |
+| `adapters/cloudflare/rowRunner.ts:claimRows ほか/rowsWritten を0行判定に使用` | R2 | fix | `spec/database/index.md` L28 が課金カウンタを名指しで禁じている。**R1 の `rowRunner.ts:275/正確性` とは別の側面**（R1 は件数として返すこと、R2 は0行判定の唯一の材料にしていること） | 0 |
+| `adapters/cloudflare/rowRunner.ts:finalizeRow ほか/CAS の読み戻し` | R2 | fix | L470 の CAS 規約を担保する主体が実装に無い。**今日は CAS 敗北を見逃さない**（単一 DO の Alarm は再入されない）が、保証がコードに無い | 0 |
+| `application/execution/unitOfWork.ts:enqueueEvent/payload型拘束` | R2 | fix | payload が `Record<string, unknown>` のままで DOM-identity-046（PII を載せない）を守る型もテストも0件 | 0 |
+| `domain/identity/ports/mailSender.ts:sendPasswordResetMail/spec逸脱` | R2 | fix | **裁定: spec / ADR-004 どおり `to: Email` に戻し、consumer で `Email.create(materials.to)` を通す**（RPC 応答は primitive で届くので、値オブジェクト構築は CLAUDE.md が定める2つ目の検証点そのもの） | 0 |
+| `apps/web/app/worker/cloudflare/queueHandlers.ts:routingKey検証` | R2 | fix | consumer が routing key を無検証で直結し、`allowInitialize: true` のため不正 locator で bucket が新規生成されうる | 0 |
+| `adapters/cloudflare/schema/plan.ts:MigrationJobSeed/kind roster` | R2 | fix | ゲートの job 投入だけ DO クラス別 kind roster に束縛されず、テストが全数表外の組み合わせを固定 | 0 |
+| `adapters/cloudflare/rpcErrors.ts:rebuildRpcError/フォールバック` | R2 | fix | 未知 kind / 未知 code が `DatabaseError` に落ち、同 PR が追加した `UnclassifiedError` の理由に反する | 0 |
+| `application/delivery/tuning.ts:dlqRetentionMs/運用値` | R2 | fix | 帯域外設定なしでは制約2本が両方破れることが未記載 | 0 |
+| `adapters/cloudflare/durableObjectBase.ts:listQuarantinedEvents/jsdoc-accuracy` | R2 | fix | JSDoc が実クエリの `ORDER BY` と一致しない | 0 |
+| `adapters/cloudflare/identityDirectoryDurableObject.ts:readTokenId/robustness` | R2 | fix | payload の `JSON.parse` 失敗が `nothing-to-send` ではなく `SystemError` になり DLQ へ落ちる | 0 |
+| `adapters/cloudflare/doStubs.ts:userDataStub ほか/dead-surface` | R2 | fix | 本番の読み手が0の公開面が2つ | 0 |
+| `adapters/cloudflare/durableObjectBase.ts:migrationPlan/test-driven-production-code` | R2 | fix | JSDoc の理由がテストの実態と一致しない | 0 |
+| `adapters/cloudflare/__tests__/unitOfWork.integration.test.ts:User Data の enqueueEvent/保証の未固定` | R2 | fix | 「空配列だけが通る」型の保証が壊れても赤くならない | 0 |
+| `apps/web/wrangler.{staging,production}.toml.tpl:17-19/deploy手順の但し書き` | R2 | fix | `.tpl` に「完走する手順」として新設した文言は #51 が作った状態なので直す（バンドル失敗そのものは下行の defer） | 0 |
+| `README.md:55,81,126/docs-drift` | R2 | fix | 「コマンドは存在しない」と宣言した参照先を無条件の配備手順として3箇所で指している | 0 |
+| `vitest.config.do.ts:5-8 / testWorker.ts:15/comment-drift` | R2 | fix | コメントが test entry を誤説明、名残の `TestQueueContainer` が参照0件 | 0 |
+| `adapters/cloudflare/payloadDigest.ts:canonicalPayloadDigest/schema-intent` | R2 | wont-fix | ADR-013 が「`operations` に正規形が行の生存期間ずっと残る」を Consequences で逐語的に受け、同期ハッシュも選択肢 (2) として却下済み。覆すべき新事実が無い | 0 |
+| `apps/web/package.json:14/AC-15 wrangler をソース entry に直接走らせる形` | R1 | defer | **判定継承**。ADR-022 の決着（TanStack Start の仮想モジュール・#51 以前からの事象）が dry-run の実測どおり deploy 側にも及ぶ。Phase 5 で起票し射程を dev / deploy 双方へ広げる | 1 |
+
+### 検証で確定した事実（Round 2）
+
+- **CAS の読み戻し**: 現状は CAS 敗北を**見逃さない**（単一 DO の Alarm は再入されず `rowsWritten` の「0 ⟺ 一致行なし」も今日は成立する）。是正は保証をコードに置くための措置。正しい手段は `sql.exec("UPDATE … RETURNING 1", …).toArray().length`（`@cloudflare/workers-types@4.20260702.1` の型定義で裏取り済み）
+- **deploy のバンドル失敗**: `wrangler deploy --config wrangler.toml --dry-run` で再現（`#tanstack-router-entry` / `#tanstack-start-entry` / `tanstack-start-manifest:v` の3件が `Could not resolve`。state 側は成功）。`pnpm start` と**同じ根**
+
+### ラウンドブロック
+
+R2: 新規 18 / fix 17 / fix-editorial 0 / wont-fix 1 / defer 1 / 継承 1（方針フェーズ: 実施）
+fix内訳: domain 3 / application 4 / adapter 6 / worker-infra 4

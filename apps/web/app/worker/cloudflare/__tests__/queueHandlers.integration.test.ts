@@ -59,6 +59,29 @@ function directoryAnswering(materials: SendMailMaterials): DirectoryBinding {
   } as unknown as DirectoryBinding;
 }
 
+/**
+ * A directory namespace that records every name it is asked to address.
+ *
+ * `idFromName` is where a bucket comes into existence, so an empty record
+ * is the observation that no Durable Object was opened.
+ */
+function recordingDirectory(): DirectoryBinding & { names: string[] } {
+  const names: string[] = [];
+  return {
+    names,
+    idFromName: (name: string) => {
+      names.push(name);
+      return name;
+    },
+    get: () => ({
+      getResetMailMaterials: async () => ({
+        ok: true,
+        value: { kind: "nothing-to-send" },
+      }),
+    }),
+  } as unknown as DirectoryBinding & { names: string[] };
+}
+
 function unreachableDirectory(): DirectoryBinding {
   return {
     idFromName: () => {
@@ -152,6 +175,33 @@ describe("mail consumer", () => {
     ).toEqual([]);
   });
 
+  // The recipient crosses the RPC boundary as a primitive and is rebuilt
+  // as a value object here, so an address the domain rejects surfaces as
+  // a processing failure: retried into the DLQ rather than acked away,
+  // and the address itself never reaches the log.
+  it("retries a `send` response whose recipient the domain rejects, without calling the provider", async () => {
+    const materials = {
+      kind: "send",
+      to: "not an address",
+      resetToken: "raw-reset-token",
+      providerIdempotencyKey: "derived-key",
+    } as const satisfies SendMailMaterials;
+    const deps = container({
+      bindings: {
+        USER_DATA: env.USER_DATA,
+        IDENTITY_DIRECTORY: directoryAnswering(materials),
+      },
+    });
+    const batch = batchOf(EVENTS_QUEUE, message());
+
+    await expect(handleEventsBatch(batch, deps)).resolves.toBeUndefined();
+
+    const result = await getQueueResult(batch, createExecutionContext());
+    expect(result.retryMessages).toEqual([{ msgId: "m1" }]);
+    expect(calls(deps)).toEqual([]);
+    expect(JSON.stringify(entries(deps))).not.toContain(materials.to);
+  });
+
   // A failure is caught and turned into a queue retry, never into an
   // unhandled rejection out of `queue()`. Past the retries the message
   // reaches the DLQ, and no ack is ever written back to the emitting DO.
@@ -183,6 +233,46 @@ describe("mail consumer", () => {
       (await getQueueResult(batch, createExecutionContext())).retryMessages,
     ).toEqual([{ msgId: "m1" }]);
     expect(calls(deps)).toEqual([]);
+  });
+
+  // A bucket is created by the act of addressing it, so a routing key
+  // that is not a bucket locator must not reach the namespace at all:
+  // `idFromName` on an arbitrary string would bring an Identity Directory
+  // bucket of that name into existence with a v1 schema.
+  it("opens no Durable Object for a routing key that is not a bucket locator", async () => {
+    const directory = recordingDirectory();
+    const deps = container({
+      bindings: { USER_DATA: env.USER_DATA, IDENTITY_DIRECTORY: directory },
+    });
+    const batch = batchOf(EVENTS_QUEUE, message({ routingKey: "user-1" }));
+
+    await handleEventsBatch(batch, deps);
+
+    expect(directory.names).toEqual([]);
+    expect(calls(deps)).toEqual([]);
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
+    ).toEqual([{ msgId: "m1" }]);
+    expect(entries(deps).map((entry) => entry.message)).toEqual([
+      "Queue message routing key addresses no bucket",
+    ]);
+  });
+
+  // The counterpart of the case above: a well-formed bucket locator is
+  // the one shape that does reach the namespace.
+  it("addresses the bucket the routing key names when it is a locator", async () => {
+    const directory = recordingDirectory();
+    const deps = container({
+      bindings: { USER_DATA: env.USER_DATA, IDENTITY_DIRECTORY: directory },
+    });
+    const batch = batchOf(EVENTS_QUEUE, message());
+
+    await handleEventsBatch(batch, deps);
+
+    expect(directory.names).toEqual([BUCKET]);
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
+    ).toEqual([]);
   });
 
   // The allow-list is `event.id`, `type` and the projected cause. The

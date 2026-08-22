@@ -79,6 +79,7 @@ mail consumer（ADP-mail-consumer-001、#51 の行）は `send` 応答で `MailS
 ### Consequences
 
 - 良い点: consumer の契約（RPC → send なら送信、どちらでも ack）が #51 で完結してテスト可能。非同期ポートの例外は `PasswordHasher` / `MailSender` の2つのまま
+- 帰結: 第1引数は spec どおり `to: Email` である。branded type は structured clone を越えないので送信材料 RPC の応答は `string` で届き、consumer が `Email.create` で値オブジェクトを組み直す（`CLAUDE.md`「Input validation」の2つ目の検証点であって3つ目ではない）。組み直しが throw したら consumer の catch が受けて `retry()` — `max_retries` で打ち切られて DLQ へ落ちる、`spec/async/index.md` L168 が consumer の処理失敗に与えている処分そのものである
 - トレードオフ: #51 の時点ではメールが実際には出ない（dev アダプター）。「send-mail が Outbox 経由で consumer へ委譲されている」という受け入れ条件は配線と契約のレベルで満たし、end-to-end は #12 完了時に成立することを Issue コメントに明記する
 
 ---
@@ -501,7 +502,7 @@ facade RPC（stub のメソッド呼び出し）を成立させるには DO ク�
 - `useSQLite` の一致は wrangler config と vitest config の2箇所に同じ宣言が並ぶ形になる。ズレるとテストが「SQL is not enabled」で即落ちるので、静かには壊れない。
 - ヘルパーのキャストは型検査を1箇所で外す。**限界**: そのキャストの内側では DO クラスと stub の対応がコンパイラに見えないので、`inUserData` に Identity Directory の stub を渡す取り違えは引数の型でしか防いでいない。
 
-## ADR-022: `pnpm start`（`wrangler dev`）は multi-config へ更新するが、起動しないのは TanStack Start の仮想モジュールが原因である
+## ADR-022: `pnpm start`（`wrangler dev`）は multi-config へ更新するが、`wrangler` をソース entry に直接走らせる形（dev / deploy 双方）は TanStack Start の仮想モジュールが原因で成立しない
 
 ### Context
 
@@ -515,7 +516,8 @@ AC-15 / ステップ12 は `start:cf` を `wrangler dev -c wrangler.toml -c wran
 
 - AC-15 のうち「config が2 Worker で同期していること」「`start:cf` が2つの config を渡す形になっていること」は満たしている。**満たしていないのは「`pnpm start` が起動すること」の1点で、原因は TanStack Start の仮想モジュールを `wrangler dev` が解決できないことである。**
 - boot の確認（AC-19）は `pnpm preview` で満たしている — トップページが応答し（`/` → `/login` へ 307 → 200）、`/__diagnostics/schema-version` が `doStubs.ts` 経由で DO へ1往復して `{"schemaVersion":null}` を返す。**cross-worker binding が実際に張られていることはこれで測れている。**
-- `wrangler dev` をソース entry に対して成立させるには TanStack Start 側の alias 設定が要る。**本 Issue のスコープ外の別 Issue として起票する対象**（Phase 5）。
+- **同じ未解決は `wrangler deploy` にも及ぶ。** `wrangler deploy -c wrangler.toml --dry-run` は同じ3件（`#tanstack-start-entry` / `#tanstack-router-entry` / `tanstack-start-manifest:v`）を解決できずに失敗する。ステージ別 `.tpl` の `main` も同じソース entry なので、`pnpm deploy:<stage>` と `pnpm deploy:<stage>:all` の後半も同じ形で落ちる。**落ちるのは request 側だけで、state 側（`wrangler deploy -c wrangler.state.toml --dry-run` / `pnpm deploy:<stage>:state`）は成功する。** 両 `.tpl` のヘッダの deploy 手順はこの但し書きを持つ。
+- `wrangler` をソース entry に対して直接走らせる形を成立させるには TanStack Start 側の alias 設定が要る。**dev / deploy 双方を射程に含めて、本 Issue のスコープ外の別 Issue として起票する対象**（Phase 5）。request Worker の deploy については、Vite プラグインが吐く `dist/server/wrangler.json` を `wrangler deploy -c` に渡す形へ切り替える解もあるが、その生成物の設定はローカル `wrangler.toml` 由来なのでステージ別の名前と vars を別途手当てする必要がある。
 
 ## ADR-023: `wrangler types` を2本走らせても `Cloudflare.Env` はマージされる
 

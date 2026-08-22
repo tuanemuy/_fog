@@ -1,7 +1,9 @@
+import type { IdentityDirectoryJobKind } from "@repo/core/application/delivery/types";
 import {
   applyAsyncWorkTables,
   applyMetaTable,
   type MigrationPlan,
+  type MigrationSeedableJobKind,
 } from "./plan";
 
 /**
@@ -21,10 +23,20 @@ function applyV1(sql: SqlStorage): void {
   applyMetaTable(sql);
 }
 
-export const IDENTITY_DIRECTORY_MIGRATION_PLAN: MigrationPlan = {
-  targetVersion: 1,
-  steps: [{ version: 1, apply: applyV1 }],
-};
+/**
+ * `never`: neither `reindex` nor `migrate-bulk` is on this class's
+ * `jobs.kind` roster, so no step of this plan can declare a seed at all.
+ */
+export type IdentityDirectoryMigrationJobKind = Extract<
+  IdentityDirectoryJobKind,
+  MigrationSeedableJobKind
+>;
+
+export const IDENTITY_DIRECTORY_MIGRATION_PLAN: MigrationPlan<IdentityDirectoryMigrationJobKind> =
+  {
+    targetVersion: 1,
+    steps: [{ version: 1, apply: applyV1 }],
+  };
 
 export const IDENTITY_DIRECTORY_TABLES = [
   "_meta",

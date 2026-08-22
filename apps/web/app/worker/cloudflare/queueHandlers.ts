@@ -1,11 +1,13 @@
 import type { MessageBatch } from "@cloudflare/workers-types";
 import {
   callDurableObject,
+  DIRECTORY_LOCATOR,
   identityDirectoryStub,
 } from "@repo/core/adapters/cloudflare/doStubs";
 import type { OutboxQueueMessage } from "@repo/core/adapters/cloudflare/queueMessage";
 import type { QueueContainer } from "@repo/core/application/di/serverCloudflare";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
+import { Email } from "@repo/core/domain/identity/valueObject";
 import { isCodedError } from "@repo/core/lib/error";
 
 /**
@@ -50,6 +52,23 @@ function loggableCause(error: unknown): string | null {
  * where the two operator paths `spec/async/index.md` declares can still
  * reach it. Acking would discard it against an at-least-once contract.
  *
+ * **The routing key is a message body, so its shape is checked here
+ * before a stub exists.** The Queue is a transport boundary and the
+ * Identity Directory opens a bucket under whatever name `idFromName` is
+ * given, initialising it: an unchecked routing key that is not a bucket
+ * locator would create a bucket of that name with a v1 schema. A routing
+ * key that does not address a bucket therefore takes the same disposition
+ * as a type this build cannot route.
+ *
+ * **An address the domain rejects is a processing failure like any
+ * other.** The recipient arrives as a primitive and the value object is
+ * rebuilt at that point, so a rebuild that throws lands in the catch
+ * below: the queue's retry, bounded by `max_retries`, and then the DLQ.
+ * The retries cannot make a stored address valid, but the DLQ is the
+ * disposition `spec/async/index.md` gives a consumer failure, and it is
+ * the only place an operator can see that the reset never went out;
+ * acking would discard it silently.
+ *
  * Logs carry `event.id`, `type` and the projection above, and nothing
  * more. The message as a whole is never logged: it carries `owner_token`,
  * which is a reusable secret.
@@ -70,6 +89,15 @@ export async function handleEventsBatch(
         continue;
       }
 
+      if (!DIRECTORY_LOCATOR.test(routingKey)) {
+        deps.logger.warn("Queue message routing key addresses no bucket", {
+          eventId,
+          type,
+        });
+        message.retry();
+        continue;
+      }
+
       const stub = identityDirectoryStub(deps.bindings, routingKey);
       const materials = await callDurableObject(() =>
         stub.getResetMailMaterials(eventId, ownerToken),
@@ -77,7 +105,10 @@ export async function handleEventsBatch(
 
       if (materials.kind === "send") {
         await deps.mailSender.sendPasswordResetMail(
-          materials.to,
+          // The address crosses the RPC boundary as a primitive because a
+          // branded type does not survive structured clone, so the value
+          // object is rebuilt here.
+          Email.create(materials.to),
           materials.resetToken,
           // Passed straight through: the consumer holds no derivation key
           // and derives nothing itself.

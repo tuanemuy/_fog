@@ -93,7 +93,21 @@ export type DeliveryTuning = Readonly<{
    */
   eventsMaxBatchTimeoutMs: number;
   eventsRetryDelayMs: number;
-  /** Declared counterpart of the Queue resource's `message_retention_period`. */
+  /**
+   * Declared counterpart of the Queue resource's `message_retention_period`.
+   *
+   * **The out-of-band step that sets it is mandatory, not an adjustment:
+   * on the platform default both constraints in
+   * {@link createDeliveryTuning} are broken at once.** wrangler 4.114.0's
+   * `queues create` / `queues update` omit `settings.message_retention_period`
+   * from the request body when `--message-retention-period-secs` is absent
+   * (`cli.js`), so a queue nobody configured keeps Cloudflare's documented
+   * default of 4 days — 345,600,000 ms, at which
+   * `queueMaxRetryPeriodMs + dlqRetentionMs` exceeds `resetTokenTtlMs` and
+   * `publishedRetentionMs` alike. Those checks hold over the declared
+   * values only; nothing in this repository can observe the queue's real
+   * setting.
+   */
   dlqRetentionMs: number;
   /**
    * How long the platform may keep retrying one message before it reaches

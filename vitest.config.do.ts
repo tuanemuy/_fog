@@ -4,8 +4,8 @@ import { defineConfig } from "vitest/config";
 // Durable Object integration project.
 //
 // `main` points at a test entry that re-exports both Durable Object
-// classes and hosts the queue handlers, so `runInDurableObject` and
-// `createMessageBatch` address the same instances the bindings do.
+// classes, so `runInDurableObject` hands back the same instances the
+// bindings address.
 export default defineConfig({
   resolve: {
     tsconfigPaths: true,

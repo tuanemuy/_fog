@@ -4,12 +4,14 @@ import type {
   RpcEnvelope,
   SendMailMaterials,
 } from "@repo/core/application/delivery/types";
+import type { Logger } from "@repo/core/application/ports/logger";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 import { describe, expect, it } from "vitest";
 import type { StateWorkerEnv } from "../durableObjectBase";
 import type { IdentityDirectoryDurableObject } from "../identityDirectoryDurableObject";
 import type { ResetMailMaterialSource } from "../resetMailMaterials";
 import type { MigrationPlan } from "../schema/plan";
+import type { UserDataMigrationJobKind } from "../schema/userData";
 import {
   identityStub,
   inIdentityDirectory,
@@ -584,15 +586,17 @@ describe("send-materials response", () => {
 // after it returns. This path does not go through `enqueueJob`, which is
 // why arming it has to be tested separately from the usecase paths.
 describe("the migration gate's own job seeding", () => {
+  // Driven on the User Data DO because `migrate-bulk` is on that class's
+  // `jobs.kind` roster and on no other.
   it("arms the Alarm for the rows it seeded, and the next wake-up runs them", async () => {
-    const stub = await initialiseBucket(nextBucket());
+    const stub = await initialiseUserData(nextUserId());
     let ranSeededJob = false;
 
-    await inIdentityDirectory(stub, async (instance, state) => {
+    await inUserData(stub, async (instance, state) => {
       await state.storage.deleteAlarm();
 
       const patched = instance as unknown as {
-        migrationPlan: MigrationPlan;
+        migrationPlan: MigrationPlan<UserDataMigrationJobKind>;
         config: { jobRegistry?: Record<string, unknown> };
       };
       patched.migrationPlan = {
@@ -777,3 +781,110 @@ describe("alarm()", () => {
     });
   });
 });
+
+// Every write past the claim is CAS'd on the claim token, and zero rows
+// means somebody else holds the row now. These two drive that loss on
+// purpose — the handler / the publish takes the lease over mid-flight —
+// so that reading the write back is what the assertions rest on.
+describe("the CAS read-back on the claim token", () => {
+  it("does not take a job completion that matched no row as done", async () => {
+    const stub = await initialiseBucket(nextBucket());
+    const warnings: string[] = [];
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      const patched = instance as unknown as {
+        config: { jobRegistry?: Record<string, unknown>; logger: Logger };
+        cachedTuning: unknown;
+      };
+      patched.config = {
+        ...patched.config,
+        logger: collectWarnings(patched.config.logger, warnings),
+        jobRegistry: {
+          "sweep-reset-tokens": async () => {
+            takeLeaseOver(state.storage, "jobs", "operation_key", "job-1");
+            return { kind: "finished" };
+          },
+        },
+      };
+      patched.cachedTuning = null;
+      seedPendingJob(state.storage, "job-1");
+
+      await expect(instance.alarm()).resolves.toBeUndefined();
+
+      expect(statusOf(state.storage, "jobs", "operation_key", "job-1")).toBe(
+        "running",
+      );
+      expect(warnings).toEqual(["Job bookkeeping matched no row"]);
+    });
+  });
+
+  it("does not take an outbox finalize that matched no row as published", async () => {
+    const stub = await initialiseBucket(nextBucket());
+    const warnings: string[] = [];
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      const patched = instance as unknown as {
+        env: StateWorkerEnv;
+        config: { logger: Logger };
+      };
+      patched.config = {
+        ...patched.config,
+        logger: collectWarnings(patched.config.logger, warnings),
+      };
+      patched.env = {
+        ...patched.env,
+        EVENTS_QUEUE: {
+          send: async () => {
+            takeLeaseOver(state.storage, "outbox_events", "id", "e1");
+          },
+        } as unknown as StateWorkerEnv["EVENTS_QUEUE"],
+      };
+      seedPendingEvent(state.storage, "e1");
+
+      await expect(instance.alarm()).resolves.toBeUndefined();
+
+      expect(publishedCount(state.storage)).toBe(0);
+      expect(statusOf(state.storage, "outbox_events", "id", "e1")).toBe(
+        "publishing",
+      );
+      expect(warnings).toEqual(["Outbox bookkeeping matched no row"]);
+    });
+  });
+});
+
+function collectWarnings(logger: Logger, sink: string[]): Logger {
+  return {
+    ...logger,
+    warn: (message) => {
+      sink.push(message);
+    },
+  };
+}
+
+// A later claim would mint its own token; writing one directly is the
+// same observable state without a second wake-up.
+function takeLeaseOver(
+  storage: DurableObjectStorage,
+  table: string,
+  keyColumn: string,
+  key: string,
+): void {
+  storage.sql.exec(
+    `UPDATE ${table} SET owner_token = 'taken-over' WHERE ${keyColumn} = ?`,
+    key,
+  );
+}
+
+function statusOf(
+  storage: DurableObjectStorage,
+  table: string,
+  keyColumn: string,
+  key: string,
+): string | undefined {
+  return storage.sql
+    .exec<{ status: string }>(
+      `SELECT status FROM ${table} WHERE ${keyColumn} = ?`,
+      key,
+    )
+    .toArray()[0]?.status;
+}

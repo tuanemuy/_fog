@@ -1,3 +1,5 @@
+import type { Email } from "../valueObject";
+
 /**
  * Sends transactional mail through an external provider.
  *
@@ -22,12 +24,18 @@
  * `to` and `resetToken` reach this call and are persisted nowhere — not
  * in a log, not in a payload, not in a queue message.
  *
+ * `to` is a domain value object even though the address reaches the
+ * consumer as a primitive: branded types do not survive structured clone,
+ * so the send-materials RPC hands back a `string` and the caller rebuilds
+ * the value object — that reconstruction is the second of the two
+ * validation points, not a third one.
+ *
  * #51 wires the development adapter only; the production provider adapter
  * arrives with the reset flow (#12).
  */
 export interface MailSender {
   sendPasswordResetMail(
-    to: string,
+    to: Email,
     resetToken: string,
     providerIdempotencyKey: string,
   ): Promise<void>;

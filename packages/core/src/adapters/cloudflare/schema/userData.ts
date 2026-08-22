@@ -1,7 +1,9 @@
+import type { UserDataJobKind } from "@repo/core/application/delivery/types";
 import {
   applyAsyncWorkTables,
   applyMetaTable,
   type MigrationPlan,
+  type MigrationSeedableJobKind,
 } from "./plan";
 
 /**
@@ -37,10 +39,21 @@ function applyV1(sql: SqlStorage): void {
   applyMetaTable(sql);
 }
 
-export const USER_DATA_MIGRATION_PLAN: MigrationPlan = {
-  targetVersion: 1,
-  steps: [{ version: 1, apply: applyV1 }],
-};
+/**
+ * The seedable kinds are intersected with this class's own `jobs.kind`
+ * roster, so which kinds the gate may seed is derived from the roster
+ * rather than restated next to it.
+ */
+export type UserDataMigrationJobKind = Extract<
+  UserDataJobKind,
+  MigrationSeedableJobKind
+>;
+
+export const USER_DATA_MIGRATION_PLAN: MigrationPlan<UserDataMigrationJobKind> =
+  {
+    targetVersion: 1,
+    steps: [{ version: 1, apply: applyV1 }],
+  };
 
 export const USER_DATA_TABLES = [
   "_meta",

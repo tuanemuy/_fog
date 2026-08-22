@@ -1,6 +1,6 @@
 # Search
 
-メモ・ドキュメントを横断する全文検索（SQLite FTS5）を担うドメイン。エンティティは持たず、値オブジェクト・ポートが中心となる（[ADR-004](../adr/004-domain-boundaries.md)）。インデックスは本体更新と同一トランザクションで維持する（[.adr/003](../../.adr/003-sqlite-fts5-only-search.md) が根拠側、[.adr/004](../../.adr/004-do-local-commit-and-alarm-jobs.md) が方式側。`spec/adr/005`（superseded。根拠側は `.adr/003`、方式側は `.adr/004`））。
+メモ・ドキュメントを横断する全文検索（SQLite FTS5）を担うドメイン。エンティティは持たず、値オブジェクト・ポートが中心となる（[ADR-004](../adr/004-domain-boundaries.md)）。検索は SQLite FTS5 の全文検索のみとし、インデックスは本体更新と同一トランザクションで維持する（`spec/adr/005` は superseded）。
 
 他ドメインの ID 型を参照する: `MemoId`（memo）、`DocumentId` / `TopicId`（knowledge）。エンティティ本体は参照せず、ID と読み取り専用の最新状態のみを扱う。
 
@@ -213,7 +213,7 @@ export const SearchErrorCode = {
 
 ## インデックスの維持
 
-**本体を書くトランザクションの中で projection を更新する。** 別ストアではないので配送する必要が無く、**検索ドメインには外部 transport（キュー・ワーカー）が登場しない。** これは検索についての限定であり、リポジトリ全体の断言ではない — 外部への配送は DO ローカル Outbox が担う（契約と全数は [async/index.md](../async/index.md)）。**検索用イベントも indexer consumer も置かない**（`.adr/003` / `spec/adr/005`）。
+**本体を書くトランザクションの中で projection を更新する。** 別ストアではないので配送する必要が無く、**検索ドメインには外部 transport（キュー・ワーカー）が登場しない。** これは検索についての限定であり、リポジトリ全体の断言ではない — 外部への配送は DO ローカル Outbox が担う（契約と全数は [async/index.md](../async/index.md)）。**検索用イベントも indexer consumer も置かない**（`spec/adr/005`）。
 
 1. memo / knowledge の書き込みユースケースが、エンティティの永続化と同じ同期トランザクションの中で対象のインデックスエントリを作り直す
 2. エントリの構築材料は「そのトランザクションで確定した最新状態」だけである。対象が active ならエントリを作り直し、ソフトデリート済み・ハードデリート済みならエントリを除去する
@@ -243,7 +243,7 @@ projection 更新の契機は次のとおりである。いずれも本体の書
 | トピックの作成・更新・アーカイブ | 何もしない（トピックはエントリを持たず、検索結果のトピックは join で解決するため） |
 | トピックのソフトデリート・復元 | 配下ドキュメント単位の更新として同一トランザクションで行われる（トピック自体の契機を別に持たない） |
 
-**この11の契機はイベントではない。** いずれも本体の書き込みと同じ `transactionSync` の中で直接行われる同期実行であり（[async/index.md](../async/index.md) の判定規則1）、`outbox_events` にも `jobs` にも行を作らない。**検索用イベントと indexer consumer を置かない**（`.adr/003` / `spec/adr/005`）ので、search ドメインはイベント型を1つも定義しない。
+**この11の契機はイベントではない。** いずれも本体の書き込みと同じ `transactionSync` の中で直接行われる同期実行であり（[async/index.md](../async/index.md) の判定規則1）、`outbox_events` にも `jobs` にも行を作らない。**検索用イベントと indexer consumer を置かない**（`spec/adr/005`）ので、search ドメインはイベント型を1つも定義しない。
 
 **トークナイザや正規化規則を変えたときの全件再構築は、migration の `reindex` ジョブが担う**（`spec/database/index.md`）。ドメイン側にユースケースを持たない。
 

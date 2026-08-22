@@ -3,7 +3,7 @@
 fog の永続化スキーマ。**Cloudflare Workers + ユーザー単位 SQLite-backed Durable Objects**（CLAUDE.md「Reference runtime」）を前提とし、型は SQLite の型アフィニティ（TEXT / INTEGER）で記す。実装先は #51 が新設する Durable Object のアダプター（`packages/core/src/adapters/cloudflare/`）である。
 
 - 入力: [spec/domains/](../domains/index.md) の全エンティティ・VO・ライフサイクル状態・リポジトリのクエリパターン
-- 関連 ADR: [ADR-001](../adr/001-restore-document-without-topic.md) / [ADR-003](../adr/003-source-link-after-hard-delete.md) / [ADR-004](../adr/004-domain-boundaries.md) / [.adr/003](../../.adr/003-sqlite-fts5-only-search.md)（検索は FTS5 の全文検索のみ） / [.adr/004](../../.adr/004-do-local-commit-and-alarm-jobs.md)（DO ローカルの同期コミットと Alarm ジョブ） / [.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)（DO ローカル Outbox と Alarm relay）。`spec/adr/005`（superseded。根拠側は `.adr/003`、方式側は `.adr/004`）
+- 関連 ADR: [ADR-001](../adr/001-restore-document-without-topic.md) / [ADR-003](../adr/003-source-link-after-hard-delete.md) / [ADR-004](../adr/004-domain-boundaries.md) / `spec/adr/005`（superseded）
 - **本ファイルが `spec/` 側のスキーマの正本である。** 由来は Issue #34 の設計であり、以後の変更は本ファイルを直す
 - **本ファイルが持つのは物理形だけである。** 非同期処理の3類型の判定規則と全数表（`event.type` / `jobs.kind`）は [async/index.md](../async/index.md) が正本である
 
@@ -28,7 +28,7 @@ fog の永続化スキーマ。**Cloudflare Workers + ユーザー単位 SQLite-
 - **version（OCC）**: 集約ルートに `version INTEGER NOT NULL`（生成時 0）。`save` / `delete` は `WHERE id = ? AND version = ?（読み取り時の値）` の条件付き更新とし、**0 行更新を `ConflictError("OPTIMISTIC_LOCK_FAILURE")` にマップする**。**単一行テーブルは `id` 列を持たないので `WHERE version = ?` だけで条件付ける**（`id` 述語は不要。他の行が存在しないため）。**本 spec の範囲でこの形の条件付き更新を発行するのは `user_settings` だけである** — `account` も `version` 列を持つが書き手が無い（後述の `account` の項）。0 行かどうかは `UPDATE ... WHERE id = ? AND version = ? RETURNING 1` が返した行の有無で読む（単一行テーブルでは `id` 述語を除いた同じ形。意味論がその文の中で閉じるため。`changes()` は第二候補、課金単位である書き込み行数カウンタは使わない）。リビジョン・出典リンクは不変の子行のため `version` を持たない。**持つテーブル / 持たないテーブルの全数は後述**
 - **boolean**: `INTEGER`（0 / 1）
 - **ライフサイクル直和型**: `status TEXT NOT NULL` + 状態依存カラムを nullable にし、「その状態でのみ非 NULL」を CHECK 制約で強制する（あり得ない行を DB でも排除。ドメインの判別可能ユニオンと 1:1 対応）
-- **書き込みの単位**: 書き込みは DO 内蔵の SQLite に対する単一の同期トランザクションで確定する。**本体行と検索 projection（`search_entries` / `search_fts`）も同じトランザクションに入る**（domains/search.md「インデックスの維持」）。**イベント行（`outbox_events`）も同じトランザクションに入る** — (1) 業務データの書き込み、(2) FTS5 projection の更新、(3) `enqueueEvent` によるイベント行の追加、の3つが1つの `transactionSync` の中で一度に確定し、**rollback すると3つとも巻き戻る**（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）
+- **書き込みの単位**: 書き込みは DO 内蔵の SQLite に対する単一の同期トランザクションで確定する。**本体行と検索 projection（`search_entries` / `search_fts`）も同じトランザクションに入る**（domains/search.md「インデックスの維持」）。**イベント行（`outbox_events`）も同じトランザクションに入る** — (1) 業務データの書き込み、(2) FTS5 projection の更新、(3) `enqueueEvent` によるイベント行の追加、の3つが1つの `transactionSync` の中で一度に確定し、**rollback すると3つとも巻き戻る**
 - **FK と PRAGMA**: 外部キーは宣言する（`REFERENCES ... ON DELETE ...`）が、SQLite は `PRAGMA foreign_keys = ON` が接続ごとの設定であるため、**参照整合性の一次的な担保はアプリケーション層（ユースケース + リポジトリ契約）に置き、FK は defense-in-depth とする**。カスケードの方針は各テーブルの項に明記する
 
 ## テーブル一覧
@@ -458,7 +458,7 @@ Alarm ジョブの多重化テーブル。1 DO につき Alarm は1本しか持�
 | `jobs_lease_idx` | (`lease_until`) WHERE `status = 'running'` | DO がリセットされたジョブの回収 |
 | `jobs_completed_idx` | (`status`, `completed_at`) | `done` の prune（保持期間を過ぎた行を有界に削除する）と、`poison` の一覧（`list-poisoned-jobs`。`completed_at` 昇順がこの索引で解ける） |
 
-- **この表に外部 I/O を伴う `kind` は存在しない。** local job はすべて DO ローカルで完結する（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）。**この表の行はネットワークに出ない**と読んでよい
+- **この表に外部 I/O を伴う `kind` は存在しない。** local job はすべて DO ローカルで完結する。**この表の行はネットワークに出ない**と読んでよい
 - **外部プロバイダへ渡す冪等キーの列は、この表にも `outbox_events` にも置かない。** provider へ渡すキーは `event.id` から DO が決定的に導き、送信材料 RPC の応答に載せて consumer へ渡す（async/index.md「送信材料 RPC」）。導出鍵は DO の中にあるので、列に持たせても誰も読まない
 - **usecase からの書き込み口は `enqueueJob`（UoW コンテキストの副作用登録メソッド）だけである。** 投入点の全数は [async/index.md](../async/index.md) の全数表が持つ。claim・完了・backoff・prune はジョブランナー（アダプター）が同じ行に対して行うので、口を通らない。**`outbox_events` の書き込み口は `enqueueEvent` であって `enqueueJob` ではない** — 別の表なので、この断言は `jobs` について変わらずに成り立つ
 - **再投入（`enqueueJob`）の収束規則は3つで、これが全数である。** `operation_key` の欄が言う「同じキーの再投入は既存行に収束する」だけでは、`kind` によって逆向きの更新が要求されるためである。**`status` 別の (2)(3) は (1) と `payload_digest` 列の規則の両方に優先する** — `done` / `poison` の行は `next_run_at` が `NULL` なので「早める方向」という判定そのものが定義されず、payload の差も終端済みの行では競合ではなく次の一回分の入力だからである
@@ -497,7 +497,7 @@ Alarm ジョブの多重化テーブル。1 DO につき Alarm は1本しか持�
   - **再武装の駆動源も2表の min である** — `min(password_reset_tokens.expires_at, reset_request_windows.expires_at)` を `prt_expires_idx` / `rrw_expires_idx` からそれぞれ読み、**どちらかに残件があるあいだは `done` にしない**。トークン行だけを読む実装だと「トークン行が0件・窓行が残っている」bucket で `done` に落ち、窓行が次の依頼まで掃除されずに単調増加が再武装側から再発する
   - 投入時の **`next_run_at` は窓の終端（= その窓の開始 + 窓の長さ）から導き、送る側でもリセットトークンの `expires_at` を材料にしない。** 窓行の `expires_at` は窓の終端に**猶予**を足した値だが、**猶予は窓行を書くアダプター側の掃除条件にだけ効くので、投入時刻の材料にしない** — 投入側にも置くと「2層が同じ設定値を読む」対象が窓の長さに加えてもう1つ増え、ズレたときに静かに壊れる面が広がる。窓の終端に起きた掃除は窓行についてはまだ空振りしうるが、**完了時の再武装が2表の索引（`prt_expires_idx` / `rrw_expires_idx`）から `min(expires_at)` を読み直して正しい時刻を張り直すので収束する。** 投入時刻を宛先の登録有無に依存させないことは変わらない（依存させると「同じ起床を張る」が4ケースで割れる）
 - **両表の実行可能集合が空になったときだけ `deleteAlarm()` する**（`jobs` の `status IN ('pending','running')` と `outbox_events` の `status IN ('pending','publishing')` が両方とも空のとき）。**例外は fail-closed で止まっている DO だけである**（後述）
-- **`rotate-remap`（写像鍵ローテーションの再写像）は Alarm ジョブではない**ので `kind` に現れない。写像鍵を Alarm 起動時に手元へ持てないためである。**実行主体は request Worker の operator 専用 maintenance 経路によるチャンク駆動であり、鍵はコミットメント照合つきの一時注入で渡す**（正本は [rotation/index.md](../rotation/index.md)。判断の記録は [.adr/018](../../.adr/018-rotation-key-commitments-and-serialized-rotations.md)）。**Outbox relay も `jobs.kind` ではない** — 起床時刻の権威が二重化し、backoff の単位（outbox は行ごと、ジョブ行は `attempt` 1本）も食い違うためである（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）
+- **`rotate-remap`（写像鍵ローテーションの再写像）は Alarm ジョブではない**ので `kind` に現れない。写像鍵を Alarm 起動時に手元へ持てないためである。**実行主体は request Worker の operator 専用 maintenance 経路によるチャンク駆動であり、鍵はコミットメント照合つきの一時注入で渡す**（正本は [rotation/index.md](../rotation/index.md)）。**Outbox relay も `jobs.kind` ではない** — 起床時刻の権威が二重化し、backoff の単位（outbox は行ごと、ジョブ行は `attempt` 1本）も食い違うためである
 
 #### Alarm の多重化
 
@@ -537,7 +537,7 @@ setAlarm( min(
 
 ### outbox_events
 
-DO ローカル Outbox のイベント行。**業務データの書き込み・FTS5 projection の更新と同じ `transactionSync` の中で追加され、Alarm relay が Queue へ publish する**（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）。**Identity Directory DO も同じ13列・同じ索引を持つ**（後述）。**専用の Outbox DO は作らない** — 業務更新とイベント行の追加を原子的に書けるのは発行元 DO のローカル表だけだからである。
+DO ローカル Outbox のイベント行。**業務データの書き込み・FTS5 projection の更新と同じ `transactionSync` の中で追加され、Alarm relay が Queue へ publish する**。**Identity Directory DO も同じ13列・同じ索引を持つ**（後述）。**専用の Outbox DO は作らない** — 業務更新とイベント行の追加を原子的に書けるのは発行元 DO のローカル表だけだからである。
 
 | カラム | 型 | 制約 |
 |---|---|---|
@@ -573,11 +573,11 @@ DO ローカル Outbox のイベント行。**業務データの書き込み・F
 - **分離する規約**は2つで、これが全数である。
   1. **同一性と収束の有無** — `jobs` は `operation_key` で収束し、収束規則3つが載る。**`outbox_events` は例外なく「1イベント1行・不変」であり、収束しない。** 2回起きた事実を1行に畳むと片方が配送されない
   2. **終端時に `NULL` にする列** — `outbox_events` は `lease_until` / `next_run_at` の**2つだけ**であり、**`owner_token` は残す**（`jobs` は3つとも `NULL` にする）。落とすと呼び出しガードが `published` の行に対して必ず失敗し、正常系の配送が全滅する。**射程は終端（`published` / `quarantined`）だけである** — 上限未到達の失敗で `pending` へ戻すときは両表とも `owner_token` を解放する（`jobs` の「backoff と終端」）。行が再び claim を待つ状態へ戻る以上、呼び出しガードの照合材料として残す理由が無いためである
-- **値域の差は分離する規約として数えない。** `pending` / `publishing` / `published` / `quarantined` と `pending` / `running` / `done` / `poison` は**同じ形の4状態に別の名前を付けたものであり**（`published` は「Queue へ渡した」であって「処理された」ではない、という読み替えだけが `outbox_events` 固有である）、**そこから prune の対象集合の差は導かれない** — 上の共通規約が両表を「正常完了だけを消す」に揃えたからである。**以前はこの差から prune の対象集合の差が導かれると書いていたが、`poison` を恒久保持にした時点でその導出は成立しない**（`.adr/019`）
+- **値域の差は分離する規約として数えない。** `pending` / `publishing` / `published` / `quarantined` と `pending` / `running` / `done` / `poison` は**同じ形の4状態に別の名前を付けたものであり**（`published` は「Queue へ渡した」であって「処理された」ではない、という読み替えだけが `outbox_events` 固有である）、**そこから prune の対象集合の差は導かれない** — 上の共通規約が両表を「正常完了だけを消す」に揃えたからである。**以前はこの差から prune の対象集合の差が導かれると書いていたが、`poison` を恒久保持にした時点でその導出は成立しない**
 
 その他:
 
-- **`dedupe_key` を置かない。** 同一窓への連打の抑止は行の一意制約ではなく、`reset_request_windows` を読むスロットル判定（同じ transaction の中）が担う（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）
+- **`dedupe_key` を置かない。** 同一窓への連打の抑止は行の一意制約ではなく、`reset_request_windows` を読むスロットル判定（同じ transaction の中）が担う
 - **外部プロバイダへ渡す冪等キーの列を置かない。** `event.id` から DO が導出し、送信材料 RPC の応答で consumer へ渡す
 - **書き込み口は UoW コンテキストの `enqueueEvent` だけである**（`jobs` の `enqueueJob` と同じ形。同期・戻り値なし・同じ `transactionSync` の中で行を書く）。`EventId` の採番は UoW 実装が `IdGenerator` に対して行う。claim・publish・finalize・prune は relay（アダプター）が同じ行に対して行うので、口を通らない
   - **`enqueueEvent` は draft の配列を取るので、draft ごとに1文で INSERT する（まとめる場合は 100 bind parameter の内側に収める）** — 下のバレットが確定させるとおり **INSERT が bind するのは9列なので、N ≥ 12 で上限に触れる**（9 × 11 = 99 / 9 × 12 = 108。CLAUDE.md「Storage limits」。claim / prune の一括形に掛かるのと同じ制約である）。**`NULL` の4列も明示 bind する形を採るなら 13 列なので N ≥ 8 が境界になる**（13 × 7 = 91 / 13 × 8 = 104）
@@ -685,7 +685,7 @@ DO ごとのメタ情報。単一行。
 | `failed_attempts` | INTEGER | NOT NULL。既定 0 |
 | `next_attempt_allowed_at` | INTEGER | nullable。ロックアウトの解除時刻 |
 
-**リセット依頼のスロットル判定の列はこの表に置かない。** 権威は `reset_request_windows`（後述）ただ1つである — この表の行が置かれるのは登録・予約の経路だけで**未登録の canonical には行が無く**、ここに載せると4ケース一様性が構造的に成立しないからである（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）。**列削除の DDL 分類は「データ量に依存する（分割か回避が要る）」の (i) 側である**（後述）。
+**リセット依頼のスロットル判定の列はこの表に置かない。** 権威は `reset_request_windows`（後述）ただ1つである — この表の行が置かれるのは登録・予約の経路だけで**未登録の canonical には行が無く**、ここに載せると4ケース一様性が構造的に成立しないからである。**列削除の DDL 分類は「データ量に依存する（分割か回避が要る）」の (i) 側である**（後述）。
 
 **saga コーディネーター状態:**
 
@@ -780,7 +780,7 @@ DO ごとのメタ情報。単一行。
   - **合成は一方向である必要はない。** したがって `window_key` と `outbox_events.aggregate_id` は canonical の全長 HMAC を逐語で含みうる。これを受け入れられるのは次の5つによる — (i) 同じ DO の `credential_mappings.hmac` が登録済みクレデンシャルについて同じ値を既に恒久的に持っており、**DO 内部の読み手にとって新しい相関材料ではない**、(ii) 窓行は `sweep-reset-tokens` が掃除する、(iii) **DO の外へ出る経路（Queue メッセージ）には `aggregate_id` を載せない**、(iv) **`list-quarantined-events` も `aggregate_id` を返さない**、(v) **未登録 canonical については (i) も (ii) も効かない**（(i) の限定は登録済みクレデンシャルまで、(ii) の射程は窓行まで）ので、その宛先の全長 HMAC を DO 内部に恒久的に残しうるのは `quarantined` のイベント行だけになるが、**そこに残ることを受け入れられるのは、`window_key` を導いた写像鍵が DO の中に無い**（この項の本文 / async/index.md の衛生規則）**ことと、(iii)/(iv) が外への出口を閉じていることによる。** **(iii) か (iv) のどちらかを緩めるなら、合成を一方向にする（全長 HMAC と窓を連結したうえで一方向ハッシュを1回通す）ところまで戻る** — 緩めた側では窓で切れない仮名が DO の外へ出る
     - **(v) の帰結として、隔離が一斉に起きると「他にどこにも記録の無いアドレス」の全長 HMAC が DO 内部に蓄積する。** 隔離行は恒久保持なので自動では減らず、**減らす手段は operator 経路の再駆動と明示削除の2つだけである**（「operator 専用 maintenance 経路」/ 「物理境界」の 10 GB の項と同じ全数）。10 GB の算入と同じく、これを明示的な運用制約として引き受ける
 - **登録の有無に関係なく行を作る。** 4ケース（登録済み / 未登録 / SSO 専用 / スロットル中）のどれでも**同じ1文で読み、同じ1文で書く。行の有無が観測可能な差にならないことが、この表を新設した理由そのものである**
-- **書き込み口は UoW コンテキストの `resetThrottleStore` の `claimWindow` ただ1つであり、これが全数である。** その窓の最初の依頼なら行を作って `true`、既存の窓なら `last_requested_at` だけを更新して `false` を返す。**「読み」と「計上」を2つの書き込み箇所として数えない** — 判定と計上は1回の呼び出しで原子的に行われる（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）。戻り値の `boolean` が「イベント行を書くか」と「リセットトークンを発行するか」の**両方を決める唯一の分岐**である。**掃除の `DELETE` は `sweep-reset-tokens`（アダプター）が同じ行に対して行うので口を通らない**（`jobs` / `outbox_events` と同じ形）
+- **書き込み口は UoW コンテキストの `resetThrottleStore` の `claimWindow` ただ1つであり、これが全数である。** その窓の最初の依頼なら行を作って `true`、既存の窓なら `last_requested_at` だけを更新して `false` を返す。**「読み」と「計上」を2つの書き込み箇所として数えない** — 判定と計上は1回の呼び出しで原子的に行われる。戻り値の `boolean` が「イベント行を書くか」と「リセットトークンを発行するか」の**両方を決める唯一の分岐**である。**掃除の `DELETE` は `sweep-reset-tokens`（アダプター）が同じ行に対して行うので口を通らない**（`jobs` / `outbox_events` と同じ形）
 - **期限切れ行の掃除は `sweep-reset-tokens` が担う**（新しい `jobs.kind` を足さない）。**投入点は「リセットトークン行または窓行を書くのと同じトランザクション（= `requestPasswordReset` の4ケースすべて）」であり、宛先の登録有無で投入を分けない**
 - **窓の長さと `expires_at` の猶予は運用値であり、実値の確定は #38 である**（`jobs` の件数上限が「#51 が spike で出して #38 が確定する」のと同じ形）。窓の長さは (a) スロットルの強度、(b) この表の行数（= 10 GB 算入分）、(c) `sweep-reset-tokens` の起床頻度を同時に決める。**値の選び方には制約が1本掛かる — `スロットル窓の長さ < リセットトークンの TTL` を満たすこと。** 満たさないと、リンクが期限切れになった利用者が窓の明けるまで再送を得られず、`spec/scenario/account.md` の異常系（「リセットリンクが期限切れの場合、その旨が表示され再送をやり直せる」）と衝突する。**この制約は配送の運用値の制約2本（`jobs` の prune の項 / async/index.md「運用値の制約」）の外側にある別の1本であり、あちらの「2本で全数」を開かない**
   - **窓の長さは単一の設定値であり、`windowKey` の導出（ユースケース側）と `expires_at` の算出（アダプター側）が同じ値を読む。2箇所に別々の定数を置かない。** 同じ運用値が2層で必要になるのは、`claimWindow(windowKey, now)` が窓長を引数に取らないからである。**「別々の定数を置かない」の実体は、2層とも同じ DI コンテナから同じ値を受け取ることである** — ユースケース側の受け取り口は `container` の運用値（`spec/usecases/identity.md` の共通事項）であり、どちらの層にも定数を直書きしない。ズレると静かに壊れる — アダプター側が短いと、まだ有効な窓の行が `sweep-reset-tokens` に消され、`claimWindow` が同じ窓で2度目の `true` を返す（下の世代跨ぎで例外的に許容している破れが、設定ミスで恒常化する）
@@ -800,7 +800,7 @@ User Data DO 側と**同じ11列・同じインデックス・同じ規則**で�
 
 ### outbox_events（Identity Directory DO）
 
-User Data DO 側と**同じ13列・同じインデックス・同じ規則**である。Outbox relay の実装も2クラスで共有する。違うのは `type` の値域だけで、こちらは `identity.passwordResetRequested` の1種である（全数表は [async/index.md](../async/index.md) を参照）。**User Data DO 側のイベント型は初期0件だが、表と機構は両クラスに置く**（[.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)）。
+User Data DO 側と**同じ13列・同じインデックス・同じ規則**である。Outbox relay の実装も2クラスで共有する。違うのは `type` の値域だけで、こちらは `identity.passwordResetRequested` の1種である（全数表は [async/index.md](../async/index.md) を参照）。**User Data DO 側のイベント型は初期0件だが、表と機構は両クラスに置く**。
 
 ### rotation_checkpoints
 

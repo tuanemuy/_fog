@@ -42,16 +42,7 @@
 | [002](./adr/002-export-scope.md) | データエクスポートの範囲 |
 | [003](./adr/003-source-link-after-hard-delete.md) | 出典リンク先のハードデリート後の表示 |
 | [004](./adr/004-domain-boundaries.md) | ドメイン境界の切り方 |
-| [005](./adr/005-search-index-via-outbox.md) | 検索インデックスの更新方式（superseded。根拠側は `.adr/003`、方式側は `.adr/004`。本文は当時の決定の記録として保持する。**`.adr/013` が訂正したのは Outbox 機構そのものの廃止であって、検索インデックスの更新方式ではない** — 本 ADR を検索 indexer consumer の復活根拠に使わない） |
+| [005](./adr/005-search-index-via-outbox.md) | 検索インデックスの更新方式（superseded。現行の方式は [domains/search.md](./domains/search.md)「インデックスの維持」が正本。本文は当時の決定の記録として保持する — 本 ADR を検索 indexer consumer の復活根拠に使わない） |
 | [006](./adr/006-memo-fulltext-update.md) | メモは全文置換（パッチ対象外） |
 
-ランタイム構成に関する決定はリポジトリ直下の `.adr/` にある。
-
-| # | タイトル |
-|---|---|
-| [.adr/002](../.adr/002-cloudflare-workers-and-user-data-durable-objects.md) | Cloudflare Workers とユーザー単位 Durable Objects を本番構成とする |
-| [.adr/003](../.adr/003-sqlite-fts5-only-search.md) | 検索は SQLite FTS5 の全文検索のみとする（`spec/adr/005` の根拠側を supersede） |
-| [.adr/004](../.adr/004-do-local-commit-and-alarm-jobs.md) | ローカル同期コミットと Alarm ジョブへ移行する（`spec/adr/005` の更新方式を supersede）。**一部が `.adr/013` に supersede されている** — 失効するのは決定のリード文が言う「Outbox / relay / consumer / DLQ を廃止する」、決定の第3項（ドメインイベント transport の廃止）、第2項のうち「外部 I/O を伴う処理は必ずこちらに載る」という十分条件の3点。**リード文の前半（DO ローカル SQLite トランザクションと Alarm ジョブへの移行）、永続ジョブと Alarm という機構そのもの、第1項は有効である** |
-| [.adr/013](../.adr/013-do-local-outbox-and-alarm-relay.md) | DO ローカル Outbox と Alarm relay へ移行し、ドメインイベント配送を維持する（全数表の正本は [async/index.md](./async/index.md)）。**一部が `.adr/019` に supersede されている** — 失効するのは第2項の「分離する規約は3つで全数」という数と、「`jobs` は `done` と `poison` の両方を消す」という prune の断定の2点だけである |
-| [.adr/018](../.adr/018-rotation-key-commitments-and-serialized-rotations.md) | 写像鍵の移送は一時注入とし、注入鍵は鍵コミットメントで検証する。2種類の鍵ローテーションは直列化する（手順の正本は [rotation/index.md](./rotation/index.md)） |
-| [.adr/019](../.adr/019-terminal-mode-and-job-driven-recovery.md) | 前進不能が確定した cross-DO saga は終端モードへ入って自ら回収し、operator の入口は再投入1本に統一する。`poison` は prune しない（手順の正本は [recovery/index.md](./recovery/index.md)） |
+ランタイム構成に関する決定は台帳を持たず、結果を現在形で各成果物へ書く。DO 構成と非同期実行の判定規則は [async/index.md](./async/index.md)、物理形は [database/index.md](./database/index.md)、鍵ローテーションの手順は [rotation/index.md](./rotation/index.md)、cross-DO saga の終端と回収は [recovery/index.md](./recovery/index.md) が正本である。

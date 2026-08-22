@@ -75,7 +75,7 @@ function unknownFrom(error: unknown): SerializedUnknownError {
 // everything read off its answer are unverified. This runs inside the boundary
 // catch, where a secondary throw would skip status, redaction and logging, so
 // every such shape fails closed onto `unknown`. One residue remains — a
-// throwing own `message` getter — recorded in `.adr/016`.
+// throwing own `message` getter.
 export function serializeError(error: unknown): SerializedError {
   if (!isSerializableError(error)) {
     return unknownFrom(error);
@@ -301,7 +301,7 @@ export const UNVERIFIED_SERIALIZED_ERROR: SerializedError = Object.freeze({
  * structurally — never widen this guard with a `name` comparison.
  *
  * The one guard still claiming a concrete class rather than a contract, because
- * `createSerializationAdapter` binds its `test` to `TInput`. See `.adr/016`.
+ * `createSerializationAdapter` binds its `test` to `TInput`.
  *
  * Limit: the payload is validated but **not rebuilt**, so undeclared keys may
  * still ride on it. Never read `.serialized` off a narrowed value directly —

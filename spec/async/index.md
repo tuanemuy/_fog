@@ -2,7 +2,6 @@
 
 非同期に実行される処理の**判定規則**と**全数表**の正本。「どの処理をどの機構に載せるか」はここで決まり、載せた機構の物理形（DDL・索引・CAS・backoff・prune）は [database/index.md](../database/index.md) が持つ。
 
-- 上流: [.adr/013](../../.adr/013-do-local-outbox-and-alarm-relay.md)（DO ローカル Outbox と Alarm relay。**本ファイルの直接の根拠**） / [.adr/004](../../.adr/004-do-local-commit-and-alarm-jobs.md)（ローカル同期コミットと Alarm ジョブ。第3項と第2項の一部は `.adr/013` が supersede） / [.adr/010](../../.adr/010-job-enqueue-points-and-reenqueue-rules.md)（投入点の全数と再投入の収束規則）
 - 関連: [database/index.md](../database/index.md)（`jobs` / `outbox_events` / `reset_request_windows` の物理形） / [domains/index.md](../domains/index.md)（ポートの同期契約と派生データの更新） / [recovery/index.md](../recovery/index.md)（cross-DO saga の前進が前進不能に達したあとの終端と回収）
 - **本ファイルが3類型の全数表の正本である。** `kind` / `event.type` を足すときに直すのは本ファイルの表1つだけである（下の「役割分担」）
 
@@ -31,7 +30,7 @@
 | retention のハードデリート | — | 同期実行 | User Data | 業務トランザクションそのもの | `purge-trash` の削除フェーズのトランザクション（本体行・リビジョン・出典リンク・検索 projection を同じ `transactionSync` で消す）。**`purge-trash` の内部フェーズであり、独立した起床契機を持たない** | — | 無 | なし | — |
 | saga phase の前進 | — | 同期実行 | User Data / Identity Directory | 業務トランザクションそのもの | **前進させる先は owner DO クラスで分かれる** — User Data DO では `operations.phase` を書く各段のトランザクション（**新規登録 saga の初期化と逆引きの記録**（`registerWithPassword` の手順5-4 / 手順7、`registerOrLoginWithSso` の手順4-3 / 手順6。前者が行を作り後者が完了にする）と、`resume-link` / `finalize-withdrawal` の各起床の中）、Identity Directory DO では予約行の `status` / `saga_committed` と `credential_mappings.change_state` を書く各段のトランザクション（`resume-signup` / `resume-credential-change` の各起床の中）。**`operations` は User Data DO にしか無いので、Identity Directory 側はそこに触れない**（database/index.md） | — | 無 | なし | — （User Data DO では `operations` の `payload_digest` と `phase`、Identity Directory DO では予約行の `saga_committed` と `credential_mappings.change_state` が再送を吸収する） |
 | `purge_after` の一括再計算 | — | 同期実行 | User Data | 業務トランザクションそのもの | **2つあり、性格が違う** — (1) `changeTrashRetentionDays` のトランザクション（**独立した発行点**）、(2) `purge-trash` の再計算フェーズ（**`purge-trash` の内部フェーズであり、こちらは独立した起床契機を持たない**。自己消尽する作業述語。database/index.md の `user_settings` の項） | — | 無 | なし | — |
-| `identity.passwordResetRequested` | **旧 `send-mail`** | Outbox event（**差し戻し条件は末尾の P-001**） | Identity Directory | Queue の retry と DLQ（発行元 DO は publish までしか関与しない） | `requestPasswordReset` のトランザクション。**分岐の材料は `reset_request_windows` の窓の状態だけで、登録有無・認証方式・宛先の存在を参照しない** — その窓での最初の依頼なら4ケース（登録済み / 未登録 / SSO 専用 / スロットル中）とも必ずちょうど1行、既に発行済みの窓なら4ケースとも1行も書かない。**ただし4ケースは互いに素ではない — スロットル中は窓の状態の側であり、他の3つと同じ軸には並ばない**（実際の分割はクレデンシャル3状態 × 窓2状態） | mail consumer | 無（consumer は1つ） | `tokenId` / メール種別の**2つだけ**。**宛先 DO の routing key は payload に入れない** — routing key は relay が publish 時に Queue メッセージへ押す項目であって、ドメインの payload ではない（`EventId` と同じ扱い。`.adr/013` の「配送機構をドメインへ出さない」）。**メールアドレス・生トークン・`userId` を載せない。`tokenId` は nullable にせず、宛先の有無から独立に生成した不透明値を置く**（形が割れると payload が列挙オラクルになる） | `event.id`。**mail consumer は保持しない** — (i) `event.id` から DO が導いた `providerIdempotencyKey` を provider へ渡す、(ii) 送信材料 RPC がトークンの生存と supersede を再確認する、の2段で冪等化する |
+| `identity.passwordResetRequested` | **旧 `send-mail`** | Outbox event（**差し戻し条件は末尾の P-001**） | Identity Directory | Queue の retry と DLQ（発行元 DO は publish までしか関与しない） | `requestPasswordReset` のトランザクション。**分岐の材料は `reset_request_windows` の窓の状態だけで、登録有無・認証方式・宛先の存在を参照しない** — その窓での最初の依頼なら4ケース（登録済み / 未登録 / SSO 専用 / スロットル中）とも必ずちょうど1行、既に発行済みの窓なら4ケースとも1行も書かない。**ただし4ケースは互いに素ではない — スロットル中は窓の状態の側であり、他の3つと同じ軸には並ばない**（実際の分割はクレデンシャル3状態 × 窓2状態） | mail consumer | 無（consumer は1つ） | `tokenId` / メール種別の**2つだけ**。**宛先 DO の routing key は payload に入れない** — routing key は relay が publish 時に Queue メッセージへ押す項目であって、ドメインの payload ではない（`EventId` と同じ扱いで、配送機構をドメインへ出さない）。**メールアドレス・生トークン・`userId` を載せない。`tokenId` は nullable にせず、宛先の有無から独立に生成した不透明値を置く**（形が割れると payload が列挙オラクルになる） | `event.id`。**mail consumer は保持しない** — (i) `event.id` から DO が導いた `providerIdempotencyKey` を provider へ渡す、(ii) 送信材料 RPC がトークンの生存と supersede を再確認する、の2段で冪等化する |
 | `purge-trash` | `purge-trash` | local job（期限処理） | User Data | 所有 DO の Alarm ジョブランナー | ソフトデリートの4ユースケース（`softDeleteMemo` / AI の `delete` / `trashDocument` / `trashTopic`）と `changeTrashRetentionDays`。`purge_after` を書くのと同じトランザクションで `TrashQueryPort.findEarliestPurgeAfter()` を読んで張る（domains/trash.md「保持期限」） | — | 無 | 対象 ID など。**PII と再利用可能な秘密を入れない** | `jobs.operation_key`（所有 DO の `jobs`。定数キー） |
 | `reindex` | `reindex` | local job（チェックポイント分割を要する一括処理） | User Data | 所有 DO の Alarm ジョブランナー | migration ゲート（トークナイザ・正規化規則の変更を含む `schema_version` の前進時）。アダプター側で、usecase からは投入しない | — | 無 | 対象バージョンと段。**PII と再利用可能な秘密を入れない** | `jobs.operation_key`（進捗は `migration_progress`） |
 | `migrate-bulk` | `migrate-bulk` | local job（チェックポイント分割を要する一括処理） | User Data | 所有 DO の Alarm ジョブランナー | migration ゲート（データ書き換えを伴う段を切り出すとき）。アダプター側で、usecase からは投入しない | — | 無 | 対象バージョンと段。**PII と再利用可能な秘密を入れない** | `jobs.operation_key`（進捗は `migration_progress`） |
@@ -43,7 +42,7 @@
 | `sweep-reservations` | `sweep-reservations` | local job（期限処理） | Identity Directory | 所有 DO の Alarm ジョブランナー | 予約行を書く3箇所（新規登録 saga の予約2つと SSO 連携の予約）。**予約を書いた bucket が自分に投入する** | — | 無 | なし（作業述語は `cm_reservation_idx` から引く） | `jobs.operation_key`（定数キー） |
 | `sweep-reset-tokens` | `sweep-reset-tokens` | local job（期限処理） | Identity Directory | 所有 DO の Alarm ジョブランナー | **リセットトークン行または窓行を書くのと同じトランザクション（= `requestPasswordReset` の4ケースすべて）。宛先の登録有無で投入を分けない** — 窓行は4ケースすべてで作られるので、投入も4ケースすべてで起きる。投入時の **`next_run_at` は窓の終端（= その窓の開始 + 窓の長さ）から導き、送る側でもリセットトークンの `expires_at` を材料にしない。** 窓行の `expires_at` は窓の終端に**猶予**を足した値だが、**猶予は窓行を書くアダプター側の掃除条件にだけ効くので、投入時刻の材料にしない** — 投入側にも置くと「2層が同じ設定値を読む」対象が窓の長さに加えてもう1つ増え、ズレたときに静かに壊れる面が広がる。窓の終端に起きた掃除は窓行についてはまだ空振りしうるが、**完了時の再武装が2表の索引（`prt_expires_idx` / `rrw_expires_idx`）から `min(expires_at)` を読み直して正しい時刻を張り直すので収束する。** 投入時刻を宛先の登録有無に依存させないことは変わらない（依存させると「同じ起床を張る」が4ケースで割れる）。 | — | 無 | なし（作業述語は `prt_expires_idx` / `rrw_expires_idx` から引く） | `jobs.operation_key`（定数キー） |
 | `rotate-encryption` | `rotate-encryption` | local job（チェックポイント分割を要する一括処理） | Identity Directory | 所有 DO の Alarm ジョブランナー | operator 専用 maintenance 経路からの起動（database/index.md）。**投入点はこれだけであり、これが全数である** — 移送側からの再投入は存在しない。写像鍵の移送は `encryptionGeneration` が active でない行を運ばない（2つのローテーションの直列化。正本は [rotation/index.md](../rotation/index.md)）ので、再投入を要する状況が構造的に生じない | — | 無 | 退役させる世代。**PII と再利用可能な秘密を入れない** | `jobs.operation_key`（進捗は `rotation_checkpoints`） |
-| **User Data DO のイベント型: 0件** | — | Outbox event | User Data | — | **定義されたイベント型が1つも無い。** 表と機構（`outbox_events` + Alarm relay）は両クラスに置くが、置くのは表と機構であってイベント型ではない（`.adr/013`） | — | — | — | — |
+| **User Data DO のイベント型: 0件** | — | Outbox event | User Data | — | **定義されたイベント型が1つも無い。** 表と機構（`outbox_events` + Alarm relay）は両クラスに置くが、置くのは表と機構であってイベント型ではない | — | — | — | — |
 
 **集合演算からの除外は最終行1つだけであり、それが全数である。** 「User Data DO のイベント型: 0件」の行は識別子欄も由来欄も持てないので、識別子や由来を集合として突き合わせる検査（同一識別子の二重出現・`event.type` とドメイン定義の1対1・consumer 欄の充足・旧 `jobs.kind` 12種との突き合わせ）から**明示的に除外する。** 除外を書かずに回すと、この行を集合に入れて空文字列のズレを踏む。
 
@@ -52,10 +51,10 @@
 ## 不変条件
 
 - **すべての `event.type` と `jobs.kind` が、全数表にちょうど1回現れる。** 同じ識別子が2つの類型に現れない。
-- **発行点・投入点の欄が空でない**（`.adr/010` の不変条件をイベントへ拡張したもの）。欄が空の行は「投入されるが二度と起きない」処理として検出される。
+- **発行点・投入点の欄が空でない。** 欄が空の行は「投入されるが二度と起きない」処理として検出される。
 - **consumer 欄が空のイベントは存在しない。** consumer も明示的な監査要件も無いイベント型を定義しない。
 - **同じ処理が Outbox と `jobs` の両方へ登録されない。** 二重登録は判定規則が「最初に当たった類型にちょうど1回」と言っていることの違反である。
-- **local job はすべて DO ローカルで完結する。** `jobs` の行はネットワークに出ない。これは `.adr/013` が新設した不変条件であり、物理側では「`jobs` に外部 I/O を伴う `kind` は存在しない」として現れる。
+- **local job はすべて DO ローカルで完結する。** `jobs` の行はネットワークに出ない。この不変条件は物理側では「`jobs` に外部 I/O を伴う `kind` は存在しない」として現れる。
   - **これは現時点の全数表の帰結であって、判定規則から導かれる恒久的な性質ではない。** 判定規則は「外部 I/O であることは単独では Outbox の条件にならない」と言っているので、**「外部 I/O を伴うが完了責任はその DO 自身が持つ」処理は規則3 で local job になりうる** — 規則と不変条件は導出関係にない。実際、末尾の P-001 が差し戻しの経路として明示している。**この不変条件は、そういう `kind` が現に1つも無いという事実の宣言として読む**（下の「分類の差し戻し条件」で撤回されうる）。
 
 ## payload と `terminal_reason` の衛生規則
@@ -65,7 +64,7 @@
 - **DO の中から出ないのは、宛先の復号鍵・リセットトークンの導出鍵・`providerIdempotencyKey` の導出鍵の3つである。** canonical を全長 HMAC へ写す**写像鍵は bucket 選択のために request Worker 側（stub 選択アダプター）にあり、DO の中には無い**（正本は `spec/database/index.md`「窓キーの導出」）。この帰属は窓キーの導出を設計する前から決まっており、窓キーの節はそれを前提として明示しているだけである。**無限定に「HMAC 導出鍵は DO の中から出ない」と書かない** — 書くと (i) 窓キーの導出を DO 側へ寄せる案（`claimWindow` に canonical を渡す形。論点11 B）への導線になり、(ii) 写像鍵が request Worker の秘密であることが `.dev.vars.example` の帰属表（#51）から落ちる。
 - **`owner_token` は再利用可能な秘密である。** `(event.id, owner_token)` の対を握れば送信材料 RPC が `send` を返すので、対そのものが「宛先と生トークンを引ける持参人証」になる。それでも Queue メッセージと DLQ に載るのは、**呼び出しガードを成立させるために必要な明示的な例外**だからであり、上の禁止則が緩むわけではない。例外の代償として、次の2条が掛かる。
   - **Queue メッセージをログへ出さない** — 個々の項目だけでなくメッセージ全体を出さない。**ログに載せてよいのは `event.id` と `type` までである。**
-  - **DLQ のメッセージを外部の監視基盤・ログ集約先へ転送しない。** 転送する設計を足すなら、`.adr/013` の判断へ戻る。
+  - **DLQ のメッセージを外部の監視基盤・ログ集約先へ転送しない。** 転送する設計を足すなら、本ファイルの衛生規則そのものを改める。
 - **Queue メッセージは宛先 DO の routing key を運ぶ。粒度の定義本体は下の「Queue メッセージ」が持ち、ここでは繰り返さない**（重複させると片方だけが伸びて割れる）。衛生規則としてここで確認するのは、**その粒度が個人を指さない**こと — したがって禁止項目（`userId`）と衝突しない — の1点だけである。**ただし User Data DO のイベントを足すと、その routing key は `userId` そのものになりうる。** 初期のイベント型は0件なので今は潜在的だが、規則として残す — **User Data DO のイベントを足すときは、routing key の扱い（`userId` を Queue に載せるか、別の不透明キーへ写すか）を同時に決める。**
 
 ## 配送の性質
@@ -151,7 +150,7 @@ consumer は event payload から送信内容を組み立てず、**発行元 DO
 | mail consumer | `identity.passwordResetRequested` | 送信材料 RPC を打ち、`send` なら provider を呼ぶ／`nothing-to-send` なら no-op する。どちらでも ack する | request Worker の `queue()` ハンドラ |
 
 - **宛先の解決・トークンの生存確認・supersede の判定・冪等キーの導出は、すべて DO 側にある。** consumer は業務判断を1つも持たない。
-- **したがって relay / mail consumer / DLQ ハンドラの層帰属はアダプターである**（`.adr/013`）。台帳の行は `spec/inventory/adapter.md` にだけ立ち、`spec/inventory/usecase.md` には足さない。**判断が無いものはユースケースではない。**
+- **したがって relay / mail consumer / DLQ ハンドラの層帰属はアダプターである**。台帳の行は `spec/inventory/adapter.md` にだけ立ち、`spec/inventory/usecase.md` には足さない。**判断が無いものはユースケースではない。**
 
 ### consumer の置き場
 
@@ -192,20 +191,20 @@ consumer は event payload から送信内容を組み立てず、**発行元 DO
 
 **差し戻しの発火条件は2軸である。** どちらか一方でも実装（#51）で成立したと判断されたら、**判定規則3（完了責任が Identity Directory bucket 自身にある）を根拠に local job へ差し戻すことが規則上は可能である。**
 
-- **RPC 往復のコスト** — 送信材料 RPC の往復のコストが想定を超えた場合。**この条件の実測材料は、`.adr/013` の「影響」が名指しするバケット共有 Identity Directory DO の占有の負荷実測（#38）である。** 同 ADR は「閾値を超えた場合の逃げ道は差し戻しである」と書いており、その逃げ道の受け口が本条件である。
+- **RPC 往復のコスト** — 送信材料 RPC の往復のコストが想定を超えた場合。**この条件の実測材料は、バケット共有 Identity Directory DO の占有の負荷実測（#38）である。** 閾値を超えた場合の逃げ道が差し戻しであり、その受け口が本条件である。
 - **付随コスト** — 薄い委譲の対価として買っている次の付随コストが、実装で見合わないと判断された場合。**差し戻せば次がまるごと消えるので、差し戻しの見積もりはこの列挙の中で閉じる。** セキュリティ観点のレビューが「薄い委譲と再利用可能な秘密の露出は釣り合っているか」を問うときの軸もこの列挙である。
   - `owner_token` を Queue メッセージと DLQ に載せる、衛生規則の**明示的な例外**（再利用可能な秘密）
   - その例外の代償として掛かる禁止則2条（Queue メッセージ全体をログへ出さない / DLQ のメッセージを外部の監視基盤・ログ集約先へ転送しない）
   - 送信材料 RPC と呼び出しガードの3条件、`owner_token` の生成要件、持参人証の露出窓の議論
   - 配送の運用値の制約2本（上の「運用値の制約」）
-  - 送信材料 RPC がバケット共有の Identity Directory DO を配送1件あたり1回占有すること（`.adr/013` の「影響」）
+  - 送信材料 RPC がバケット共有の Identity Directory DO を配送1件あたり1回占有すること
 
 **差し戻しの理由にならないもの。** 「メール送信の保証が Outbox 経路のほうが弱いのではないか」は差し戻しの理由にならない — 上の「分類の変更には『実行責任の所有者が誰か』に基づく理由が要る」の適用例であり、**分類の軸は実行責任の所有者であって配送保証の強さではない。** 実体としても両経路とも at-least-once であり、DLQ 滞在の末期に再駆動しても有効なリンクが届くことは運用値の制約の1本目（`Queue の最大 retry 期間 + DLQ の保持期間 < リセットトークンの TTL`。機能要件）が担保する。
 
 差し戻すときの手続きは条件の軸によらず同じである。
 
 - そのときは Outbox に載るイベントが0件になるので、`outbox_events` を置くこと自体の是非まで戻ることになる。
-- 差し戻すなら、上の「分類の変更には実行責任の所有者に基づく理由が要る」に従って理由を書き、本表と `.adr/013` の両方を同時に直す。
-- **あわせて不変条件「local job はすべて DO ローカルで完結する」も同時に撤回する。** 差し戻した先の `kind` はメール送信（外部 I/O）を行うので、撤回せずに差し戻すと規則と不変条件が両立しなくなる。**撤回は3点セット**（本表の行 / 不変条件 / `.adr/013`）であり、どれか1つを落とさない。
+- 差し戻すなら、上の「分類の変更には実行責任の所有者に基づく理由が要る」に従って理由を書き、本表を直す。
+- **あわせて不変条件「local job はすべて DO ローカルで完結する」も同時に撤回する。** 差し戻した先の `kind` はメール送信（外部 I/O）を行うので、撤回せずに差し戻すと規則と不変条件が両立しなくなる。**撤回は2点セット**（本表の行 / 不変条件）であり、どちらか1つを落とさない。
 
-なお本節のこの形（条件の2軸化と「理由にならないもの」の明記）は差し戻し**条件**の記述を直しただけで、分類そのものは動かしていない。したがって `.adr/013` の決定は変わらず、同 ADR は触らない。
+なお本節のこの形（条件の2軸化と「理由にならないもの」の明記）は差し戻し**条件**の記述を直しただけで、分類そのものは動かしていない。

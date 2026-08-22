@@ -7,7 +7,7 @@
  * registry, so every copy of this module observes the same symbol and the
  * guards below keep answering correctly across graphs.
  *
- * Two limits bound what a brand check can claim, and `.adr/016` records them:
+ * Two limits bound what a brand check can claim:
  * it does not survive `structuredClone`, `JSON` or the Worker ↔ Durable Object
  * RPC hop — past those the `SerializedError` envelope is the contract — and it
  * is reachable by anyone who can call `Symbol.for` with the same key, so it
@@ -56,8 +56,7 @@ export abstract class CodedError<TCode extends string = string> extends Error {
    * leave the return type off, or annotate it in this base's shape, and the
    * binding degrades to `string` and drift compiles. What actually catches the
    * drift is the per-suite `serializedKind === toSerialized().kind` test, whose
-   * class list is hand-written — add an error class, add it there. See
-   * `.adr/016`.
+   * class list is hand-written — add an error class, add it there.
    */
   abstract readonly serializedKind: ReturnType<this["toSerialized"]>["kind"];
 
@@ -88,7 +87,7 @@ export abstract class CodedError<TCode extends string = string> extends Error {
  * indistinguishable, which is the most a structural guard can do.
  *
  * Unchecked: `retryable`, and being an `Error`, with it `name` / `stack` /
- * `cause`. That residue rides on the brand. See `.adr/016`.
+ * `cause`. That residue rides on the brand.
  */
 export function isCodedError(value: unknown): value is CodedError {
   return (

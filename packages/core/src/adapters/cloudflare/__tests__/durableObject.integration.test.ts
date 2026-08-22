@@ -198,7 +198,7 @@ describe("uninitialised Identity Directory bucket", () => {
 });
 
 describe("fail-closed on a schema version ahead of the code", () => {
-  it("refuses every RPC entry except the diagnostic", async () => {
+  it("refuses every RPC entry except the diagnostic (TC-outboxDelivery-021)", async () => {
     const stub = await initialiseBucket(nextBucket());
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec("UPDATE _meta SET schema_version = 99");
@@ -219,7 +219,7 @@ describe("fail-closed on a schema version ahead of the code", () => {
   // nobody accesses would stay stopped forever. The interval is fixed
   // rather than backed off: a fail-closed DO characteristically holds
   // rows whose due time is in the past, and arming that would spin.
-  it("re-arms at the fixed interval and never reaches the relay", async () => {
+  it("re-arms at the fixed interval and never reaches the relay (TC-outboxDelivery-020)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await inIdentityDirectory(stub, async (instance, state) => {
@@ -252,7 +252,7 @@ describe("fail-closed on a schema version ahead of the code", () => {
   // unhandled rejection out of `alarm()`; the Alarm is still armed from
   // step (1) or from whatever armed it before, so the next wake-up
   // retries the gate.
-  it("does not throw when the fail-closed re-arm is what fails", async () => {
+  it("does not throw when the fail-closed re-arm is what fails (TC-outboxDelivery-020)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await inIdentityDirectory(stub, async (instance, state) => {
@@ -430,7 +430,7 @@ describe("a Durable Object reached without a name", () => {
 });
 
 describe("operator entry: list-quarantined-events", () => {
-  it("returns six columns, oldest first, bounded, with a usable continuation", async () => {
+  it("returns six columns, oldest first, bounded, with a usable continuation (TC-outboxDelivery-015)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, (_instance, state) => {
@@ -468,7 +468,7 @@ describe("operator entry: list-quarantined-events", () => {
     expect(rest.rows.map((r) => r.eventId)).toEqual(["q2", "q3"]);
   });
 
-  it("truncates at the page size and hands back a cursor for the rest", async () => {
+  it("truncates at the page size and hands back a cursor for the rest (TC-outboxDelivery-015)", async () => {
     const locator = nextBucket();
     const stub = await initialiseBucket(locator);
 
@@ -501,7 +501,7 @@ describe("operator entry: list-quarantined-events", () => {
 });
 
 describe("operator entry: requeue-quarantined-event", () => {
-  it("writes the four columns, keeps the reason, mints a new token and arms the Alarm", async () => {
+  it("writes the four columns, keeps the reason, mints a new token and arms the Alarm (TC-outboxDelivery-016)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     // Driven from inside the object so the re-arm can be observed: the
@@ -556,7 +556,7 @@ describe("operator entry: requeue-quarantined-event", () => {
 // reaches consumer logs and the DLQ, so a reason would disclose whether
 // an address is registered.
 describe("send-materials call guard", () => {
-  it("answers nothing-to-send when the row does not exist", async () => {
+  it("answers nothing-to-send when the row does not exist (TC-outboxDelivery-018)", async () => {
     const stub = await initialiseBucket(nextBucket());
     const result = expectValue(
       await stub.getResetMailMaterials("absent", OWNER_TOKEN),
@@ -564,7 +564,7 @@ describe("send-materials call guard", () => {
     expect(result).toEqual({ kind: "nothing-to-send" });
   });
 
-  it("answers nothing-to-send for a quarantined row", async () => {
+  it("answers nothing-to-send for a quarantined row (TC-outboxDelivery-014)", async () => {
     const stub = await initialiseBucket(nextBucket());
     await runInDurableObject(stub, (_instance, state) => {
       seedQuarantined(state.storage, "q1", 1_000);
@@ -580,7 +580,7 @@ describe("send-materials call guard", () => {
   // common, normal states. Treating `null === null` as a match would mean
   // that knowing `event.id` is enough to pull the reset materials, and
   // `event.id` travels out through the Queue and the DLQ.
-  it("treats a row whose token is NULL as a mismatch, whatever is supplied", async () => {
+  it("treats a row whose token is NULL as a mismatch, whatever is supplied (TC-outboxDelivery-027)", async () => {
     const stub = await initialiseBucket(nextBucket());
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec(
@@ -605,7 +605,7 @@ describe("send-materials call guard", () => {
     ["empty", ""],
     ["shorter than 128 bits", "a".repeat(31)],
   ])(
-    "rejects a %s owner token before comparing anything",
+    "rejects a %s owner token before comparing anything (TC-outboxDelivery-027)",
     async (_l, token) => {
       const stub = await initialiseBucket(nextBucket());
       await runInDurableObject(stub, (_instance, state) => {
@@ -629,7 +629,7 @@ describe("send-materials call guard", () => {
   // #51's material source is empty, so the answer is still
   // `nothing-to-send` — the three conditions are necessary for `send`,
   // not sufficient.
-  it("passes the guard on a published row and stops at the empty material source", async () => {
+  it("passes the guard on a published row and stops at the empty material source (TC-outboxDelivery-023)", async () => {
     const stub = await initialiseBucket(nextBucket());
     await runInDurableObject(stub, (_instance, state) => {
       seedQuarantined(state.storage, "p1", 1_000);
@@ -673,7 +673,7 @@ describe("send-materials call guard", () => {
 // three items and the determinism of the key — because none of it is
 // expressible as a type.
 describe("send-materials response", () => {
-  it("carries the recipient, the raw token and a key derived from event.id", async () => {
+  it("carries the recipient, the raw token and a key derived from event.id (TC-outboxDelivery-022)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await inIdentityDirectory(stub, async (instance, state) => {
@@ -811,7 +811,7 @@ describe("the RPC envelope's failure projection", () => {
 describe("the migration gate's own job seeding", () => {
   // Driven on the User Data DO because `migrate-bulk` is on that class's
   // `jobs.kind` roster and on no other.
-  it("arms the Alarm for the rows it seeded, and the next wake-up runs them", async () => {
+  it("arms the Alarm for the rows it seeded, and the next wake-up runs them (TC-outboxDelivery-028)", async () => {
     const stub = await initialiseUserData(nextUserId());
     let ranSeededJob = false;
 
@@ -929,7 +929,7 @@ function patchRunner(
 }
 
 describe("alarm()", () => {
-  it("runs the relay pass and the jobs pass in one wake-up and re-arms from both tables", async () => {
+  it("runs the relay pass and the jobs pass in one wake-up and re-arms from both tables (TC-outboxDelivery-025)", async () => {
     const stub = await initialiseBucket(nextBucket());
     let ranJob = false;
 
@@ -955,7 +955,7 @@ describe("alarm()", () => {
   // holding a single row and the limited table holding more rows than its
   // limit: an implementation sharing one budget spends it on whichever
   // pass runs first and leaves the other pass with nothing.
-  it("publishes the outbox row even when the jobs pass is cut off by its own limit", async () => {
+  it("publishes the outbox row even when the jobs pass is cut off by its own limit (TC-outboxDelivery-025)", async () => {
     const stub = await initialiseBucket(nextBucket());
     let ranJobs = 0;
 
@@ -980,7 +980,7 @@ describe("alarm()", () => {
     });
   });
 
-  it("runs the job even when the relay pass is cut off by its own limit", async () => {
+  it("runs the job even when the relay pass is cut off by its own limit (TC-outboxDelivery-025)", async () => {
     const stub = await initialiseBucket(nextBucket());
     let ranJobs = 0;
 

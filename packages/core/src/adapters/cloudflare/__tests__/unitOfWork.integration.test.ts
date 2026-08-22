@@ -198,7 +198,7 @@ describe("atomicity of a unit of work — Identity Directory DO", () => {
 });
 
 describe("enqueueEvent", () => {
-  it("writes one row per event and never converges two into one", async () => {
+  it("writes one row per event and never converges two into one (TC-outboxDelivery-024)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (instance, state) => {

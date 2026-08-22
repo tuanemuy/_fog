@@ -222,7 +222,7 @@ describe("mail consumer", () => {
   // as a value object here, so an address the domain rejects surfaces as
   // a processing failure: retried into the DLQ rather than acked away,
   // and the address itself never reaches the log.
-  it("retries a `send` response whose recipient the domain rejects, without calling the provider", async () => {
+  it("retries a `send` response whose recipient the domain rejects, without calling the provider (TC-outboxDelivery-019)", async () => {
     const materials = {
       kind: "send",
       to: "not an address",
@@ -248,7 +248,7 @@ describe("mail consumer", () => {
   // A failure is caught and turned into a queue retry, never into an
   // unhandled rejection out of `queue()`. Past the retries the message
   // reaches the DLQ, and no ack is ever written back to the emitting DO.
-  it("retries when the round trip into the Durable Object fails", async () => {
+  it("retries when the round trip into the Durable Object fails (TC-outboxDelivery-019 / TC-outboxDelivery-021)", async () => {
     const deps = container({
       bindings: {
         USER_DATA: env.USER_DATA,
@@ -266,7 +266,7 @@ describe("mail consumer", () => {
   // Deploys run the state Worker first, so the emitter can publish a type
   // this build cannot route. Retrying carries it to the DLQ instead of
   // discarding it, which is the disposition every other failure here has.
-  it("retries a type no consumer subscribes to so that it reaches the DLQ", async () => {
+  it("retries a type no consumer subscribes to so that it reaches the DLQ (TC-outboxDelivery-019)", async () => {
     const deps = container();
     const batch = batchOf(EVENTS_QUEUE, message({ type: "unknown" }));
 
@@ -321,7 +321,7 @@ describe("mail consumer", () => {
   // The allow-list is `event.id`, `type` and the projected cause. The
   // caught error is never passed through, so a provider error quoting the
   // recipient or the raw token cannot reach a log through it.
-  it("logs a projected cause and never the owner token", async () => {
+  it("logs a projected cause and never the owner token (TC-outboxDelivery-022)", async () => {
     const deps = container({
       bindings: {
         USER_DATA: env.USER_DATA,
@@ -388,7 +388,7 @@ describe("mail consumer", () => {
 describe("DLQ handler", () => {
   // The allow-list is `event.id` and `type`, which is the whole of what
   // a log may carry about a queue message.
-  it("records the event id and type, then acks", async () => {
+  it("records the event id and type, then acks (TC-outboxDelivery-022)", async () => {
     const deps = container();
     const batch = batchOf(DLQ_QUEUE, message());
 
@@ -442,7 +442,7 @@ describe("DLQ handler", () => {
   // and the one injected dependency that talks to a provider. A logger
   // implementation that forwards on its own is out of reach here, because
   // the handler is given the logger rather than choosing it.
-  it("makes no outbound call: no fetch, and no provider call", () => {
+  it("makes no outbound call: no fetch, and no provider call (TC-outboxDelivery-022)", () => {
     const fetchSpy = vi.fn(() => Promise.resolve(new Response(null)));
     vi.stubGlobal("fetch", fetchSpy);
     const deps = container();

@@ -184,3 +184,17 @@ fix内訳: domain 0→休止 / application 0→休止 / adapter 0→休止 / wor
 R6: 新規 2 / fix 0 / fix-editorial 2 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規2件・独立・いずれも fix-editorial）
 fix内訳: domain 0→休止 / application 0→休止 / adapter 0→休止 / worker-infra 0
 **アクティブな観点で fix ゼロ。休止中の3観点があるため、Round 7 で General Review 1体の確認ラウンドを行う。**
+
+## Round 7（General Review 1体の確認ラウンド）
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `adapters/cloudflare/__tests__/*.integration.test.ts:テスト命名/追跡性` | R7 | fix | `steps.md` ステップ13 が「28ケースを台帳 ID つきで実装」と定め、identity 系テストが `(TC-xxx-NNN)` 規約に従っているのに DO 系は1件も無い。AC-21 の充足を機械的に検証できない | 0 |
+
+**受け入れ基準の突き合わせ結果: 22/23 が充足。未達は AC-15 の `pnpm start` 起動のみで、これは既に defer 済み（ADR-022）。**
+
+### ラウンドブロック
+
+R7: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規1件）
+fix内訳: general 1（Domain / Application / Adapter / Worker-Infra は休止中で、その範囲は General Review が確認）
+**`fix` を修正したラウンドは最終ラウンドにできないため、Round 8 で確認ラウンドを行う。**

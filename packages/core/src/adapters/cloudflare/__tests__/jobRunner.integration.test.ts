@@ -556,7 +556,7 @@ describe("job runner", () => {
     });
   });
 
-  it("counts jobs per pass independently of the relay", async () => {
+  it("counts jobs per pass independently of the relay (TC-outboxDelivery-025)", async () => {
     const stub = await initialiseUserData(nextUserId());
     let ran = 0;
     const registry: JobHandlerRegistry = {
@@ -606,7 +606,7 @@ describe("the `commit` closure a yielding job hands over", () => {
 // the operator re-drive entries act on. What bounds their lifetime is an
 // operator's response time, which cannot be written as a retention value.
 describe("prune at the tail of a wake-up", () => {
-  it("deletes aged `done` and `published` rows and keeps `poison` and `quarantined`", async () => {
+  it("deletes aged `done` and `published` rows and keeps `poison` and `quarantined` (TC-outboxDelivery-017)", async () => {
     const stub = await initialiseUserData(nextUserId());
     const aged = NOW - tuning.doneRetentionMs - 1;
 

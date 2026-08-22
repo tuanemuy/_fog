@@ -132,7 +132,7 @@ function rows(storage: DurableObjectStorage): Row[] {
 const tuning = createDeliveryTuning();
 
 describe("relay phase 1 — claim", () => {
-  it("claims in `next_run_at` order and marks the rows publishing", async () => {
+  it("claims in `next_run_at` order and marks the rows publishing (TC-outboxDelivery-004)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -160,7 +160,7 @@ describe("relay phase 1 — claim", () => {
   // Index order is `(status, next_run_at)` with `status` leading, so
   // reading in index order would put every `pending` row ahead of a
   // lease-expired claimed one and starve rows left behind by a DO reset.
-  it("prefers a lease-expired row with an earlier due time over a pending one", async () => {
+  it("prefers a lease-expired row with an earlier due time over a pending one (TC-outboxDelivery-004)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -184,7 +184,7 @@ describe("relay phase 1 — claim", () => {
     });
   });
 
-  it("skips a row whose lease has not expired", async () => {
+  it("skips a row whose lease has not expired (TC-outboxDelivery-007)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -210,7 +210,7 @@ describe("relay phase 1 — claim", () => {
   // The claim selection carries `next_run_at <= now`; leaving it out
   // silently disables backoff, because the CAS looks only at `status` and
   // `lease_until`.
-  it("leaves a row whose backoff has not elapsed alone", async () => {
+  it("leaves a row whose backoff has not elapsed alone (TC-outboxDelivery-011)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -232,7 +232,7 @@ describe("relay phase 1 — claim", () => {
 });
 
 describe("relay phases 2 and 3 — publish and finalize", () => {
-  it("publishes the five message items and nothing else", async () => {
+  it("publishes the five message items and nothing else (TC-outboxDelivery-022)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -268,7 +268,7 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
     });
   });
 
-  it("moves a published row to `published` and keeps its owner token", async () => {
+  it("moves a published row to `published` and keeps its owner token (TC-outboxDelivery-005)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -295,7 +295,7 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
     });
   });
 
-  it("backs one failing row off without touching the others", async () => {
+  it("backs one failing row off without touching the others (TC-outboxDelivery-011 / TC-outboxDelivery-012)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -330,7 +330,7 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
     });
   });
 
-  it("quarantines a row once the attempts are spent, leaving the others alone", async () => {
+  it("quarantines a row once the attempts are spent, leaving the others alone (TC-outboxDelivery-013)", async () => {
     const stub = await initialiseBucket(nextBucket());
     const limited = createDeliveryTuning({ relayMaxAttempts: 2 });
 
@@ -362,7 +362,7 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
     });
   });
 
-  it("never re-claims a quarantined row", async () => {
+  it("never re-claims a quarantined row (TC-outboxDelivery-013)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -435,7 +435,7 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
     });
   });
 
-  it("re-claims and re-publishes that row once its lease expires", async () => {
+  it("re-claims and re-publishes that row once its lease expires (TC-outboxDelivery-008)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -473,7 +473,7 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
     });
   });
 
-  it("logs no more than the event id and type when a publish fails", async () => {
+  it("logs no more than the event id and type when a publish fails (TC-outboxDelivery-022)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -508,7 +508,7 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
 // a batch would let a token recovered from one DLQ message unlock the
 // other rows of that batch.
 describe("owner tokens", () => {
-  it("differ per row within one wake-up, and across wake-ups", async () => {
+  it("differ per row within one wake-up, and across wake-ups (TC-outboxDelivery-026)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {

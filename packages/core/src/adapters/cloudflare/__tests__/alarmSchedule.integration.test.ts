@@ -51,7 +51,7 @@ function seedEvent(
 // `min(max(next_run_at, lease_until))` as one statement would scan the
 // runnable set on every wake-up instead.
 describe("nextAlarmTime", () => {
-  it("takes the minimum across both tables and both row states", async () => {
+  it("takes the minimum across both tables and both row states (TC-outboxDelivery-006)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, (_instance, state) => {
@@ -68,7 +68,7 @@ describe("nextAlarmTime", () => {
     });
   });
 
-  it("counts a leased row by its lease, not its past due time", async () => {
+  it("counts a leased row by its lease, not its past due time (TC-outboxDelivery-007)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, (_instance, state) => {
@@ -77,7 +77,7 @@ describe("nextAlarmTime", () => {
     });
   });
 
-  it("is null exactly when both runnable sets are empty", async () => {
+  it("is null exactly when both runnable sets are empty (TC-outboxDelivery-006)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, (_instance, state) => {
@@ -92,7 +92,7 @@ describe("nextAlarmTime", () => {
   // The runnable set is defined by `status` alone. Folding
   // `next_run_at <= now` into it would let a DO holding only not-yet-due
   // rows satisfy the `deleteAlarm()` condition and never wake again.
-  it("counts a not-yet-due row as runnable", async () => {
+  it("counts a not-yet-due row as runnable (TC-outboxDelivery-006)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, (_instance, state) => {
@@ -104,7 +104,7 @@ describe("nextAlarmTime", () => {
 });
 
 describe("rearm", () => {
-  it("arms the composed minimum and disarms once both sets are empty", async () => {
+  it("arms the composed minimum and disarms once both sets are empty (TC-outboxDelivery-006)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (_instance, state) => {
@@ -125,7 +125,7 @@ describe("rearm", () => {
 // closed list of callers — and the subject that arms is production code,
 // the DO base class's unit-of-work seam, not the test.
 describe("whoever adds a runnable row arms the Alarm", () => {
-  it("arms after `enqueueEvent` on a DO that was disarmed", async () => {
+  it("arms after `enqueueEvent` on a DO that was disarmed (TC-outboxDelivery-028)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (instance, state) => {
@@ -146,7 +146,7 @@ describe("whoever adds a runnable row arms the Alarm", () => {
     });
   });
 
-  it("arms after `enqueueJob` on a DO that was disarmed", async () => {
+  it("arms after `enqueueJob` on a DO that was disarmed (TC-outboxDelivery-028)", async () => {
     const stub = await initialiseBucket(nextBucket());
 
     await runInDurableObject(stub, async (instance, state) => {

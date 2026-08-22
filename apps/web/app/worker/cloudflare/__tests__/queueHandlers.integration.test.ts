@@ -150,6 +150,26 @@ function throwingLogger(): Logger {
   return { info: fail, warn: fail, error: fail };
 }
 
+/**
+ * A logger whose first `error` call fails and whose later ones record.
+ *
+ * A body that throws on access cannot be built — `createMessageBatch`
+ * reads it while constructing the batch — so a record that fails for one
+ * message and not the others is what stands in for it here.
+ */
+function loggerFailingOnce(): Logger & { entries: LogEntry[] } {
+  const base = recordingLogger();
+  let failed = false;
+  return {
+    ...base,
+    error: (message: string, meta?: LogMeta) => {
+      if (failed) return base.error(message, meta);
+      failed = true;
+      throw new Error("logger unavailable");
+    },
+  };
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -515,6 +535,100 @@ describe("batch-wide fallback", () => {
     expect(result.ackAll).toBe(true);
     expect(result.retryBatch.retry).toBe(false);
     expect(JSON.stringify(logger.entries)).not.toContain(OWNER_TOKEN);
+  });
+
+  // The ack is permanent and the DLQ is the terminal sink, so this is the
+  // last moment anything about those messages can be written down.
+  it("records the identity of every message a dead-letter batch discards", async () => {
+    const logger = recordingLogger();
+    const batch = batchOfMany(DLQ_QUEUE, [
+      message(),
+      message({ eventId: "event-2", type: "unknown" }),
+    ]);
+
+    await runQueueBatch(batch, unbuildableContainer, logger);
+
+    expect(logger.entries.map((entry) => entry.message)).toEqual([
+      "Dead-letter message discarded unhandled",
+      "Dead-letter message discarded unhandled",
+      "Queue batch could not be handled",
+    ]);
+    expect(logger.entries[0]?.meta).toEqual({
+      eventId: "event-1",
+      type: PASSWORD_RESET_REQUESTED,
+    });
+    expect(logger.entries[1]?.meta).toEqual({
+      eventId: "event-2",
+      type: "unknown",
+    });
+    expect(Object.keys(logger.entries[0]?.meta ?? {}).sort()).toEqual([
+      "eventId",
+      "type",
+    ]);
+    expect(JSON.stringify(logger.entries)).not.toContain(OWNER_TOKEN);
+  });
+
+  // The container that could not be built is also why a body may be
+  // unreadable, so the record is taken per message: the one nothing can be
+  // read from yields `null`s and the ones after it still get recorded.
+  it("records what it can when a discarded message cannot be read", async () => {
+    const logger = recordingLogger();
+    const batch = batchOfMany(DLQ_QUEUE, [unreadableBody, message()]);
+
+    await expect(
+      runQueueBatch(batch, unbuildableContainer, logger),
+    ).resolves.toBeUndefined();
+
+    expect((await getQueueResult(batch, createExecutionContext())).ackAll).toBe(
+      true,
+    );
+    expect(logger.entries[0]?.meta).toEqual({ eventId: null, type: null });
+    expect(logger.entries[1]?.meta).toEqual({
+      eventId: "event-1",
+      type: PASSWORD_RESET_REQUESTED,
+    });
+    expect(logger.entries[2]?.message).toBe("Queue batch could not be handled");
+  });
+
+  // The guard around each record is per message, so the one that fails
+  // costs its own trace and nothing else.
+  it("keeps recording the rest when one message's record fails", async () => {
+    const logger = loggerFailingOnce();
+    const batch = batchOfMany(DLQ_QUEUE, [
+      message(),
+      message({ eventId: "event-2" }),
+    ]);
+
+    await expect(
+      runQueueBatch(batch, unbuildableContainer, logger),
+    ).resolves.toBeUndefined();
+
+    expect((await getQueueResult(batch, createExecutionContext())).ackAll).toBe(
+      true,
+    );
+    expect(logger.entries.map((entry) => entry.message)).toEqual([
+      "Dead-letter message discarded unhandled",
+      "Queue batch could not be handled",
+    ]);
+    expect(logger.entries[0]?.meta).toEqual({
+      eventId: "event-2",
+      type: PASSWORD_RESET_REQUESTED,
+    });
+  });
+
+  // The identities are the trace that would otherwise be lost for good, so
+  // they must survive a logger that fails — and the ack above them must
+  // survive one that fails on every call.
+  it("acks a dead-letter batch even when recording the identities fails", async () => {
+    const batch = batchOfMany(DLQ_QUEUE, [message(), message()]);
+
+    await expect(
+      runQueueBatch(batch, unbuildableContainer, throwingLogger()),
+    ).resolves.toBeUndefined();
+
+    const result = await getQueueResult(batch, createExecutionContext());
+    expect(result.ackAll).toBe(true);
+    expect(result.retryBatch.retry).toBe(false);
   });
 
   // The same rule the per-message boundaries hold: the record is best

@@ -157,3 +157,17 @@ fix内訳: domain 2 / application 3 / adapter 2 / worker-infra 3
 
 R4: 新規 10 / fix 9 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 2（方針フェーズ: 実施）
 fix内訳: domain 2 / application 3 / adapter 2 / worker-infra 2
+
+## Round 5
+
+新規指摘が2件・別ファイル・別原因・すべて fix なので、方針フェーズは省略してメインが直接仕分けた（`_shared/references/review-loop.md` の省略条件）。
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `apps/web/app/worker/cloudflare/queueHandlers.ts:runQueueBatch/observability` | R5 | fix | R4 の fallback は cause は記録するが、破棄されるメッセージの `event.id` / `type` を1件も残さない。DLQ は終端のシンクなので、ここが記録の最後の機会 | 0 |
+| `application/delivery/tuning.ts:JSDoc/wrangler の版` | R5 | fix | 検証根拠の版がリポジトリの実際の版と違う（主張自体は両版で成立） | 0 |
+
+### ラウンドブロック
+
+R5: 新規 2 / fix 2 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規2件・独立・すべて fix）
+fix内訳: domain 0→休止 / application 0→休止 / adapter 0→休止 / worker-infra 2

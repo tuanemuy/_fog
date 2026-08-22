@@ -30,8 +30,13 @@ import { SystemError, SystemErrorCode } from "../errors";
  * the declared value is not a guarantee of what the platform will
  * actually take — the slack above the floor is the margin #38 sets.
  *
- * **Queue value ranges are real** — checked against wrangler 4.114.0's
- * `cli.js`: `message_retention_period` accepts 60–1,209,600 seconds and
+ * **Queue value ranges are real** — checked against the `cli.js` of the
+ * wrangler `apps/web` resolves and its scripts launch, 4.114.0. The tree
+ * carries a second, older copy under `@cloudflare/vitest-pool-workers`,
+ * so the version to reproduce this against is the one
+ * `pnpm --filter @repo/web exec wrangler --version` prints, not whatever
+ * the store happens to hold: `message_retention_period` accepts
+ * 60–1,209,600 seconds and
  * `delivery_delay` accepts 0–86,400 seconds. Both constraints below are
  * jointly satisfiable inside those ranges as long as the reset-token TTL
  * is not on the order of minutes.
@@ -94,8 +99,9 @@ export type DeliveryTuning = Readonly<{
    *
    * **The out-of-band step that sets it is mandatory, not an adjustment:
    * on the platform default both constraints in
-   * {@link createDeliveryTuning} are broken at once.** wrangler 4.114.0's
-   * `queues create` / `queues update` omit `settings.message_retention_period`
+   * {@link createDeliveryTuning} are broken at once.** The `queues create`
+   * / `queues update` of the wrangler `apps/web` launches (4.114.0, as
+   * above) omit `settings.message_retention_period`
    * from the request body when `--message-retention-period-secs` is absent
    * (`cli.js`), so a queue nobody configured keeps Cloudflare's documented
    * default of 4 days — 345,600,000 ms, at which

@@ -259,9 +259,21 @@ export async function handleQueueBatch(
  * long as the configuration stands. The DLQ batch is therefore acked, on
  * the same terms as the handler's own contract to record and stop.
  *
- * The log carries the projected cause only, comes after the disposition
- * and is guarded on its own, because a throw escaping `queue()` is the one
- * thing this boundary exists to prevent.
+ * **An acked dead-letter batch records what it is discarding.** That ack
+ * is permanent and this is the terminal sink, so it is the last moment
+ * anything about those messages can be written down: the identities
+ * {@link handleDlqBatch} would have logged are logged here instead, one
+ * message at a time and within the same allow-list — `event.id` and
+ * `type` and nothing else. Each body is read under its own guard, because
+ * the failure that left the batch without a container can leave a body
+ * unreadable too, and one message nothing can be read from must not cost
+ * the records of the rest. The batch-wide cause follows the identities, so
+ * a logger that starts throwing loses the summary rather than the only
+ * trace of what was lost.
+ *
+ * The logs come after the disposition and are guarded on their own,
+ * because a throw escaping `queue()` is the one thing this boundary exists
+ * to prevent.
  *
  * Limit: `ackAll()` / `retryAll()` themselves are assumed not to throw;
  * they are the runtime's own handles on the batch and there is no
@@ -275,9 +287,24 @@ export async function runQueueBatch(
   try {
     await handleQueueBatch(batch, createContainer());
   } catch (error) {
-    if (isDlqBatch(batch)) batch.ackAll();
+    const discarding = isDlqBatch(batch);
+    if (discarding) batch.ackAll();
     else batch.retryAll();
     try {
+      if (discarding) {
+        for (const message of batch.messages) {
+          try {
+            const { eventId, type } = loggableIdentity(message.body);
+            fallbackLogger.error("Dead-letter message discarded unhandled", {
+              eventId,
+              type,
+            });
+          } catch {
+            // Per message, so a body nothing can be read from costs its own
+            // record and not the records of the messages after it.
+          }
+        }
+      }
       fallbackLogger.error("Queue batch could not be handled", {
         cause: loggableCause(error),
       });

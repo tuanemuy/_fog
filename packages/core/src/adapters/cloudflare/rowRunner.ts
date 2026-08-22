@@ -1,0 +1,276 @@
+/**
+ * Describes one of the two tables the Alarm multiplexes so the runner
+ * logic can be shared between them.
+ *
+ * `spec/database/index.md` states that the conventions the two tables
+ * hold in common — the Alarm schedule, backoff, leasing and pruning — are
+ * implemented once for both, and that **two** conventions are separated,
+ * which is the whole of the divergence:
+ *
+ *  1. **Identity and convergence.** `jobs` converges on `operation_key`
+ *     and carries three convergence rules; `outbox_events` is one event,
+ *     one row, immutable, and converges never. That difference lives in
+ *     `stores/jobWriter.ts`, not here.
+ *  2. **Which columns go `NULL` at termination.** `jobs` nulls all three
+ *     of `lease_until` / `owner_token` / `next_run_at`;
+ *     `outbox_events` nulls only two and **keeps `owner_token`**, because
+ *     the send-materials call guard compares against it after the row has
+ *     terminated. Dropping it would make that guard fail for every
+ *     `published` row and take the whole normal delivery path with it.
+ *     That difference is {@link RowTableDescriptor.clearsOwnerTokenOnTerminal}.
+ *
+ * The status vocabularies differ in spelling only (`published` means
+ * "handed to the Queue", not "processed"), and no difference in pruning
+ * follows from it: both tables prune the normally-completed side and keep
+ * the abnormal one forever.
+ *
+ * Table and column names are interpolated into SQL. They come from this
+ * closed descriptor and never from input, which is what keeps that safe.
+ */
+export type RowTableDescriptor = Readonly<{
+  table: "jobs" | "outbox_events";
+  keyColumn: "operation_key" | "id";
+  leasedStatus: "running" | "publishing";
+  completedStatus: "done" | "published";
+  failedStatus: "poison" | "quarantined";
+  clearsOwnerTokenOnTerminal: boolean;
+}>;
+
+export const JOBS_TABLE: RowTableDescriptor = {
+  table: "jobs",
+  keyColumn: "operation_key",
+  leasedStatus: "running",
+  completedStatus: "done",
+  failedStatus: "poison",
+  clearsOwnerTokenOnTerminal: true,
+};
+
+export const OUTBOX_TABLE: RowTableDescriptor = {
+  table: "outbox_events",
+  keyColumn: "id",
+  leasedStatus: "publishing",
+  completedStatus: "published",
+  failedStatus: "quarantined",
+  clearsOwnerTokenOnTerminal: false,
+};
+
+export type ClaimedRow<TRow> = Readonly<{ row: TRow; ownerToken: string }>;
+
+/**
+ * Mints one claim token: 128 bits from a CSPRNG, hex-encoded.
+ *
+ * For `outbox_events` this value is a **per-claim, per-row capability**,
+ * not merely an execution-owner identifier: whoever holds
+ * `(event.id, owner_token)` can make the send-materials RPC answer
+ * `send`. Sharing one value across the rows of a single wake-up would let
+ * a token recovered from one DLQ message unlock the other rows of that
+ * batch, since `event.id` travels through the Queue and the DLQ as well.
+ * Derivation from time, a counter or the DO's identity is likewise
+ * excluded — a derivable value can be guessed through the guard.
+ */
+export function newOwnerToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export type ClaimOptions = Readonly<{
+  now: number;
+  limit: number;
+  leaseMs: number;
+}>;
+
+/**
+ * Claims up to `limit` runnable rows inside one `transactionSync`.
+ *
+ * The selection is the **runnable set** (`status` alone) intersected with
+ * `next_run_at <= now`, ordered by `next_run_at` ascending. The time
+ * predicate belongs to the selection and not to the set definition:
+ * leaving it out silently disables backoff, because the CAS below looks
+ * only at `status` and `lease_until`.
+ *
+ * The order is a real sort, not index order. `*_runnable_idx` is
+ * `(status, next_run_at)`, so index order puts every `pending` row ahead
+ * of every lease-expired leased row; while `pending` rows keep arriving,
+ * the rows left behind by a DO reset would starve at the back forever.
+ * The cost of that sort is accepted because the ordering is what prevents
+ * the starvation — the opposite trade-off from the Alarm re-arm, which
+ * was decomposed precisely to avoid a scan.
+ *
+ * `UPDATE ... LIMIT` is not used: it needs a SQLite build compiled with
+ * `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`, which the DO's SQLite does not
+ * promise. Rows are claimed one CAS statement at a time instead, and a
+ * statement that matches zero rows means somebody else holds it.
+ *
+ * **The second disjunct must name the leased status.** Without it, a
+ * `done` / `poison` row still carrying a past `lease_until` would come
+ * back into scope for claiming.
+ */
+export function claimRows<TRow extends Record<string, SqlStorageValue>>(
+  storage: DurableObjectStorage,
+  descriptor: RowTableDescriptor,
+  options: ClaimOptions,
+): ClaimedRow<TRow>[] {
+  return storage.transactionSync(() => {
+    const sql = storage.sql;
+    const candidates = sql
+      .exec<TRow>(
+        `SELECT * FROM ${descriptor.table}
+         WHERE status IN ('pending', ?) AND next_run_at IS NOT NULL AND next_run_at <= ?
+         ORDER BY next_run_at ASC LIMIT ?`,
+        descriptor.leasedStatus,
+        options.now,
+        options.limit,
+      )
+      .toArray();
+
+    const claimed: ClaimedRow<TRow>[] = [];
+    for (const row of candidates) {
+      const key = row[descriptor.keyColumn];
+      const ownerToken = newOwnerToken();
+      const cursor = sql.exec(
+        `UPDATE ${descriptor.table} SET status = ?, lease_until = ?, owner_token = ?
+         WHERE ${descriptor.keyColumn} = ?
+           AND (status = 'pending' OR (status = ? AND lease_until < ?))`,
+        descriptor.leasedStatus,
+        options.now + options.leaseMs,
+        ownerToken,
+        key,
+        descriptor.leasedStatus,
+        options.now,
+      );
+      if (cursor.rowsWritten === 0) continue;
+      claimed.push({ row, ownerToken });
+    }
+    return claimed;
+  });
+}
+
+/**
+ * Failure below the attempt ceiling: back to `pending` in one statement,
+ * advancing `attempt` and pushing `next_run_at` out by backoff while
+ * releasing `lease_until` and `owner_token`.
+ *
+ * **The row does not stay leased with only `next_run_at` moved.** The
+ * Alarm's invariant on leased rows is `next_run_at <= lease_until`;
+ * breaking it makes the four-way minimum count the row by `lease_until`
+ * and wake for nothing, over and over.
+ *
+ * For `outbox_events` the release of `owner_token` also closes a window:
+ * whatever message that attempt may have put on the Queue loses its
+ * bearer token immediately, so a consumer holding the old pair falls
+ * through to `nothing-to-send`. The row itself is re-claimed and
+ * re-published, so no delivery is lost.
+ */
+export function releaseWithBackoff(
+  sql: SqlStorage,
+  descriptor: RowTableDescriptor,
+  key: SqlStorageValue,
+  ownerToken: string,
+  attempt: number,
+  nextRunAt: number,
+): void {
+  sql.exec(
+    `UPDATE ${descriptor.table}
+     SET status = 'pending', attempt = ?, next_run_at = ?, lease_until = NULL, owner_token = NULL
+     WHERE ${descriptor.keyColumn} = ? AND owner_token = ?`,
+    attempt,
+    nextRunAt,
+    key,
+    ownerToken,
+  );
+}
+
+/**
+ * Releases a row that hit the chunk-iteration ceiling. The progress made
+ * so far commits in the same transaction; `attempt` is untouched because
+ * nothing failed. The released row is not re-claimed in the same wake-up
+ * — allowing that would make the ceiling meaningless.
+ */
+export function releaseForNextWakeUp(
+  sql: SqlStorage,
+  descriptor: RowTableDescriptor,
+  key: SqlStorageValue,
+  ownerToken: string,
+  nextRunAt: number,
+): void {
+  sql.exec(
+    `UPDATE ${descriptor.table}
+     SET status = 'pending', next_run_at = ?, lease_until = NULL, owner_token = NULL
+     WHERE ${descriptor.keyColumn} = ? AND owner_token = ?`,
+    nextRunAt,
+    key,
+    ownerToken,
+  );
+}
+
+/**
+ * Terminates a row, CAS'd on the claim token so a re-claim cannot be
+ * clobbered. `completed_at` is written on both terminal statuses —
+ * `next_run_at` cannot stand in for it, since backoff pushes that one
+ * into the future.
+ */
+export function finalizeRow(
+  sql: SqlStorage,
+  descriptor: RowTableDescriptor,
+  key: SqlStorageValue,
+  ownerToken: string,
+  status: "completed" | "failed",
+  now: number,
+  terminalReason: string | null,
+): void {
+  const nextStatus =
+    status === "completed"
+      ? descriptor.completedStatus
+      : descriptor.failedStatus;
+  const assignments = [
+    "status = ?",
+    "completed_at = ?",
+    "terminal_reason = COALESCE(?, terminal_reason)",
+    "lease_until = NULL",
+    "next_run_at = NULL",
+    ...(descriptor.clearsOwnerTokenOnTerminal ? ["owner_token = NULL"] : []),
+  ].join(", ");
+  sql.exec(
+    `UPDATE ${descriptor.table} SET ${assignments}
+     WHERE ${descriptor.keyColumn} = ? AND owner_token = ?`,
+    nextStatus,
+    now,
+    terminalReason,
+    key,
+    ownerToken,
+  );
+}
+
+/**
+ * Deletes normally-completed rows past their retention, bounded by count.
+ *
+ * The abnormal side (`poison` / `quarantined`) is never touched: those
+ * rows are the only record of what went wrong and are exactly what the
+ * operator re-drive entries act on, so a retention window that removed
+ * them would leave the residue without the record of it. What bounds
+ * their lifetime is an operator's response time, not a setting, which is
+ * why it cannot be written as an inequality between retention values.
+ *
+ * `DELETE ... LIMIT` is avoided for the same build-flag reason as
+ * `UPDATE ... LIMIT`; the subquery's `LIMIT` consumes no bind parameter
+ * per row, so the 100-parameter ceiling is not in play.
+ */
+export function pruneCompleted(
+  sql: SqlStorage,
+  descriptor: RowTableDescriptor,
+  completedBefore: number,
+  limit: number,
+): number {
+  const cursor = sql.exec(
+    `DELETE FROM ${descriptor.table}
+     WHERE ${descriptor.keyColumn} IN (
+       SELECT ${descriptor.keyColumn} FROM ${descriptor.table}
+       WHERE status = ? AND completed_at < ?
+       ORDER BY completed_at LIMIT ?
+     )`,
+    descriptor.completedStatus,
+    completedBefore,
+    limit,
+  );
+  return cursor.rowsWritten;
+}

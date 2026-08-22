@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   check,
-  index,
   integer,
   sqliteTable,
   text,
@@ -70,47 +69,13 @@ export const users = sqliteTable(
   ],
 );
 
-export const outboxEvents = sqliteTable(
-  "outbox_events",
-  {
-    id: text("id").primaryKey(),
-    eventType: text("event_type").notNull(),
-    aggregateId: text("aggregate_id").notNull(),
-    payload: text("payload", { mode: "json" }).notNull(),
-    occurredAt: integer("occurred_at", { mode: "timestamp_ms" }).notNull(),
-    processedAt: integer("processed_at", { mode: "timestamp_ms" }),
-    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-    attempts: integer("attempts").notNull().default(0),
-    lastError: text("last_error"),
-    nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
-    failedAt: integer("failed_at", { mode: "timestamp_ms" }),
-    // Claim/lease pair so multiple relay workers cannot dispatch the
-    // same row. `claimed_at` is stamped at claim time; a row is
-    // re-claimable once `claimed_at <= now - leaseMs` (covers crashed
-    // workers without an explicit unclaim step). `claimed_by` is a
-    // free-form worker id minted by the relay worker itself
-    // (`crypto.randomUUID()`, not the `IdGenerator` port) — used only
-    // for diagnostics.
-    claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
-    claimedBy: text("claimed_by"),
-  },
-  (table) => [
-    // Pending = not yet processed, not quarantined, due for next
-    // attempt. The relay worker queries this slice each tick;
-    // quarantined rows (`failed_at IS NOT NULL`) are deliberately
-    // excluded from the index so a poison row no longer pollutes the
-    // hot path. The claim/lease filter is checked on top of this slice
-    // at claim time.
-    index("idx_outbox_pending")
-      .on(table.nextAttemptAt, table.createdAt, table.id)
-      .where(sql`processed_at IS NULL AND failed_at IS NULL`),
-  ],
-);
-
-export const processedEvents = sqliteTable("processed_events", {
-  id: text("id").primaryKey(),
-  processedAt: integer("processed_at", { mode: "timestamp_ms" }).notNull(),
-});
+// The outbox no longer lives here. An event row is written in the
+// Durable Object that emitted it, inside the same `transactionSync` as
+// the business data, because only the emitting DO's own tables can be
+// written atomically with the update that produced the event. The
+// `processed_events` table is gone with it: idempotency keys are declared
+// per consumer, and no shared processed-events store exists.
+// `0001_drop_d1_outbox.sql` drops both tables.
 
 // Name of the CHECK constraint on `_occ_guard.n > 0`. Exported so the
 // adapter's OCC-violation detector can match against it without

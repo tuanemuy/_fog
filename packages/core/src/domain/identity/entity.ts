@@ -1,8 +1,6 @@
-import type { WithEventDrafts } from "@repo/core/domain/common/event";
 import { Version } from "@repo/core/domain/common/version";
 import { BusinessRuleError, RehydrationError } from "@repo/core/domain/error";
 import { IdentityErrorCode } from "./errorCode";
-import { type IdentityEvent, IdentityEvents } from "./events";
 import {
   Email,
   PasswordHash,
@@ -49,8 +47,8 @@ function createProviderSubject(raw: string): string {
 function registerWithPassword(
   params: { id: string; email: string; passwordHash: PasswordHash },
   now: Date,
-): WithEventDrafts<PasswordUser, IdentityEvent> {
-  const user: PasswordUser = {
+): PasswordUser {
+  return {
     authMethod: "password",
     id: UserId.create(params.id),
     email: Email.create(params.email),
@@ -59,10 +57,6 @@ function registerWithPassword(
     version: Version.initial(),
     createdAt: now,
     updatedAt: now,
-  };
-  return {
-    entity: user,
-    eventDrafts: [IdentityEvents.userRegistered(user.id, "password", now)],
   };
 }
 
@@ -74,8 +68,8 @@ function registerWithSso(
     providerSubject: string;
   },
   now: Date,
-): WithEventDrafts<SsoUser, IdentityEvent> {
-  const user: SsoUser = {
+): SsoUser {
+  return {
     authMethod: "sso",
     id: UserId.create(params.id),
     email: Email.create(params.email),
@@ -85,10 +79,6 @@ function registerWithSso(
     version: Version.initial(),
     createdAt: now,
     updatedAt: now,
-  };
-  return {
-    entity: user,
-    eventDrafts: [IdentityEvents.userRegistered(user.id, "sso", now)],
   };
 }
 
@@ -100,16 +90,12 @@ function changePassword(
   user: PasswordUser,
   newPasswordHash: PasswordHash,
   now: Date,
-): WithEventDrafts<PasswordUser, IdentityEvent> {
-  const next: PasswordUser = {
+): PasswordUser {
+  return {
     ...user,
     passwordHash: newPasswordHash,
     version: Version.next(user.version),
     updatedAt: now,
-  };
-  return {
-    entity: next,
-    eventDrafts: [IdentityEvents.passwordChanged(next.id, now)],
   };
 }
 
@@ -117,28 +103,20 @@ function changeTrashRetentionDays(
   user: User,
   retentionDays: TrashRetentionDays,
   now: Date,
-): WithEventDrafts<User, IdentityEvent> {
+): User {
   // Re-submitting the current value is not an error (the spec's test cases
   // require it to succeed), but it is not a change either: bumping the
   // version would make a settings screen that re-posts its form fight
-  // concurrent writers over OCC, and `identity.trashRetentionChanged`
-  // subscribers would recompute retention windows that did not move. The
-  // caller can detect the no-op by identity (`entity === user`) or by the
-  // empty draft list before deciding whether to `save`.
+  // concurrent writers over OCC. The caller detects the no-op by identity
+  // (`result === user`) before deciding whether to `save`.
   if (retentionDays === user.trashRetentionDays) {
-    return { entity: user, eventDrafts: [] };
+    return user;
   }
-  const next: User = {
+  return {
     ...user,
     trashRetentionDays: retentionDays,
     version: Version.next(user.version),
     updatedAt: now,
-  };
-  return {
-    entity: next,
-    eventDrafts: [
-      IdentityEvents.trashRetentionChanged(next.id, retentionDays, now),
-    ],
   };
 }
 

@@ -1,17 +1,46 @@
 # Wrangler `.dev.vars` template — copy to `.dev.vars` for local development.
 #
 # `wrangler dev` (including the workerd-backed `pnpm dev` via
-# `@cloudflare/vite-plugin`) auto-loads this file from the project root
-# and exposes each entry as a Worker binding, mirroring `wrangler secret
-# put` for production. Never commit the real `.dev.vars` — it is listed
-# in `.gitignore`.
+# `@cloudflare/vite-plugin`) auto-loads this file and exposes each entry as
+# a Worker binding, mirroring `wrangler secret put` for production. Never
+# commit the real `.dev.vars` — it is listed in `.gitignore`.
 #
 # Non-secret config (e.g. `APP_URL`) belongs in the matching
-# `wrangler*.toml` `[vars]`, not here — `wrangler.toml` for local dev,
-# `wrangler.staging.toml` / `wrangler.production.toml` for remote
-# deploys. Reserve this file for credentials and tokens that must not
-# be checked in.
+# `wrangler*.toml` `[vars]`, not here. Reserve this file for credentials
+# and tokens that must not be checked in.
 #
+# === Which Worker owns which secret ======================================
+#
+# There are two Workers. The request Worker serves HTTP, does the
+# CPU-bound work and hosts the queue consumers; the state Worker owns the
+# Durable Object classes. A secret belongs to whichever one reads it.
+#
+#   SESSION_SECRET             — request Worker
+#   MAIL_PROVIDER_API_KEY      — request Worker (the mail consumer lives there)
+#   DIRECTORY_ROUTING_SECRET   — request Worker (canonical → full-length HMAC)
+#   PROVIDER_IDEMPOTENCY_KEY   — state Worker (never leaves the Durable Object)
+#
+# **This table is not the complete roster of secrets.** Of the three keys
+# that never leave a Durable Object, the reset-token derivation key has
+# its ownership declared by the password-reset slice (#12) and the mail
+# decryption key by the key-rotation slice (#67). The keyring shape
+# (`{generation, key, bucketCount}`, active + previous) and the rotation
+# key commitment are added by #67 as well. `SESSION_SECRET` is listed
+# above even though it predates this table, so that the table reads as
+# "the secrets declared so far" rather than "all of them" — otherwise a
+# later slice could take it for a complete list and drop its own entry.
+#
+# Each secret is installed against the config of the Worker that owns it:
+#
+#   wrangler secret put SESSION_SECRET           --config wrangler.staging.toml
+#   wrangler secret put MAIL_PROVIDER_API_KEY    --config wrangler.staging.toml
+#   wrangler secret put DIRECTORY_ROUTING_SECRET --config wrangler.staging.toml
+#   wrangler secret put PROVIDER_IDEMPOTENCY_KEY --config wrangler.state.staging.toml
+#
+# (substitute `wrangler.production.toml` / `wrangler.state.production.toml`
+# for production.)
+# =========================================================================
+
 # HMAC key that signs session cookies. Left empty on purpose: a value
 # published in this file would be a valid key for anyone who reads the
 # repository, and copying it into a deployment hands out every account.
@@ -19,12 +48,34 @@
 #
 #   openssl rand -base64 48
 #
-# At least 32 characters. Deliberately a secret rather than a `[vars]`
-# entry — `wrangler.toml` does not inherit `[vars]` across `[env.*]`
-# blocks, so a var would have to be duplicated per environment in
-# plaintext. For deployed environments use `wrangler secret put
-# SESSION_SECRET`. Only the request-path Worker needs it.
+# At least 32 characters. Owner: request Worker.
 SESSION_SECRET=""
 
-# Example (uncomment and replace when you add a secret-backed feature):
-# SOME_THIRD_PARTY_API_KEY="replace-me"
+# Credential of the transactional mail provider. Owner: **request
+# Worker** — the mail consumer runs in its `queue()` handler, so the
+# provider is called from there and not from a Durable Object.
+#
+# #51 wires a development `MailSender` that calls no provider, so this may
+# stay empty locally; the production provider adapter arrives with #12.
+MAIL_PROVIDER_API_KEY=""
+
+# HMAC key that maps a canonical credential to its full-length value, from
+# which the Identity Directory bucket is chosen. Owner: **request
+# Worker** — bucket selection happens in the stub-selection adapter,
+# before any Durable Object is entered, which is why this key is
+# deliberately *not* one of the three that stay inside a DO.
+#
+# The reader (bucket selection in the stub-selection adapter) is
+# implemented by #12 / #64; #51 declares the ownership only. The keyring
+# shape and the rotation commitment are added by #67.
+#
+#   openssl rand -base64 48
+DIRECTORY_ROUTING_SECRET=""
+
+# HMAC key from which each Durable Object derives the
+# `providerIdempotencyKey` it hands back in the send-materials response.
+# Owner: **state Worker**. It never leaves the Durable Object: the
+# consumer receives the finished key and can neither derive nor verify it.
+#
+#   openssl rand -base64 48
+PROVIDER_IDEMPOTENCY_KEY=""

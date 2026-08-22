@@ -1,0 +1,419 @@
+import { runInDurableObject } from "cloudflare:test";
+import { createDeliveryTuning } from "@repo/core/application/delivery/tuning";
+import type { Logger } from "@repo/core/application/ports/logger";
+import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
+import { describe, expect, it } from "vitest";
+import { type EventsQueue, runRelayPass } from "../outboxRelay";
+import type { OutboxQueueMessage } from "../queueMessage";
+import { initialiseBucket, nextBucket } from "./helpers";
+
+const ROUTING_KEY = "dir:g1:b7";
+const NOW = 10_000;
+
+type LogEntry = Readonly<{ message: string; meta?: Record<string, unknown> }>;
+
+function recordingLogger(): Logger & { entries: LogEntry[] } {
+  const entries: LogEntry[] = [];
+  return {
+    entries,
+    info: (message, meta) =>
+      entries.push({ message, ...(meta ? { meta } : {}) }),
+    warn: (message, meta) =>
+      entries.push({ message, ...(meta ? { meta } : {}) }),
+    error: (message, meta) =>
+      entries.push({ message, ...(meta ? { meta } : {}) }),
+  };
+}
+
+function recordingQueue(): EventsQueue & { sent: OutboxQueueMessage[] } {
+  const sent: OutboxQueueMessage[] = [];
+  return {
+    sent,
+    send: async (message) => {
+      sent.push(message);
+    },
+  };
+}
+
+/** Fails for the listed event ids and succeeds for everything else. */
+function partiallyFailingQueue(
+  failing: ReadonlySet<string>,
+): EventsQueue & { sent: OutboxQueueMessage[] } {
+  const sent: OutboxQueueMessage[] = [];
+  return {
+    sent,
+    send: async (message) => {
+      if (failing.has(message.eventId)) throw new Error("binding unavailable");
+      sent.push(message);
+    },
+  };
+}
+
+function seedEvent(
+  storage: DurableObjectStorage,
+  id: string,
+  nextRunAt: number,
+  overrides: Partial<{
+    status: string;
+    leaseUntil: number | null;
+    attempt: number;
+    payload: string;
+  }> = {},
+): void {
+  storage.sql.exec(
+    `INSERT INTO outbox_events (id, type, payload, aggregate_id, occurred_at, created_at, attempt, next_run_at, status, lease_until, owner_token, terminal_reason, completed_at)
+     VALUES (?, ?, ?, 'window-key', 1, 1, ?, ?, ?, ?, NULL, NULL, NULL)`,
+    id,
+    PASSWORD_RESET_REQUESTED,
+    overrides.payload ??
+      JSON.stringify({ tokenId: id, mailKind: "password-reset" }),
+    overrides.attempt ?? 0,
+    nextRunAt,
+    overrides.status ?? "pending",
+    overrides.leaseUntil ?? null,
+  );
+}
+
+type Row = Readonly<{
+  id: string;
+  status: string;
+  attempt: number;
+  next_run_at: number | null;
+  lease_until: number | null;
+  owner_token: string | null;
+  terminal_reason: string | null;
+  completed_at: number | null;
+}>;
+
+function rows(storage: DurableObjectStorage): Row[] {
+  return storage.sql
+    .exec<Row>("SELECT * FROM outbox_events ORDER BY id")
+    .toArray();
+}
+
+const tuning = createDeliveryTuning();
+
+describe("relay phase 1 — claim", () => {
+  it("claims in `next_run_at` order and marks the rows publishing", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "c", 3_000);
+      seedEvent(state.storage, "a", 1_000);
+      seedEvent(state.storage, "b", 2_000);
+
+      const queue = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning: createDeliveryTuning({ relayMaxRowsPerPass: 2 }),
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      // The two earliest are taken; what remains is the later one.
+      expect(queue.sent.map((m) => m.eventId)).toEqual(["a", "b"]);
+      const remaining = rows(state.storage).find((row) => row.id === "c");
+      expect(remaining?.status).toBe("pending");
+    });
+  });
+
+  // Index order is `(status, next_run_at)` with `status` leading, so
+  // reading in index order would put every `pending` row ahead of a
+  // lease-expired claimed one and starve rows left behind by a DO reset.
+  it("prefers a lease-expired row with an earlier due time over a pending one", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "stale", 1_000, {
+        status: "publishing",
+        leaseUntil: 2_000,
+      });
+      seedEvent(state.storage, "fresh", 5_000);
+
+      const queue = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning: createDeliveryTuning({ relayMaxRowsPerPass: 1 }),
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      expect(queue.sent.map((m) => m.eventId)).toEqual(["stale"]);
+    });
+  });
+
+  it("skips a row whose lease has not expired", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "held", 1_000, {
+        status: "publishing",
+        leaseUntil: NOW + 60_000,
+      });
+
+      const queue = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      expect(queue.sent).toHaveLength(0);
+    });
+  });
+
+  // The claim selection carries `next_run_at <= now`; leaving it out
+  // silently disables backoff, because the CAS looks only at `status` and
+  // `lease_until`.
+  it("leaves a row whose backoff has not elapsed alone", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "later", NOW + 5_000);
+
+      const queue = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      expect(queue.sent).toHaveLength(0);
+    });
+  });
+});
+
+describe("relay phases 2 and 3 — publish and finalize", () => {
+  it("publishes the five message items and nothing else", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "e1", 1_000);
+
+      const queue = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      const message = queue.sent[0];
+      expect(Object.keys(message ?? {}).sort()).toEqual([
+        "eventId",
+        "ownerToken",
+        "payload",
+        "routingKey",
+        "type",
+      ]);
+      expect(message?.eventId).toBe("e1");
+      expect(message?.type).toBe(PASSWORD_RESET_REQUESTED);
+      // The routing key is pushed by the relay; it is on neither the row
+      // nor the domain payload.
+      expect(message?.routingKey).toBe(ROUTING_KEY);
+      // The window key is deliberately absent: it is a stable pseudonym
+      // for one address in one window, so carrying it would correlate DLQ
+      // messages back to a recipient.
+      expect(JSON.stringify(message)).not.toContain("window-key");
+    });
+  });
+
+  it("moves a published row to `published` and keeps its owner token", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "e1", 1_000);
+
+      await runRelayPass({
+        storage: state.storage,
+        queue: recordingQueue(),
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      const row = rows(state.storage)[0];
+      expect(row?.status).toBe("published");
+      expect(row?.completed_at).toBe(NOW);
+      expect(row?.lease_until).toBeNull();
+      expect(row?.next_run_at).toBeNull();
+      // Kept on purpose: the send-materials guard compares against it
+      // after the row has terminated, and dropping it would fail every
+      // `published` row and take the whole normal path with it.
+      expect(row?.owner_token).not.toBeNull();
+    });
+  });
+
+  it("backs one failing row off without touching the others", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "bad", 1_000);
+      seedEvent(state.storage, "good", 2_000);
+
+      const queue = partiallyFailingQueue(new Set(["bad"]));
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      // One failure does not stop the other deliveries of the same
+      // wake-up — which is exactly what `sendBatch` would make impossible.
+      expect(queue.sent.map((m) => m.eventId)).toEqual(["good"]);
+
+      const all = rows(state.storage);
+      const bad = all.find((row) => row.id === "bad");
+      expect(bad?.status).toBe("pending");
+      expect(bad?.attempt).toBe(1);
+      expect(bad?.next_run_at).toBeGreaterThan(NOW);
+      // Released, not left claimed with only the due time moved: the
+      // Alarm's invariant on leased rows is `next_run_at <= lease_until`.
+      expect(bad?.lease_until).toBeNull();
+      expect(bad?.owner_token).toBeNull();
+
+      expect(all.find((row) => row.id === "good")?.status).toBe("published");
+    });
+  });
+
+  it("quarantines a row once the attempts are spent, leaving the others alone", async () => {
+    const stub = await initialiseBucket(nextBucket());
+    const limited = createDeliveryTuning({ relayMaxAttempts: 2 });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "bad", 1_000, { attempt: 1 });
+      seedEvent(state.storage, "good", 2_000);
+
+      const queue = partiallyFailingQueue(new Set(["bad"]));
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning: limited,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      const bad = rows(state.storage).find((row) => row.id === "bad");
+      expect(bad?.status).toBe("quarantined");
+      expect(bad?.terminal_reason).toBe("binding unavailable");
+      expect(bad?.completed_at).toBe(NOW);
+      expect(bad?.owner_token).not.toBeNull();
+      expect(rows(state.storage).find((row) => row.id === "good")?.status).toBe(
+        "published",
+      );
+    });
+  });
+
+  it("never re-claims a quarantined row", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "q", 1_000, { status: "quarantined" });
+
+      const queue = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      expect(queue.sent).toHaveLength(0);
+    });
+  });
+
+  it("logs no more than the event id and type when a publish fails", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "bad", 1_000);
+
+      const logger = recordingLogger();
+      await runRelayPass({
+        storage: state.storage,
+        queue: partiallyFailingQueue(new Set(["bad"])),
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger,
+      });
+
+      const entry = logger.entries.find((e) => e.message.includes("publish"));
+      expect(Object.keys(entry?.meta ?? {}).sort()).toEqual([
+        "cause",
+        "eventId",
+        "type",
+      ]);
+    });
+  });
+});
+
+// The claim token is a per-claim, per-row capability for `outbox_events`,
+// not merely an execution-owner id: whoever holds `(event.id, owner_token)`
+// can make the send-materials RPC answer `send`. Sharing one value across
+// a batch would let a token recovered from one DLQ message unlock the
+// other rows of that batch.
+describe("owner tokens", () => {
+  it("differ per row within one wake-up, and across wake-ups", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedEvent(state.storage, "a", 1_000);
+      seedEvent(state.storage, "b", 1_100);
+      seedEvent(state.storage, "c", 1_200);
+
+      const queue = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+
+      const tokens = queue.sent.map((m) => m.ownerToken);
+      expect(tokens).toHaveLength(3);
+      expect(new Set(tokens).size).toBe(3);
+      // 128 bits, hex-encoded.
+      for (const token of tokens) {
+        expect(token).toMatch(/^[0-9a-f]{32}$/);
+      }
+
+      // A later claim of the same row mints a new one, which is what
+      // makes an older message's pair stop working.
+      state.storage.sql.exec(
+        "UPDATE outbox_events SET status = 'pending', next_run_at = 1000, lease_until = NULL, owner_token = NULL WHERE id = 'a'",
+      );
+      const second = recordingQueue();
+      await runRelayPass({
+        storage: state.storage,
+        queue: second,
+        routingKey: ROUTING_KEY,
+        tuning,
+        now: NOW,
+        logger: recordingLogger(),
+      });
+      expect(second.sent[0]?.ownerToken).not.toBe(tokens[0]);
+    });
+  });
+});

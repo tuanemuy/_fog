@@ -1,19 +1,124 @@
+import type {
+  IdentityDirectoryJobKind,
+  UserDataJobKind,
+} from "@repo/core/application/delivery/types";
 import type { EventDraft } from "@repo/core/domain/common/event";
-import type { UserRepository } from "@repo/core/domain/identity/ports/userRepository";
 
-export interface UnitOfWorkContext {
-  userRepository: UserRepository;
+/**
+ * The canonical unit-of-work contract.
+ *
+ * `run` is **fully synchronous**: the conditional return type rejects an
+ * `async` callback at compile time, which turns "no `await` inside a
+ * transaction" from a convention into a language rule. The Durable Object
+ * is the transaction scope, so `run` takes no scope argument — the
+ * `userId` was already consumed when the DO stub was selected.
+ *
+ * The provider is generic over its context because the roster of stores
+ * and side-effect registration points **differs by DO class**
+ * (`spec/database/index.md` is the authority). Only `enqueueJob` and
+ * `enqueueEvent` exist on every class.
+ *
+ * Never put an asynchronous port on a context (`MailSender`,
+ * `PasswordHasher`, a DO stub factory, anything carrying `fetch`), and
+ * never call `run` from inside `run`.
+ */
+export interface UnitOfWorkProvider<TCtx> {
+  run<T>(fn: (ctx: TCtx) => T extends Promise<unknown> ? never : T): T;
   /**
-   * Enqueue domain event drafts for outbox flush at commit time.
+   * Take (and clear) the flag saying the last `run` added runnable rows.
    *
-   * Drafts are identity-less by design — `EventId` is minted by the UoW
-   * implementation against the application's `IdGenerator` port and
-   * attached as the draft is buffered. Domain code therefore never touches
-   * id generation, and usecases never thread `idGenerator` through manually.
+   * The flag is deliberately **not** carried on `run`'s return value: the
+   * canonical signature is `run<T>(fn): T`, and folding a flag into it
+   * would bend that contract on its face. The provider raises the flag
+   * from `enqueueJob` / `enqueueEvent`, clears it on entry to `run`, and
+   * clears it again when `transactionSync` throws (the rows rolled back).
+   *
+   * **Call it outside `run` only.** `setAlarm()` is asynchronous and
+   * cannot be issued from inside a synchronous transaction, so the
+   * re-arm happens after `run` returns.
    */
-  collectEvents(drafts: readonly EventDraft[]): void;
+  takeRearmRequest(): boolean;
 }
 
-export interface UnitOfWorkProvider {
-  run<T>(fn: (ctx: UnitOfWorkContext) => Promise<T>): Promise<T>;
+/**
+ * Input to `enqueueJob`.
+ *
+ * `operationKey` is derived deterministically by the caller — it is the
+ * job's identity and re-submissions converge onto the existing row — so
+ * it is never minted from `IdGenerator`. `payload` carries neither PII
+ * nor a reusable secret, and `nextRunAt` is excluded from the payload
+ * digest comparison (bringing a job forward is not a conflict).
+ */
+export type EnqueueJobInput<TKind extends string> = Readonly<{
+  operationKey: string;
+  kind: TKind;
+  payload: Record<string, unknown>;
+  nextRunAt: Date;
+}>;
+
+/**
+ * Value domain of `operations.kind` — five tokens, and that is the whole
+ * of it (`spec/database/index.md`). Two of them (`credential-change` /
+ * `withdrawal`) are reservations for sagas whose stages live outside this
+ * spec; #51 carries the schema but places no writer for them.
+ */
+export type OperationKind =
+  | "signup"
+  | "link"
+  | "unlink"
+  | "credential-change"
+  | "withdrawal";
+
+export type RecordOperationInput = Readonly<{
+  operationId: string;
+  kind: OperationKind;
+  payload: Record<string, unknown>;
+  phase: string;
+  targetLocators?: readonly Record<string, unknown>[];
+}>;
+
+export type UpdateOperationInput = Readonly<{
+  operationId: string;
+  phase: string;
+  terminalReason?: string;
+  /**
+   * Replaces the stored array when present. Never emptied on completion:
+   * the locators stay as recovery material (`spec/recovery/index.md`).
+   */
+  targetLocators?: readonly Record<string, unknown>[];
+}>;
+
+/**
+ * Registration points shared by every DO class. Both write into the DO's
+ * own tables inside the same `transactionSync` as the business write, so
+ * a rollback unwinds them together with it.
+ */
+export interface CommonUnitOfWorkContext<TKind extends string> {
+  enqueueJob(input: EnqueueJobInput<TKind>): void;
+  enqueueEvent(drafts: readonly EventDraft[]): void;
 }
+
+/**
+ * User Data DO context — the complete roster as of #51. Aggregate
+ * repositories and the remaining non-aggregate stores are added by the
+ * slices that own them (#10 / #64).
+ */
+export interface UserDataUnitOfWorkContext
+  extends CommonUnitOfWorkContext<UserDataJobKind> {
+  recordOperation(input: RecordOperationInput): void;
+  updateOperation(input: UpdateOperationInput): void;
+}
+
+/**
+ * Identity Directory DO context — the complete roster as of #51. The v1
+ * schema of this DO class carries no business table at all (the window
+ * and token tables are #12, `credential_mappings` is #64).
+ */
+export interface IdentityDirectoryUnitOfWorkContext
+  extends CommonUnitOfWorkContext<IdentityDirectoryJobKind> {}
+
+export type UserDataUnitOfWorkProvider =
+  UnitOfWorkProvider<UserDataUnitOfWorkContext>;
+
+export type IdentityDirectoryUnitOfWorkProvider =
+  UnitOfWorkProvider<IdentityDirectoryUnitOfWorkContext>;

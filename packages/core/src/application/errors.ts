@@ -267,6 +267,21 @@ export const SystemErrorCode = {
   // unreadable. Not retryable — a second attempt writes the same header
   // into the same broken response.
   SessionError: "SESSION_ERROR",
+  // A declared operating value violates a constraint that must hold, or
+  // the process was started through a path that cannot supply what the
+  // code needs (a Durable Object stub obtained without a name). Both are
+  // deployment-time faults: a retry re-reads the same declaration.
+  ConfigurationError: "CONFIGURATION_ERROR",
+  // The Durable Object's `_meta.schema_version` is ahead of the maximum
+  // this code knows. Fail closed rather than write rows through a schema
+  // whose columns this build cannot see — reading nothing is better than
+  // corrupting. Not retryable: it clears when the deploy catches up.
+  SchemaVersionAhead: "SCHEMA_VERSION_AHEAD",
+  // The Durable Object has no `_meta` row. Every User Data DO entry
+  // except the two diagnostics answers this without writing a row; the
+  // one path allowed to run the initialisation branch is
+  // `initialize-account` (#64).
+  NotInitialized: "NOT_INITIALIZED",
   NetworkError: "NETWORK_ERROR",
   ExternalApiError: "EXTERNAL_API_ERROR",
 } as const;

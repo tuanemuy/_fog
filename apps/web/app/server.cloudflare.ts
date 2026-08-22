@@ -2,15 +2,25 @@
 // the import does not leak into the client bundle through server-fn
 // dynamic imports traced by vite.
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ExecutionContext } from "@cloudflare/workers-types";
+import type { ExecutionContext, MessageBatch } from "@cloudflare/workers-types";
+import {
+  callDurableObject,
+  selectDurableObjectStub,
+} from "@repo/core/adapters/cloudflare/doStubs";
+import type { OutboxQueueMessage } from "@repo/core/adapters/cloudflare/queueMessage";
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import {
+  createQueueContainer,
   createRequestContainer,
   readRequestServerConfig,
   type ServerEnv,
 } from "@repo/core/application/di/serverCloudflare";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { default as defaultEntry } from "@tanstack/react-start/server-entry";
+import {
+  handleDlqBatch,
+  handleEventsBatch,
+} from "./worker/cloudflare/queueHandlers";
 
 // SSR and RSC are separate module graphs in the same isolate; pin the
 // ALS on `globalThis` (and on `import.meta.hot.data` for HMR) so both
@@ -34,13 +44,79 @@ installContainerStore({ getStore: () => storage.getStore() });
 
 export type AppEnv = ServerEnv;
 
+const DIAGNOSTIC_PATH = "/__diagnostics/schema-version";
+
+/**
+ * A single round trip from the request Worker into a Durable Object,
+ * registered in dev and preview only (`DIAGNOSTICS_ENABLED` is declared
+ * in the local wrangler config and in no deployed stage).
+ *
+ * **This exists because a top page responding proves nothing about the
+ * cross-Worker binding.** The Vite Cloudflare plugin resolves
+ * `durable_objects.bindings[].script_name` against the *name* of another
+ * Worker and, when nothing matches, does nothing at all — the mismatch
+ * raises no error at config load and stays invisible until a DO stub is
+ * actually called. The top page never calls one.
+ *
+ * It goes through the stub-selection adapter, so what it exercises is the
+ * binding under test rather than a substitute. It calls the
+ * `read-schema-version` diagnostic, which does not pass the schema gate
+ * and writes no row, so it is safe against an uninitialised DO — and it
+ * opens nothing the operator maintenance entries closed, whose reach is
+ * those entries and not the two diagnostics.
+ *
+ * **Kept permanently.** It is the regression gate for the boot failure
+ * this Issue fixed; removing it would mean the next config change had to
+ * rediscover the same `script_name` drift by hand.
+ */
+async function handleDiagnostic(
+  request: Request,
+  env: AppEnv,
+): Promise<Response | null> {
+  if (env.DIAGNOSTICS_ENABLED !== "true") return null;
+  const url = new URL(request.url);
+  if (url.pathname !== DIAGNOSTIC_PATH) return null;
+
+  const locator = url.searchParams.get("locator") ?? "dir:g1:b0";
+  const stub = selectDurableObjectStub(
+    { USER_DATA: env.USER_DATA, IDENTITY_DIRECTORY: env.IDENTITY_DIRECTORY },
+    locator,
+  );
+  const result = await callDurableObject(() => stub.readSchemaVersion());
+  return Response.json({ locator, schemaVersion: result.schemaVersion });
+}
+
 export default {
   async fetch(
     request: Request,
     env: AppEnv,
-    ctx: ExecutionContext,
+    _ctx: ExecutionContext,
   ): Promise<Response> {
-    const container = createRequestContainer(readRequestServerConfig(env, ctx));
+    const diagnostic = await handleDiagnostic(request, env);
+    if (diagnostic) return diagnostic;
+
+    const container = createRequestContainer(readRequestServerConfig(env));
     return storage.run(container, async () => defaultEntry.fetch(request));
+  },
+
+  /**
+   * The queue consumers live in the request Worker, so there are two
+   * Workers and not four. Co-locating them does not hollow out the
+   * classification rule that put these events on the Outbox: the
+   * independence that rule speaks of is independence of execution
+   * responsibility — the queue's retry and its DLQ own completion — not
+   * whether the consumer runs in a Worker of its own.
+   */
+  async queue(
+    batch: MessageBatch<OutboxQueueMessage>,
+    env: AppEnv,
+    _ctx: ExecutionContext,
+  ): Promise<void> {
+    const container = createQueueContainer(env);
+    if (batch.queue.endsWith("-dlq")) {
+      handleDlqBatch(batch, container);
+      return;
+    }
+    await handleEventsBatch(batch, container);
   },
 };

@@ -1,0 +1,324 @@
+import {
+  backoffDelayMs,
+  type DeliveryTuning,
+} from "@repo/core/application/delivery/tuning";
+import type { JobKind } from "@repo/core/application/delivery/types";
+import type { Logger } from "@repo/core/application/ports/logger";
+import {
+  claimRows,
+  finalizeRow,
+  JOBS_TABLE,
+  OUTBOX_TABLE,
+  pruneCompleted,
+  releaseForNextWakeUp,
+  releaseWithBackoff,
+} from "./rowRunner";
+
+export type JobRow = Readonly<{
+  operation_key: string;
+  kind: string;
+  payload: string;
+  payload_digest: string;
+  attempt: number;
+  next_run_at: number | null;
+  status: string;
+  lease_until: number | null;
+  owner_token: string | null;
+  terminal_reason: string | null;
+  completed_at: number | null;
+}>;
+
+/**
+ * What a handler reports back.
+ *
+ * `finished` — nothing is left to do; the row terminates as `done`.
+ * `rearm` — the driver still has work; the row goes back to `pending` at
+ *   the time the handler read from its own source in this same pass.
+ *   Convergence rule (1) is deliberately **not** applied to this write:
+ *   applying it would drop the update whenever the new due time is later
+ *   than the current `next_run_at`, and the row would fall to `done` and
+ *   never wake again.
+ * `yield` — the chunk-iteration ceiling was reached. Progress commits,
+ *   the lease is released, and the row waits for the next wake-up rather
+ *   than being re-claimed in this one.
+ */
+export type JobHandlerResult =
+  | Readonly<{ kind: "finished" }>
+  | Readonly<{ kind: "rearm"; nextRunAt: Date }>
+  | Readonly<{ kind: "yield"; nextRunAt: Date }>;
+
+export type JobHandlerContext = Readonly<{
+  storage: DurableObjectStorage;
+  row: JobRow;
+  payload: unknown;
+  ownerToken: string;
+  now: number;
+  tuning: DeliveryTuning;
+}>;
+
+export type JobHandler = (
+  context: JobHandlerContext,
+) => Promise<JobHandlerResult>;
+
+export type JobHandlerRegistry = Partial<Record<JobKind, JobHandler>>;
+
+/**
+ * Selects the roll-back stage a row in terminal mode should run.
+ *
+ * **Whether a roll-back stage exists is decided per row, not per kind** —
+ * `resume-credential-change` only has one while the mapping is still
+ * `pending`. When one exists, exhausting the forward attempt limit writes
+ * `terminal_reason` while the row stays runnable (terminal mode) instead
+ * of terminating it, and the row becomes `poison` only if the roll-back
+ * itself ends without completing.
+ *
+ * **#51 registers no handlers and no stages, so the default selector
+ * answers "no stage" and the terminal-mode write never fires.** The
+ * write only happens when a roll-back stage actually exists
+ * (`spec/database/index.md`), and which kinds have one, what each does
+ * and how long its materials live are declared in
+ * `spec/recovery/index.md`.
+ */
+export type TerminalStageSelector = (row: JobRow) => JobHandler | null;
+
+export const NO_TERMINAL_STAGE: TerminalStageSelector = () => null;
+
+export type JobPassOptions = Readonly<{
+  storage: DurableObjectStorage;
+  tuning: DeliveryTuning;
+  now: number;
+  registry: JobHandlerRegistry;
+  logger: Logger;
+  terminalStage?: TerminalStageSelector;
+}>;
+
+/**
+ * One jobs pass of `alarm()`.
+ *
+ * Every job is wrapped in its own `try / catch`: one failing job must
+ * neither abort the rest of the pass nor escape `alarm()`. This is one of
+ * the two places retry lives inside a DO (the other is the Outbox relay);
+ * it is never delegated to the platform.
+ *
+ * The count limit is held independently of the relay's, so a backlog in
+ * one pass cannot starve the other. Work is bounded by counts and never
+ * by elapsed time — `Date.now()` does not advance while code runs.
+ */
+export async function runJobsPass(options: JobPassOptions): Promise<void> {
+  const { storage, tuning, now, registry, logger } = options;
+  const selectTerminalStage = options.terminalStage ?? NO_TERMINAL_STAGE;
+
+  const claimed = claimRows<JobRow>(storage, JOBS_TABLE, {
+    now,
+    limit: tuning.jobsMaxJobsPerPass,
+    leaseMs: tuning.jobsLeaseMs,
+  });
+
+  for (const { row, ownerToken } of claimed) {
+    try {
+      // `status IN ('pending','running') AND terminal_reason IS NOT NULL`
+      // is the definition of terminal mode. A row in it stops advancing
+      // and runs its roll-back stage instead — but only while such a
+      // stage exists: if the row's state changed and the stage went
+      // away, or the row was re-submitted, it resumes advancing.
+      const inTerminalMode = row.terminal_reason !== null;
+      const stage = selectTerminalStage(row);
+      const handler =
+        (inTerminalMode ? stage : null) ??
+        registry[row.kind as JobKind] ??
+        null;
+      if (handler === null) {
+        throw new Error(`No handler registered for job kind ${row.kind}`);
+      }
+      const result = await handler({
+        storage,
+        row,
+        payload: JSON.parse(row.payload) as unknown,
+        ownerToken,
+        now,
+        tuning,
+      });
+      storage.transactionSync(() => {
+        applyJobResult(storage, row, ownerToken, result, now);
+      });
+    } catch (error) {
+      logger.error("Job execution failed", {
+        kind: row.kind,
+        operationKey: row.operation_key,
+        cause: error,
+      });
+      try {
+        storage.transactionSync(() => {
+          applyJobFailure(
+            storage,
+            row,
+            ownerToken,
+            error,
+            now,
+            tuning,
+            selectTerminalStage,
+          );
+        });
+      } catch (bookkeepingError) {
+        // Even the bookkeeping write is not allowed to escape `alarm()`;
+        // the lease expiring is what recovers the row in that case.
+        logger.error("Failed to record job failure", {
+          kind: row.kind,
+          operationKey: row.operation_key,
+          cause: bookkeepingError,
+        });
+      }
+    }
+  }
+}
+
+function applyJobResult(
+  storage: DurableObjectStorage,
+  row: JobRow,
+  ownerToken: string,
+  result: JobHandlerResult,
+  now: number,
+): void {
+  const sql = storage.sql;
+  if (result.kind === "finished") {
+    finalizeRow(
+      sql,
+      JOBS_TABLE,
+      row.operation_key,
+      ownerToken,
+      "completed",
+      now,
+      null,
+    );
+    return;
+  }
+  if (result.kind === "yield") {
+    releaseForNextWakeUp(
+      sql,
+      JOBS_TABLE,
+      row.operation_key,
+      ownerToken,
+      result.nextRunAt.getTime(),
+    );
+    return;
+  }
+  // Re-arm: a successful run, so `attempt` returns to zero.
+  releaseWithBackoff(
+    sql,
+    JOBS_TABLE,
+    row.operation_key,
+    ownerToken,
+    0,
+    result.nextRunAt.getTime(),
+  );
+}
+
+function applyJobFailure(
+  storage: DurableObjectStorage,
+  row: JobRow,
+  ownerToken: string,
+  error: unknown,
+  now: number,
+  tuning: DeliveryTuning,
+  selectTerminalStage: TerminalStageSelector,
+): void {
+  const sql = storage.sql;
+  const nextAttempt = row.attempt + 1;
+
+  if (nextAttempt < tuning.jobsMaxAttempts) {
+    releaseWithBackoff(
+      sql,
+      JOBS_TABLE,
+      row.operation_key,
+      ownerToken,
+      nextAttempt,
+      now +
+        backoffDelayMs(
+          nextAttempt,
+          tuning.jobsBackoffBaseMs,
+          tuning.jobsBackoffMaxDelayMs,
+        ),
+    );
+    return;
+  }
+
+  const reason = terminalReasonOf(error);
+
+  // Terminal mode: the forward attempts are spent but a roll-back stage
+  // exists for this row, so `terminal_reason` is written while the row
+  // stays runnable and `completed_at` is deliberately not written. No
+  // extra wait and no new operating value is introduced — the next run
+  // time is what the ordinary backoff rule gives for `attempt = 0`.
+  if (row.terminal_reason === null && selectTerminalStage(row) !== null) {
+    sql.exec(
+      `UPDATE jobs SET status = 'pending', attempt = 0, terminal_reason = ?,
+         next_run_at = ?, lease_until = NULL, owner_token = NULL
+       WHERE operation_key = ? AND owner_token = ?`,
+      reason,
+      now +
+        backoffDelayMs(
+          0,
+          tuning.jobsBackoffBaseMs,
+          tuning.jobsBackoffMaxDelayMs,
+        ),
+      row.operation_key,
+      ownerToken,
+    );
+    return;
+  }
+
+  finalizeRow(
+    sql,
+    JOBS_TABLE,
+    row.operation_key,
+    ownerToken,
+    "failed",
+    now,
+    reason,
+  );
+}
+
+/**
+ * `terminal_reason` is read by operators, so it carries neither PII nor a
+ * reusable secret. Only the error's message is kept, and only when the
+ * thrown value is an `Error`.
+ */
+function terminalReasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : "Job failed";
+}
+
+/**
+ * The prune that runs at the tail of a wake-up, for both tables.
+ *
+ * There is no dedicated prune `kind`: it is part of the wake-up, not a
+ * job. Only the normally-completed side is deleted — `poison` and
+ * `quarantined` rows are retained indefinitely and counted against the
+ * 10 GB cap, and the only ways to reduce them are the operator re-drive
+ * entries and explicit deletion by an operator.
+ *
+ * A DO holding nothing but terminated rows never wakes (its runnable sets
+ * are empty, so it is disarmed), which means rows past their retention
+ * can sit there until the next enqueue. That is expected and is included
+ * in the storage estimate.
+ */
+export function runPrunePass(
+  storage: DurableObjectStorage,
+  tuning: DeliveryTuning,
+  now: number,
+): void {
+  const sql = storage.sql;
+  storage.transactionSync(() => {
+    pruneCompleted(
+      sql,
+      JOBS_TABLE,
+      now - tuning.doneRetentionMs,
+      tuning.pruneMaxRowsPerPass,
+    );
+    pruneCompleted(
+      sql,
+      OUTBOX_TABLE,
+      now - tuning.publishedRetentionMs,
+      tuning.pruneMaxRowsPerPass,
+    );
+  });
+}

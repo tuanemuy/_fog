@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { createDeliveryTuning } from "@repo/core/application/delivery/tuning";
-import type { Logger } from "@repo/core/application/ports/logger";
+import { SystemError, SystemErrorCode } from "@repo/core/application/errors";
+import type { Logger, LogMeta } from "@repo/core/application/ports/logger";
 import { describe, expect, it } from "vitest";
 import {
   type JobHandler,
@@ -18,6 +19,23 @@ const silentLogger: Logger = {
   warn: () => {},
   error: () => {},
 };
+
+function recordingLogger(): Logger & { errors: LogMeta[] } {
+  const errors: LogMeta[] = [];
+  return {
+    errors,
+    info: () => {},
+    warn: () => {},
+    error: (_message, meta) => {
+      errors.push(meta ?? {});
+    },
+  };
+}
+
+// A provider SDK routinely puts the rejected request into the message it
+// throws, which for the mail path is the recipient and the raw token.
+// Handlers here throw one so the assertions fail if the message is taken.
+const SECRET_IN_MESSAGE = "to=victim@example.com token=raw-reset-token";
 
 function seedJob(
   storage: DurableObjectStorage,
@@ -177,11 +195,51 @@ describe("job runner", () => {
     });
   });
 
-  it("poisons a job once its attempts are spent and records the reason", async () => {
+  // `terminal_reason` is read by operators and a `poison` row is kept
+  // until one acts on it, so what the hygiene rule forbids persisting must
+  // not be able to reach the column through a handler's exception. The
+  // code is taken; the message never is.
+  it("poisons a job once its attempts are spent and records the reason as a code, not the message", async () => {
     const stub = await initialiseUserData(nextUserId());
     const registry: JobHandlerRegistry = {
       "purge-trash": async () => {
-        throw new Error("still failing");
+        throw new SystemError(
+          SystemErrorCode.ExternalApiError,
+          `still failing: ${SECRET_IN_MESSAGE}`,
+        );
+      },
+    };
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      seedJob(state.storage, "purge-trash", "purge-trash", { attempt: 1 });
+      const logger = recordingLogger();
+
+      await runJobsPass({
+        storage: state.storage,
+        tuning: createDeliveryTuning({ jobsMaxAttempts: 2 }),
+        now: NOW,
+        registry,
+        logger,
+      });
+
+      const row = jobRows(state.storage)[0];
+      expect(row?.status).toBe("poison");
+      expect(row?.terminal_reason).toBe("EXTERNAL_API_ERROR");
+      expect(row?.terminal_reason).not.toContain("victim@example.com");
+      expect(row?.completed_at).toBe(NOW);
+      // The log is under the same rule as the column.
+      expect(logger.errors[0]?.cause).toBe("EXTERNAL_API_ERROR");
+    });
+  });
+
+  // Nothing classified the thrown value, so the label falls back to the
+  // constructor name — still a value this code owns rather than one the
+  // thrower wrote.
+  it("records the constructor name when the thrown value carries no code", async () => {
+    const stub = await initialiseUserData(nextUserId());
+    const registry: JobHandlerRegistry = {
+      "purge-trash": async () => {
+        throw new TypeError(SECRET_IN_MESSAGE);
       },
     };
 
@@ -196,10 +254,7 @@ describe("job runner", () => {
         logger: silentLogger,
       });
 
-      const row = jobRows(state.storage)[0];
-      expect(row?.status).toBe("poison");
-      expect(row?.terminal_reason).toBe("still failing");
-      expect(row?.completed_at).toBe(NOW);
+      expect(jobRows(state.storage)[0]?.terminal_reason).toBe("TypeError");
     });
   });
 
@@ -251,7 +306,10 @@ describe("job runner", () => {
     const rollback: JobHandler = async () => ({ kind: "finished" });
     const registry: JobHandlerRegistry = {
       "resume-link": async () => {
-        throw new Error("cannot advance");
+        throw new SystemError(
+          SystemErrorCode.DataIntegrityError,
+          "cannot advance",
+        );
       },
     };
 
@@ -269,7 +327,7 @@ describe("job runner", () => {
 
       const row = jobRows(state.storage)[0];
       expect(row?.status).toBe("pending");
-      expect(row?.terminal_reason).toBe("cannot advance");
+      expect(row?.terminal_reason).toBe("DATA_INTEGRITY_ERROR");
       // Deliberately not written: the row has not terminated.
       expect(row?.completed_at).toBeNull();
       expect(row?.attempt).toBe(0);

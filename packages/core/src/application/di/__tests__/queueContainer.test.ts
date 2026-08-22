@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DELIVERY_TUNING_DEFAULTS } from "../../delivery/tuning";
 import { createQueueContainer, type ServerEnv } from "../serverCloudflare";
@@ -44,5 +47,26 @@ describe("createQueueContainer", () => {
       "mailSender",
       "tuning",
     ]);
+  });
+});
+
+// `QueueContainer` carries a Cloudflare namespace binding, which is why it
+// sits in this composition root instead of `di/types.ts`. Nothing in the
+// type system stops that import from coming back, so the source is read
+// here: `di/types.ts` is imported by presentation and application code
+// alike, and one adapter import would spread the platform to all of them.
+describe("application/di/types.ts", () => {
+  it("names no adapter module", () => {
+    const source = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "..", "types.ts"),
+      "utf8",
+    );
+    const imported = [...source.matchAll(/from\s+"([^"]+)"/g)].map(
+      (match) => match[1],
+    );
+    expect(imported).not.toEqual([]);
+    expect(
+      imported.filter((specifier) => specifier.includes("adapters/")),
+    ).toEqual([]);
   });
 });

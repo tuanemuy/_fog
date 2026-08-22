@@ -1,8 +1,14 @@
 import { runInDurableObject } from "cloudflare:test";
 import { DELIVERY_TUNING_DEFAULTS } from "@repo/core/application/delivery/tuning";
-import type { RpcEnvelope } from "@repo/core/application/delivery/types";
+import type {
+  RpcEnvelope,
+  SendMailMaterials,
+} from "@repo/core/application/delivery/types";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 import { describe, expect, it } from "vitest";
+import type { StateWorkerEnv } from "../durableObjectBase";
+import type { IdentityDirectoryDurableObject } from "../identityDirectoryDurableObject";
+import type { ResetMailMaterialSource } from "../resetMailMaterials";
 import type { MigrationPlan } from "../schema/plan";
 import {
   identityStub,
@@ -32,6 +38,63 @@ function expectValue<T>(envelope: RpcEnvelope<T>): T {
 }
 
 const OWNER_TOKEN = "a".repeat(32);
+
+const LIVE_TOKEN_ID = "live-token";
+const MATERIAL = {
+  to: "recipient@example.test",
+  resetToken: "raw-reset-token",
+} as const;
+
+function expectSend(
+  materials: SendMailMaterials,
+): Extract<SendMailMaterials, { kind: "send" }> {
+  expect(materials.kind).toBe("send");
+  if (materials.kind !== "send") throw new Error("expected a send response");
+  return materials;
+}
+
+/**
+ * Seeds a row in the state the consumer actually calls in: the relay has
+ * already published it, so `status` is `published` and the `owner_token`
+ * it was claimed with is still on the row.
+ */
+function seedPublished(
+  storage: DurableObjectStorage,
+  id: string,
+  tokenId: string,
+): void {
+  storage.sql.exec(
+    `INSERT INTO outbox_events (id, type, payload, aggregate_id, occurred_at, created_at, attempt, next_run_at, status, lease_until, owner_token, terminal_reason, completed_at)
+     VALUES (?, ?, ?, 'window-key', 1, 2, 0, NULL, 'published', NULL, ?, NULL, 3000)`,
+    id,
+    PASSWORD_RESET_REQUESTED,
+    JSON.stringify({ tokenId, mailKind: "password-reset" }),
+    OWNER_TOKEN,
+  );
+}
+
+// The seam #12 fills with the real tables. Injecting it is what lets the
+// `send` branch — the guard's sufficient condition — be measured at the
+// contract level here, while `EmptyResetMailMaterialSource` keeps the
+// production answer at `nothing-to-send` (ADR-002).
+function withMaterialFor(
+  instance: IdentityDirectoryDurableObject,
+  tokenId: string,
+): void {
+  (
+    instance as unknown as { materialSource: ResetMailMaterialSource }
+  ).materialSource = {
+    resolve: (asked) => (asked === tokenId ? { ...MATERIAL } : null),
+  };
+}
+
+function eraseDerivationKey(instance: IdentityDirectoryDurableObject): void {
+  const patched = instance as unknown as { env: StateWorkerEnv };
+  Object.defineProperty(patched, "env", {
+    value: { ...patched.env, PROVIDER_IDEMPOTENCY_KEY: undefined },
+    configurable: true,
+  });
+}
 
 function seedQuarantined(
   storage: DurableObjectStorage,
@@ -427,6 +490,93 @@ describe("send-materials call guard", () => {
       expectValue(await stub.getResetMailMaterials("p1", OWNER_TOKEN)),
     ).toEqual({ kind: "nothing-to-send" });
   });
+
+  // A missing derivation key is a deployment fault rather than an answer,
+  // and the kind of the response must not depend on whether the material
+  // is there — otherwise a misconfigured bucket answers `SystemError` for
+  // registered addresses and `nothing-to-send` for the rest, which is the
+  // enumeration the single empty branch exists to prevent.
+  it("fails the same way with and without live material when the derivation key is missing", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      seedPublished(state.storage, "with-material", LIVE_TOKEN_ID);
+      seedPublished(state.storage, "without-material", "other-token");
+      withMaterialFor(instance, LIVE_TOKEN_ID);
+      eraseDerivationKey(instance);
+
+      for (const eventId of ["with-material", "without-material", "absent"]) {
+        expect(
+          expectError(
+            await instance.getResetMailMaterials(eventId, OWNER_TOKEN),
+          ).code,
+        ).toBe("CONFIGURATION_ERROR");
+      }
+    });
+  });
+});
+
+// The sufficient condition: the guard passed *and* the source has live
+// material. What is measured here is the response contract itself — the
+// three items and the determinism of the key — because none of it is
+// expressible as a type.
+describe("send-materials response", () => {
+  it("carries the recipient, the raw token and a key derived from event.id", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      seedPublished(state.storage, "s1", LIVE_TOKEN_ID);
+      withMaterialFor(instance, LIVE_TOKEN_ID);
+
+      const sent = expectSend(
+        expectValue(await instance.getResetMailMaterials("s1", OWNER_TOKEN)),
+      );
+      expect(sent.to).toBe(MATERIAL.to);
+      expect(sent.resetToken).toBe(MATERIAL.resetToken);
+      expect(sent.providerIdempotencyKey.length).toBeGreaterThan(0);
+      // Three items and the discriminator: a fourth would be a channel
+      // the consumer is not supposed to have.
+      expect(Object.keys(sent).sort()).toEqual([
+        "kind",
+        "providerIdempotencyKey",
+        "resetToken",
+        "to",
+      ]);
+
+      // The key is handed back, not written down: it is a column on no
+      // table, and the row still holds nothing but the opaque `tokenId`.
+      const stored = JSON.stringify(
+        state.storage.sql.exec("SELECT * FROM outbox_events").toArray(),
+      );
+      expect(stored).not.toContain(sent.providerIdempotencyKey);
+      expect(stored).not.toContain(MATERIAL.to);
+      expect(stored).not.toContain(MATERIAL.resetToken);
+    });
+  });
+
+  // Determinism is what makes a redelivery of the same event produce the
+  // same key, which is how the provider suppresses the duplicate. A key
+  // mixed with a clock or a counter would pass every other assertion.
+  it("derives the same key for one event.id and a different one for another", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      seedPublished(state.storage, "s1", LIVE_TOKEN_ID);
+      seedPublished(state.storage, "s2", LIVE_TOKEN_ID);
+      withMaterialFor(instance, LIVE_TOKEN_ID);
+
+      const keyOf = async (eventId: string): Promise<string> =>
+        expectSend(
+          expectValue(
+            await instance.getResetMailMaterials(eventId, OWNER_TOKEN),
+          ),
+        ).providerIdempotencyKey;
+
+      const first = await keyOf("s1");
+      expect(await keyOf("s1")).toBe(first);
+      expect(await keyOf("s2")).not.toBe(first);
+    });
+  });
 });
 
 // The gate cannot arm the Alarm itself — it holds its exclusion by never
@@ -492,48 +642,138 @@ describe("the migration gate's own job seeding", () => {
   });
 });
 
+function seedPendingEvent(storage: DurableObjectStorage, id: string): void {
+  storage.sql.exec(
+    `INSERT INTO outbox_events (id, type, payload, aggregate_id, occurred_at, created_at, attempt, next_run_at, status, lease_until, owner_token, terminal_reason, completed_at)
+     VALUES (?, ?, '{}', 'agg', 1, 1, 0, 1, 'pending', NULL, NULL, NULL, NULL)`,
+    id,
+    PASSWORD_RESET_REQUESTED,
+  );
+}
+
+function seedPendingJob(storage: DurableObjectStorage, key: string): void {
+  storage.sql.exec(
+    `INSERT INTO jobs (operation_key, kind, payload, payload_digest, attempt, next_run_at, status, lease_until, owner_token, terminal_reason, completed_at)
+     VALUES (?, 'sweep-reset-tokens', '{}', '{}', 0, 1, 'pending', NULL, NULL, NULL, NULL)`,
+    key,
+  );
+}
+
+function publishedCount(storage: DurableObjectStorage): number {
+  return (
+    storage.sql
+      .exec<{ n: number }>(
+        "SELECT count(*) AS n FROM outbox_events WHERE status = 'published'",
+      )
+      .toArray()[0]?.n ?? 0
+  );
+}
+
+/**
+ * Installs a job handler and, optionally, narrower per-pass limits.
+ *
+ * The declared limits are provisional (#38 sets the real ones), so the
+ * tests below shrink them rather than seeding the declared number of
+ * rows. `cachedTuning` is cleared because the entry caches on first use.
+ */
+function patchRunner(
+  instance: IdentityDirectoryDurableObject,
+  onJob: () => void,
+  tuningOverrides?: Record<string, number>,
+): void {
+  const patched = instance as unknown as {
+    config: {
+      jobRegistry?: Record<string, unknown>;
+      tuningOverrides?: Record<string, number>;
+    };
+    cachedTuning: unknown;
+  };
+  patched.config = {
+    ...patched.config,
+    ...(tuningOverrides ? { tuningOverrides } : {}),
+    jobRegistry: {
+      "sweep-reset-tokens": async () => {
+        onJob();
+        return { kind: "finished" };
+      },
+    },
+  };
+  patched.cachedTuning = null;
+}
+
 describe("alarm()", () => {
   it("runs the relay pass and the jobs pass in one wake-up and re-arms from both tables", async () => {
     const stub = await initialiseBucket(nextBucket());
     let ranJob = false;
 
     await inIdentityDirectory(stub, async (instance, state) => {
-      const patched = instance as unknown as {
-        config: { jobRegistry?: Record<string, unknown> };
-      };
-      patched.config = {
-        ...patched.config,
-        jobRegistry: {
-          "sweep-reset-tokens": async () => {
-            ranJob = true;
-            return { kind: "finished" };
-          },
-        },
-      };
-
-      state.storage.sql.exec(
-        `INSERT INTO outbox_events (id, type, payload, aggregate_id, occurred_at, created_at, attempt, next_run_at, status, lease_until, owner_token, terminal_reason, completed_at)
-         VALUES ('e1', ?, '{}', 'agg', 1, 1, 0, 1, 'pending', NULL, NULL, NULL, NULL)`,
-        PASSWORD_RESET_REQUESTED,
-      );
-      state.storage.sql.exec(
-        `INSERT INTO jobs (operation_key, kind, payload, payload_digest, attempt, next_run_at, status, lease_until, owner_token, terminal_reason, completed_at)
-         VALUES ('sweep-reset-tokens', 'sweep-reset-tokens', '{}', '{}', 0, 1, 'pending', NULL, NULL, NULL, NULL)`,
-      );
+      patchRunner(instance, () => {
+        ranJob = true;
+      });
+      seedPendingEvent(state.storage, "e1");
+      seedPendingJob(state.storage, "sweep-reset-tokens");
 
       await expect(instance.alarm()).resolves.toBeUndefined();
 
-      // Both passes ran: a shared count limit would let one starve the
-      // other.
       expect(ranJob).toBe(true);
-      expect(
-        state.storage.sql
-          .exec<{ status: string }>("SELECT status FROM outbox_events")
-          .toArray()[0]?.status,
-      ).toBe("published");
+      expect(publishedCount(state.storage)).toBe(1);
 
       // Both runnable sets are empty now, so the tail disarms.
       expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  // Each pass holds its own count limit, so a backlog in one cannot
+  // starve the other. Both directions are driven with the *other* table
+  // holding a single row and the limited table holding more rows than its
+  // limit: an implementation sharing one budget spends it on whichever
+  // pass runs first and leaves the other pass with nothing.
+  it("publishes the outbox row even when the jobs pass is cut off by its own limit", async () => {
+    const stub = await initialiseBucket(nextBucket());
+    let ranJobs = 0;
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      patchRunner(
+        instance,
+        () => {
+          ranJobs += 1;
+        },
+        { jobsMaxJobsPerPass: 1 },
+      );
+      seedPendingJob(state.storage, "job-1");
+      seedPendingJob(state.storage, "job-2");
+      seedPendingEvent(state.storage, "e1");
+
+      await expect(instance.alarm()).resolves.toBeUndefined();
+
+      expect(ranJobs).toBe(1);
+      expect(publishedCount(state.storage)).toBe(1);
+      // The job left over keeps the DO armed.
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+  });
+
+  it("runs the job even when the relay pass is cut off by its own limit", async () => {
+    const stub = await initialiseBucket(nextBucket());
+    let ranJobs = 0;
+
+    await inIdentityDirectory(stub, async (instance, state) => {
+      patchRunner(
+        instance,
+        () => {
+          ranJobs += 1;
+        },
+        { relayMaxRowsPerPass: 1 },
+      );
+      seedPendingEvent(state.storage, "e1");
+      seedPendingEvent(state.storage, "e2");
+      seedPendingJob(state.storage, "job-1");
+
+      await expect(instance.alarm()).resolves.toBeUndefined();
+
+      expect(publishedCount(state.storage)).toBe(1);
+      expect(ranJobs).toBe(1);
+      expect(await state.storage.getAlarm()).not.toBeNull();
     });
   });
 });

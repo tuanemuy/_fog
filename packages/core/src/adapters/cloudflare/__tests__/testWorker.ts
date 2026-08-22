@@ -1,4 +1,4 @@
-import type { QueueContainer } from "@repo/core/application/di/types";
+import type { QueueContainer } from "@repo/core/application/di/serverCloudflare";
 import { IdentityDirectoryDurableObject } from "../identityDirectoryDurableObject";
 import { UserDataDurableObject } from "../userDataDurableObject";
 

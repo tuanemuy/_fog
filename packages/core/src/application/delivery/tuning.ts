@@ -9,16 +9,29 @@ import { SystemError, SystemErrorCode } from "../errors";
  * runs and there is no material to measure. The numbers below are
  * therefore declarations, not measurements.
  *
- * **Where a declared value meets the real setting.** `eventsMaxRetries`
- * and `dlqMaxRetries` also appear in the request Worker's wrangler config
- * (the events consumer's `max_retries` / `dead_letter_queue`), and the
- * agreement between the two is held by config review. `dlqRetentionMs`
- * corresponds to the Queue's `message_retention_period`, which is **not**
- * a wrangler config key at all — it is a Queue-resource setting reachable
- * only through `wrangler queues create/update
- * --message-retention-period-secs` (`@pulumi/cloudflare`'s `QueueArgs`
- * takes `accountId` / `name` and nothing else), so that one stays an
- * out-of-band operational step for #38.
+ * **Where a declared value meets the real setting.** `eventsMaxRetries`,
+ * `dlqMaxRetries` and `eventsMaxBatchTimeoutMs` also appear in the request
+ * Worker's wrangler config (the events consumer's `max_retries` /
+ * `dead_letter_queue` / `max_batch_timeout`), and the agreement between
+ * the two is held by config review. `eventsRetryDelayMs` is the
+ * counterpart of that consumer's `retry_delay`, which the config leaves
+ * unset today; the declared `0` is the value the derivation below assumes
+ * for it, and a config that starts setting `retry_delay` has to move this
+ * one with it. `dlqRetentionMs` corresponds to the Queue's
+ * `message_retention_period`, which is **not** a wrangler config key at
+ * all — it is a Queue-resource setting reachable only through `wrangler
+ * queues create/update --message-retention-period-secs`
+ * (`@pulumi/cloudflare`'s `QueueArgs` takes `accountId` / `name` and
+ * nothing else), so that one stays an out-of-band operational step for
+ * #38.
+ *
+ * **`queueMaxRetryPeriodMs` has no config key of its own.** No wrangler
+ * or Queue-resource setting states how long the platform keeps retrying a
+ * message; the period is a consequence of the consumer settings above. It
+ * is therefore bounded from below by
+ * {@link createDeliveryTuning}'s third check rather than mirrored, and
+ * the declared value is not a guarantee of what the platform will
+ * actually take — the slack above the floor is the margin #38 sets.
  *
  * **Queue value ranges are real** — checked against wrangler 4.114.0's
  * `cli.js`: `message_retention_period` accepts 60–1,209,600 seconds and
@@ -73,8 +86,20 @@ export type DeliveryTuning = Readonly<{
   /** Declared counterparts of the request Worker's queue-consumer config. */
   eventsMaxRetries: number;
   dlqMaxRetries: number;
+  /**
+   * Declared counterparts of the events consumer's `max_batch_timeout` and
+   * `retry_delay` — the two settings that, together with
+   * `eventsMaxRetries`, put a floor under `queueMaxRetryPeriodMs`.
+   */
+  eventsMaxBatchTimeoutMs: number;
+  eventsRetryDelayMs: number;
   /** Declared counterpart of the Queue resource's `message_retention_period`. */
   dlqRetentionMs: number;
+  /**
+   * How long the platform may keep retrying one message before it reaches
+   * the DLQ. Derived from the three settings above at construction time,
+   * where it is checked to cover them.
+   */
   queueMaxRetryPeriodMs: number;
   resetTokenTtlMs: number;
 
@@ -126,6 +151,8 @@ export const DELIVERY_TUNING_DEFAULTS: DeliveryTuning = {
 
   eventsMaxRetries: 3,
   dlqMaxRetries: 1,
+  eventsMaxBatchTimeoutMs: 30_000,
+  eventsRetryDelayMs: 0,
   dlqRetentionMs: 600_000,
   queueMaxRetryPeriodMs: 300_000,
   resetTokenTtlMs: 3_600_000,
@@ -153,13 +180,33 @@ export const DELIVERY_TUNING_DEFAULTS: DeliveryTuning = {
  * Writing only one of them lets the value-setter pick two numbers that
  * cannot both hold, and the resulting permanent miss is close to
  * undetectable in operation.
+ *
+ * A third check anchors the left-hand side itself. `queueMaxRetryPeriodMs`
+ * is not a setting anyone can write down: what the platform is configured
+ * to do is `eventsMaxRetries` attempts, each waiting `eventsRetryDelayMs`
+ * and then up to `eventsMaxBatchTimeoutMs` for its batch to form. So the
+ * declared period must cover
+ * `eventsMaxRetries * (eventsRetryDelayMs + eventsMaxBatchTimeoutMs)`.
+ * That is a floor, not a model of the platform's scheduler — it says the
+ * budget cannot be smaller than the retries already bought, which is what
+ * stops the retry count and the period from being raised independently
+ * until the two describe different systems.
  */
 export function createDeliveryTuning(
   overrides: Partial<DeliveryTuning> = {},
 ): DeliveryTuning {
   const tuning: DeliveryTuning = { ...DELIVERY_TUNING_DEFAULTS, ...overrides };
+  const queueRetryFloorMs =
+    tuning.eventsMaxRetries *
+    (tuning.eventsRetryDelayMs + tuning.eventsMaxBatchTimeoutMs);
   const deliveryBudget = tuning.queueMaxRetryPeriodMs + tuning.dlqRetentionMs;
 
+  if (tuning.queueMaxRetryPeriodMs < queueRetryFloorMs) {
+    throw new SystemError(
+      SystemErrorCode.ConfigurationError,
+      "Delivery tuning: queueMaxRetryPeriodMs must cover eventsMaxRetries * (eventsRetryDelayMs + eventsMaxBatchTimeoutMs)",
+    );
+  }
   if (deliveryBudget >= tuning.resetTokenTtlMs) {
     throw new SystemError(
       SystemErrorCode.ConfigurationError,

@@ -6,7 +6,13 @@ export type EventId = string & { readonly [eventIdBrand]: true };
 
 // As with `UserId`, the domain treats event ids as opaque, non-empty
 // strings. Format (UUIDv7 in this template) is the `IdGenerator`'s
-// responsibility, validated on rehydration by storage adapters.
+// responsibility.
+//
+// Its limit: minting is the only point of validation. Ids read back out
+// of a DO's own tables — by the relay's claim, the send-materials guard,
+// `list-quarantined-events` — stay raw strings and are never rebuilt as
+// value objects, because those rows never left the object that wrote
+// them and so are not a transport boundary.
 export const EventId = {
   create: (id: string): EventId => {
     if (id.trim().length === 0) {

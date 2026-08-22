@@ -1,7 +1,7 @@
 # Runtime: Cloudflare Workers (D1 + Queues)
 
 > [!WARNING]
-> This document describes the D1-era topology and no longer matches the design: the outbox moves into each Durable Object's own SQLite with an Alarm relay, and the sibling relay / consumer / pruner / dlq Workers go away. Do not read it as the current topology — [#38](https://github.com/tuanemuy/fog/issues/38) rewrites it.
+> This document describes the D1-era topology and matches neither the design nor the code. The runtime is two Workers (request / state); the outbox lives in each Durable Object's own SQLite with an Alarm relay, and the sibling relay / consumer / pruner / dlq Workers, their cron triggers, their Service Binding and the `OUTBOX_*` vars are all gone. **The commands and env names below do not exist** — `pnpm deploy:<stage>:relay` and its siblings are not scripts in this repository, and neither `pnpm deploy:<stage>:state` nor the state Worker's config appears here. Read `README.md` and `CLAUDE.md` for the current topology; [#38](https://github.com/tuanemuy/fog/issues/38) rewrites this file.
 
 Multi-Worker, edge-distributed runtime. The main app runs in the `app` Worker; outbox publish, queue consumption, daily pruning, and DLQ surfacing each ship as a sibling Worker driven by Service Bindings, Queues, and Cron Triggers.
 

@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ExecutionContext, MessageBatch } from "@cloudflare/workers-types";
 import {
   callDurableObject,
+  DIRECTORY_LOCATOR,
   selectDurableObjectStub,
 } from "@repo/core/adapters/cloudflare/doStubs";
 import type { OutboxQueueMessage } from "@repo/core/adapters/cloudflare/queueMessage";
@@ -17,10 +18,7 @@ import {
 } from "@repo/core/application/di/serverCloudflare";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { default as defaultEntry } from "@tanstack/react-start/server-entry";
-import {
-  handleDlqBatch,
-  handleEventsBatch,
-} from "./worker/cloudflare/queueHandlers";
+import { handleQueueBatch } from "./worker/cloudflare/queueHandlers";
 
 // SSR and RSC are separate module graphs in the same isolate; pin the
 // ALS on `globalThis` (and on `import.meta.hot.data` for HMR) so both
@@ -45,6 +43,7 @@ installContainerStore({ getStore: () => storage.getStore() });
 export type AppEnv = ServerEnv;
 
 const DIAGNOSTIC_PATH = "/__diagnostics/schema-version";
+const DEFAULT_DIAGNOSTIC_LOCATOR = "dir:g1:b0";
 
 /**
  * A single round trip from the request Worker into a Durable Object,
@@ -65,6 +64,11 @@ const DIAGNOSTIC_PATH = "/__diagnostics/schema-version";
  * opens nothing the operator maintenance entries closed, whose reach is
  * those entries and not the two diagnostics.
  *
+ * **The locator is validated at this boundary and only bucket locators
+ * pass.** `schemaVersion` distinguishes an initialised Durable Object
+ * from an untouched one, so accepting the other locator shape — a
+ * `userId` — would answer whether an account holds data.
+ *
  * **Kept permanently.** It is the regression gate for the boot failure
  * this Issue fixed; removing it would mean the next config change had to
  * rediscover the same `script_name` drift by hand.
@@ -77,7 +81,13 @@ async function handleDiagnostic(
   const url = new URL(request.url);
   if (url.pathname !== DIAGNOSTIC_PATH) return null;
 
-  const locator = url.searchParams.get("locator") ?? "dir:g1:b0";
+  const locator = url.searchParams.get("locator") ?? DEFAULT_DIAGNOSTIC_LOCATOR;
+  if (!DIRECTORY_LOCATOR.test(locator)) {
+    return Response.json(
+      { error: "locator must address an Identity Directory bucket" },
+      { status: 400 },
+    );
+  }
   const stub = selectDurableObjectStub(
     { USER_DATA: env.USER_DATA, IDENTITY_DIRECTORY: env.IDENTITY_DIRECTORY },
     locator,
@@ -100,23 +110,15 @@ export default {
   },
 
   /**
-   * The queue consumers live in the request Worker, so there are two
-   * Workers and not four. Co-locating them does not hollow out the
-   * classification rule that put these events on the Outbox: the
-   * independence that rule speaks of is independence of execution
-   * responsibility — the queue's retry and its DLQ own completion — not
-   * whether the consumer runs in a Worker of its own.
+   * The queue consumers live in the request Worker. What the Outbox
+   * classification asks is who owns a delivery's completion — the queue's
+   * retry and its DLQ — not which Worker the consumer runs in.
    */
   async queue(
     batch: MessageBatch<OutboxQueueMessage>,
     env: AppEnv,
     _ctx: ExecutionContext,
   ): Promise<void> {
-    const container = createQueueContainer(env);
-    if (batch.queue.endsWith("-dlq")) {
-      handleDlqBatch(batch, container);
-      return;
-    }
-    await handleEventsBatch(batch, container);
+    await handleQueueBatch(batch, createQueueContainer(env));
   },
 };

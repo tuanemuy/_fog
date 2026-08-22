@@ -28,8 +28,10 @@ import {
 import { readSchemaVersion, runMigrationGate } from "./migrationGate";
 import { runRelayPass } from "./outboxRelay";
 import type { OutboxQueueMessage } from "./queueMessage";
-import { newOwnerToken } from "./rowRunner";
+import { failureLabel, newOwnerToken } from "./rowRunner";
 import type { MigrationPlan } from "./schema/plan";
+
+const WAKE_UP_FAILED = "Wake-up step failed";
 
 /**
  * Bindings the state Worker gives its Durable Object classes.
@@ -299,6 +301,8 @@ export abstract class AsyncWorkDurableObject<
           newOwnerToken(),
           eventId,
         );
+        // `rowsWritten` bills index writes too, so it is not a row count.
+        // Only "zero ⟺ nothing matched" is relied on here.
         return cursor.rowsWritten > 0;
       });
       if (requeued) await rearm(this.ctx.storage);
@@ -336,7 +340,9 @@ export abstract class AsyncWorkDurableObject<
     try {
       await rearm(storage);
     } catch (error) {
-      this.config.logger.error("Alarm re-arm failed", { cause: error });
+      this.config.logger.error("Alarm re-arm failed", {
+        cause: failureLabel(error, WAKE_UP_FAILED),
+      });
     }
 
     let tuning: DeliveryTuning;
@@ -351,7 +357,7 @@ export abstract class AsyncWorkDurableObject<
       });
     } catch (error) {
       this.config.logger.error("Alarm stopped at the schema gate", {
-        cause: error,
+        cause: failureLabel(error, WAKE_UP_FAILED),
       });
       // The tuning may be exactly what failed to build, so fall back to
       // the declared default for the one value needed to keep checking.
@@ -372,7 +378,9 @@ export abstract class AsyncWorkDurableObject<
         logger: this.config.logger,
       });
     } catch (error) {
-      this.config.logger.error("Relay pass failed", { cause: error });
+      this.config.logger.error("Relay pass failed", {
+        cause: failureLabel(error, WAKE_UP_FAILED),
+      });
     }
 
     try {
@@ -385,19 +393,25 @@ export abstract class AsyncWorkDurableObject<
         terminalStage: this.config.terminalStage ?? NO_TERMINAL_STAGE,
       });
     } catch (error) {
-      this.config.logger.error("Jobs pass failed", { cause: error });
+      this.config.logger.error("Jobs pass failed", {
+        cause: failureLabel(error, WAKE_UP_FAILED),
+      });
     }
 
     try {
       runPrunePass(storage, tuning, now);
     } catch (error) {
-      this.config.logger.error("Prune pass failed", { cause: error });
+      this.config.logger.error("Prune pass failed", {
+        cause: failureLabel(error, WAKE_UP_FAILED),
+      });
     }
 
     try {
       await rearm(storage);
     } catch (error) {
-      this.config.logger.error("Alarm re-arm failed", { cause: error });
+      this.config.logger.error("Alarm re-arm failed", {
+        cause: failureLabel(error, WAKE_UP_FAILED),
+      });
     }
   }
 }
@@ -429,11 +443,19 @@ function toQuarantinedSummary(row: QuarantinedRow): QuarantinedEventSummary {
  * is translated into a `SystemError` first. Nothing is ever re-thrown as
  * it stands — the classification on the far side rests on no thrown
  * value's shape deriving from external input.
+ *
+ * The code for that residue is `UnclassifiedError` and not
+ * `DatabaseError`: what lands here is whatever the entry body threw
+ * without classifying it, a `TypeError` from assembling a Queue message as
+ * readily as a storage fault, and the code an operator triages on should
+ * not name the storage layer for either. It is also distinct from the code
+ * `callDurableObject` raises when the stub call itself failed, so a log
+ * says whether the DO fell over or was never reached.
  */
 function serializeRpcError(error: unknown): SerializedRpcError {
   if (isCodedError(error)) return error.toSerialized();
   return new SystemError(
-    SystemErrorCode.DatabaseError,
+    SystemErrorCode.UnclassifiedError,
     error instanceof Error ? error.message : "Durable Object entry failed",
     error,
   ).toSerialized();

@@ -2,7 +2,11 @@ import type {
   IdentityDirectoryJobKind,
   UserDataJobKind,
 } from "@repo/core/application/delivery/types";
-import type { EventDraft } from "@repo/core/domain/common/event";
+import type {
+  DomainEventBase,
+  EventDraft,
+} from "@repo/core/domain/common/event";
+import type { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 
 /**
  * The canonical unit-of-work contract.
@@ -92,16 +96,31 @@ export type UpdateOperationInput = Readonly<{
  * Registration points shared by every DO class. Both write into the DO's
  * own tables inside the same `transactionSync` as the business write, so
  * a rollback unwinds them together with it.
+ *
+ * Both are bound to the roster their DO class is allowed to write:
+ * `TKind` to that class's `jobs.kind` union, `TEventType` to its
+ * `event.type` union. `TEventType` defaults to `never`, which makes a
+ * draft unconstructable and leaves the empty array as the only accepted
+ * argument — that is how a class whose enumerated event roster is empty
+ * says so in the type rather than by convention (`spec/async/index.md`).
  */
-export interface CommonUnitOfWorkContext<TKind extends string> {
+export interface CommonUnitOfWorkContext<
+  TKind extends string,
+  TEventType extends string = never,
+> {
   enqueueJob(input: EnqueueJobInput<TKind>): void;
-  enqueueEvent(drafts: readonly EventDraft[]): void;
+  enqueueEvent(
+    drafts: readonly EventDraft<DomainEventBase<TEventType>>[],
+  ): void;
 }
 
 /**
  * User Data DO context — the complete roster as of #51. Aggregate
  * repositories and the remaining non-aggregate stores are added by the
  * slices that own them (#10 / #64).
+ *
+ * Its event roster is empty and stays empty: `TEventType` is left at
+ * `never`, so `enqueueEvent` here accepts nothing but `[]`.
  */
 export interface UserDataUnitOfWorkContext
   extends CommonUnitOfWorkContext<UserDataJobKind> {
@@ -115,7 +134,10 @@ export interface UserDataUnitOfWorkContext
  * and token tables are #12, `credential_mappings` is #64).
  */
 export interface IdentityDirectoryUnitOfWorkContext
-  extends CommonUnitOfWorkContext<IdentityDirectoryJobKind> {}
+  extends CommonUnitOfWorkContext<
+    IdentityDirectoryJobKind,
+    typeof PASSWORD_RESET_REQUESTED
+  > {}
 
 export type UserDataUnitOfWorkProvider =
   UnitOfWorkProvider<UserDataUnitOfWorkContext>;

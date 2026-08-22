@@ -1,6 +1,10 @@
 import { runInDurableObject } from "cloudflare:test";
 import type { IdentityDirectoryUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
-import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
+import type { EventDraft } from "@repo/core/domain/common/event";
+import {
+  PASSWORD_RESET_REQUESTED,
+  type PasswordResetRequestedEvent,
+} from "@repo/core/domain/identity/passwordResetRequested";
 import { describe, expect, it } from "vitest";
 import { hasRunnableRows, nextAlarmTime, rearm } from "../alarmSchedule";
 import { initialiseBucket, nextBucket, seamOf } from "./helpers";
@@ -128,16 +132,14 @@ describe("whoever adds a runnable row arms the Alarm", () => {
       await state.storage.deleteAlarm();
       expect(await state.storage.getAlarm()).toBeNull();
 
+      const draft: EventDraft<PasswordResetRequestedEvent> = {
+        type: PASSWORD_RESET_REQUESTED,
+        payload: { tokenId: "t", mailKind: "password-reset" },
+        occurredAt: new Date(),
+        aggregateId: "agg",
+      };
       await seamOf<IdentityDirectoryUnitOfWorkContext>(instance).runUnitOfWork(
-        (ctx) =>
-          ctx.enqueueEvent([
-            {
-              type: PASSWORD_RESET_REQUESTED,
-              payload: { tokenId: "t", mailKind: "password-reset" },
-              occurredAt: new Date(),
-              aggregateId: "agg",
-            },
-          ]),
+        (ctx) => ctx.enqueueEvent([draft]),
       );
 
       expect(await state.storage.getAlarm()).not.toBeNull();

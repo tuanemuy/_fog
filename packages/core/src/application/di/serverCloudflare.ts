@@ -1,4 +1,5 @@
 import type { D1Database } from "@cloudflare/workers-types";
+import type { DurableObjectBindings } from "@repo/core/adapters/cloudflare/doStubs";
 import type { IdentityDirectoryDurableObject } from "@repo/core/adapters/cloudflare/identityDirectoryDurableObject";
 import type { UserDataDurableObject } from "@repo/core/adapters/cloudflare/userDataDurableObject";
 import { createConsoleMailSender } from "@repo/core/adapters/console/mailSender";
@@ -7,28 +8,43 @@ import { D1UnitOfWorkProvider } from "@repo/core/adapters/d1/unitOfWork";
 import { createHmacSessionCodec } from "@repo/core/adapters/webcrypto/hmacSessionCodec";
 import { createPbkdf2PasswordHasher } from "@repo/core/adapters/webcrypto/pbkdf2PasswordHasher";
 import { content } from "@repo/core/config";
+import type { MailSender } from "@repo/core/domain/identity/ports/mailSender";
 import { createDeliveryTuning, type DeliveryTuning } from "../delivery/tuning";
 import { SystemClock } from "../ports/clock";
 import { UuidV7Generator } from "../ports/idGenerator";
 import { ConsoleLogger } from "../ports/logger";
 import { type RequestSecrets, requireSessionSecret } from "./secrets";
-import type {
-  AppConfig,
-  QueueContainer,
-  RequestContainer,
-  SharedDeps,
-} from "./types";
+import type { AppConfig, RequestContainer, SharedDeps } from "./types";
 
 export {
   type ContainerStore,
   installContainerStore,
 } from "./containerStore";
-export type {
-  AppConfig,
-  QueueContainer,
-  RequestContainer,
-  SharedDeps,
-} from "./types";
+export type { AppConfig, RequestContainer, SharedDeps } from "./types";
+
+/**
+ * Container for the `queue()` handlers — the mail consumer and the DLQ
+ * handler, both hosted in the request Worker.
+ *
+ * It carries no repository and no unit of work: a consumer makes no
+ * business judgement, so there is no aggregate for it to mutate. What it
+ * needs is the Durable Object bindings (to call the send-materials RPC),
+ * the mail provider adapter, and the delivery tuning.
+ *
+ * There is deliberately no processed-events store on it. Idempotency is
+ * declared per consumer, and this one keeps no key at all.
+ *
+ * It lives in this composition root rather than in `di/types.ts` because
+ * `bindings` is a Cloudflare namespace type: the layer-neutral container
+ * module stays free of platform types, and only the entry point that
+ * already names the platform carries them.
+ */
+export type QueueContainer = SharedDeps &
+  Readonly<{
+    tuning: DeliveryTuning;
+    bindings: DurableObjectBindings;
+    mailSender: MailSender;
+  }>;
 
 /**
  * Request-path config: extends `AppConfig` (SSR head/meta) with the

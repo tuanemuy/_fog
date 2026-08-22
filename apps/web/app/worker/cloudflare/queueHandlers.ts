@@ -4,8 +4,23 @@ import {
   identityDirectoryStub,
 } from "@repo/core/adapters/cloudflare/doStubs";
 import type { OutboxQueueMessage } from "@repo/core/adapters/cloudflare/queueMessage";
-import type { QueueContainer } from "@repo/core/application/di/types";
+import type { QueueContainer } from "@repo/core/application/di/serverCloudflare";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
+import { isCodedError } from "@repo/core/lib/error";
+
+/**
+ * What a log may carry about a caught failure.
+ *
+ * The thrown value never reaches a log: a provider error's message can
+ * quote the request that produced it — the recipient and the raw token —
+ * and both are forbidden in a log by the hygiene rules in
+ * `spec/async/index.md`. A `CodedError`'s `code` is one of our own
+ * constants, so it carries nothing from the call it describes; anything
+ * else collapses to `null`.
+ */
+function loggableCause(error: unknown): string | null {
+  return isCodedError(error) ? error.code : null;
+}
 
 /**
  * The mail consumer.
@@ -29,9 +44,15 @@ import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordRes
  * to the DLQ — failures on the far side of the queue are not the emitting
  * DO's concern, and no ack is written back to it.
  *
- * Logs carry `event.id` and `type` and nothing more. The message as a
- * whole is never logged: it carries `owner_token`, which is a reusable
- * secret.
+ * **A type no consumer subscribes to is retried too.** Deploys run state
+ * Worker first, so the emitter can be ahead of this build and publish a
+ * type this build cannot route; retrying puts that message in the DLQ,
+ * where the two operator paths `spec/async/index.md` declares can still
+ * reach it. Acking would discard it against an at-least-once contract.
+ *
+ * Logs carry `event.id`, `type` and the projection above, and nothing
+ * more. The message as a whole is never logged: it carries `owner_token`,
+ * which is a reusable secret.
  */
 export async function handleEventsBatch(
   batch: MessageBatch<OutboxQueueMessage>,
@@ -41,16 +62,11 @@ export async function handleEventsBatch(
     const { eventId, type, routingKey, ownerToken } = message.body;
     try {
       if (type !== PASSWORD_RESET_REQUESTED) {
-        // The roster in `spec/async/index.md` has exactly one event type
-        // and one consumer. An unknown type means this build is older
-        // than the emitter; acking is right because retrying would never
-        // make this build understand it, and the DLQ is for consumer
-        // failures rather than for messages nobody subscribes to.
         deps.logger.warn("No consumer for queue message type", {
           eventId,
           type,
         });
-        message.ack();
+        message.retry();
         continue;
       }
 
@@ -73,7 +89,7 @@ export async function handleEventsBatch(
       deps.logger.error("Mail consumer failed", {
         eventId,
         type,
-        cause: error,
+        cause: loggableCause(error),
       });
       message.retry();
     }
@@ -85,15 +101,11 @@ export async function handleEventsBatch(
  *
  * **Nothing is forwarded.** DLQ messages are never sent to an external
  * monitoring or log-aggregation sink — that prohibition is the price of
- * carrying `owner_token` on the message at all, and lifting it would mean
- * amending the hygiene rules themselves.
+ * carrying `owner_token` on the message at all.
  *
- * **`attempts` is logged, and that is deliberate.** The allow-list
- * ("`event.id` and `type` are the most a log may carry") governs the
- * *items of the queue message*; `attempts` is delivery metadata supplied
- * by `MessageBatch` and is not an item of the message body, so it falls
- * outside that rule's scope. The message as a whole is still never
- * logged, and `owner_token` never is.
+ * `attempts` is delivery metadata supplied by `MessageBatch` rather than
+ * an item of the message body, so it sits outside the body's allow-list.
+ * The body as a whole is still never logged.
  */
 export function handleDlqBatch(
   batch: MessageBatch<OutboxQueueMessage>,
@@ -107,4 +119,30 @@ export function handleDlqBatch(
     });
     message.ack();
   }
+}
+
+const DLQ_QUEUE_SUFFIX = "-dlq";
+
+/**
+ * Routes one batch to the handler that owns its queue.
+ *
+ * The routing lives here rather than in the Worker entry so it can be
+ * driven by a test: the entry module pulls in the TanStack Start server
+ * entry, whose virtual modules do not resolve outside the app's own vite
+ * pipeline.
+ *
+ * Limit: the DLQ is recognised by the suffix its name is minted with
+ * (`${prefix}-events-dlq`). That this constant and the deployed queue
+ * name agree is a naming convention held in the wrangler config and in
+ * the Pulumi resources, and nothing in this module can check it.
+ */
+export async function handleQueueBatch(
+  batch: MessageBatch<OutboxQueueMessage>,
+  deps: QueueContainer,
+): Promise<void> {
+  if (batch.queue.endsWith(DLQ_QUEUE_SUFFIX)) {
+    handleDlqBatch(batch, deps);
+    return;
+  }
+  await handleEventsBatch(batch, deps);
 }

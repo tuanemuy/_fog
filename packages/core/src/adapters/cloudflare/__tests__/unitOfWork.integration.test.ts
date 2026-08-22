@@ -2,9 +2,14 @@ import { runInDurableObject } from "cloudflare:test";
 import { isConflictError } from "@repo/core/application/errors";
 import type {
   IdentityDirectoryUnitOfWorkContext,
+  IdentityDirectoryUnitOfWorkProvider,
   UserDataUnitOfWorkContext,
 } from "@repo/core/application/execution/unitOfWork";
-import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
+import type { EventDraft } from "@repo/core/domain/common/event";
+import {
+  PASSWORD_RESET_REQUESTED,
+  type PasswordResetRequestedEvent,
+} from "@repo/core/domain/identity/passwordResetRequested";
 import { describe, expect, it } from "vitest";
 import {
   countRows,
@@ -18,11 +23,30 @@ import {
 const OCCURRED_AT = new Date("2026-01-01T00:00:00.000Z");
 const SOON = new Date(Date.now() + 60_000);
 
-const draft = (tokenId: string) => ({
+// Annotated rather than inferred: the annotation is what makes the
+// domain's payload type the one place the field names are decided —
+// renaming `tokenId` there turns this red instead of leaving a draft that
+// silently no longer matches.
+const draft = (tokenId: string): EventDraft<PasswordResetRequestedEvent> => ({
   type: PASSWORD_RESET_REQUESTED,
-  payload: { tokenId, mailKind: "password-reset" as const },
+  payload: { tokenId, mailKind: "password-reset" },
   occurredAt: OCCURRED_AT,
   aggregateId: "window-key",
+});
+
+// The conditional return type on `run` is the entirety of "no `await`
+// inside a transaction": nothing at runtime turns an `async` callback
+// away, so widening the signature back to a promise-returning form would
+// leave every other test in the repository green. The callback below is
+// never invoked — what is under test is that the call does not compile.
+describe("the canonical `run` signature", () => {
+  it("type-rejects an `async` callback", () => {
+    const rejected = (provider: IdentityDirectoryUnitOfWorkProvider) => {
+      // @ts-expect-error An `async` callback must not type-check.
+      provider.run(async () => {});
+    };
+    expect(typeof rejected).toBe("function");
+  });
 });
 
 // Three points — business data, the FTS5 projection and the event row —

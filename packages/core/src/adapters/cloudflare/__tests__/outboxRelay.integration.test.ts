@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { createDeliveryTuning } from "@repo/core/application/delivery/tuning";
+import { SystemError, SystemErrorCode } from "@repo/core/application/errors";
 import type { Logger } from "@repo/core/application/ports/logger";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 import { describe, expect, it } from "vitest";
@@ -35,6 +36,12 @@ function recordingQueue(): EventsQueue & { sent: OutboxQueueMessage[] } {
   };
 }
 
+// A Queue binding's rejection carries whatever the platform wrote into
+// it, and a mail provider's would carry the rejected request itself. The
+// message here holds what the hygiene rule forbids persisting, so any
+// assertion below fails if the message is taken instead of the code.
+const SECRET_IN_MESSAGE = "to=victim@example.com token=raw-reset-token";
+
 /** Fails for the listed event ids and succeeds for everything else. */
 function partiallyFailingQueue(
   failing: ReadonlySet<string>,
@@ -43,7 +50,12 @@ function partiallyFailingQueue(
   return {
     sent,
     send: async (message) => {
-      if (failing.has(message.eventId)) throw new Error("binding unavailable");
+      if (failing.has(message.eventId)) {
+        throw new SystemError(
+          SystemErrorCode.ExternalApiError,
+          `binding unavailable: ${SECRET_IN_MESSAGE}`,
+        );
+      }
       sent.push(message);
     },
   };
@@ -312,7 +324,10 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
 
       const bad = rows(state.storage).find((row) => row.id === "bad");
       expect(bad?.status).toBe("quarantined");
-      expect(bad?.terminal_reason).toBe("binding unavailable");
+      // A quarantined row is kept until an operator acts, so the column
+      // takes the code and never the thrown message.
+      expect(bad?.terminal_reason).toBe("EXTERNAL_API_ERROR");
+      expect(bad?.terminal_reason).not.toContain("victim@example.com");
       expect(bad?.completed_at).toBe(NOW);
       expect(bad?.owner_token).not.toBeNull();
       expect(rows(state.storage).find((row) => row.id === "good")?.status).toBe(
@@ -363,6 +378,9 @@ describe("relay phases 2 and 3 — publish and finalize", () => {
         "eventId",
         "type",
       ]);
+      // `cause` is the projected label, not the thrown value: passing the
+      // error through would put the provider's message in the log.
+      expect(entry?.meta?.cause).toBe("EXTERNAL_API_ERROR");
     });
   });
 });

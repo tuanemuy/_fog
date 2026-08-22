@@ -1,7 +1,12 @@
-import type { DurableObjectBindings } from "@repo/core/adapters/cloudflare/doStubs";
-import type { MailSender } from "@repo/core/domain/identity/ports/mailSender";
+/**
+ * Layer-neutral container types, shared by every entry point.
+ *
+ * A container whose shape names a platform type belongs to that
+ * platform's composition root (`di/serverCloudflare.ts`), not here: this
+ * module is imported by presentation and application code alike, so a
+ * binding type leaking in would put a runtime dependency on all of them.
+ */
 import type { PasswordHasher } from "@repo/core/domain/identity/ports/passwordHasher";
-import type { DeliveryTuning } from "../delivery/tuning";
 import type { LegacyUnitOfWorkProvider } from "../execution/legacyUnitOfWork";
 import type { Clock } from "../ports/clock";
 import type { IdGenerator } from "../ports/idGenerator";
@@ -58,23 +63,4 @@ export type RequestContainer = SharedDeps &
     unitOfWorkProvider: LegacyUnitOfWorkProvider;
     passwordHasher: PasswordHasher;
     sessionCodec: SessionCodec;
-  }>;
-
-/**
- * Container for the `queue()` handlers — the mail consumer and the DLQ
- * handler, both hosted in the request Worker.
- *
- * It carries no repository and no unit of work: a consumer makes no
- * business judgement, so there is no aggregate for it to mutate. What it
- * needs is the Durable Object bindings (to call the send-materials RPC),
- * the mail provider adapter, and the delivery tuning.
- *
- * There is deliberately no processed-events store on it. Idempotency is
- * declared per consumer, and this one keeps no key at all.
- */
-export type QueueContainer = SharedDeps &
-  Readonly<{
-    tuning: DeliveryTuning;
-    bindings: DurableObjectBindings;
-    mailSender: MailSender;
   }>;

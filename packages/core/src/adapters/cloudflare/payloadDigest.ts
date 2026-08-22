@@ -3,40 +3,25 @@
  * `operations.payload_digest`.
  *
  * **No hash is applied — the column stores the canonical string itself.**
- * `crypto.subtle.digest` is asynchronous, and both writers run inside a
- * fully synchronous `transactionSync`; neither making the unit of work
- * asynchronous nor pushing the derivation onto the caller is acceptable,
- * so the derivation has to close synchronously. `spec/database/index.md`
- * only asks that a differing payload for the same key be detected, and
- * says nothing about cryptographic strength.
+ * `crypto.subtle.digest` is asynchronous and both writers run inside a
+ * fully synchronous `transactionSync`, so the derivation has to close
+ * synchronously; `spec/database/index.md` asks only that a differing
+ * payload for the same key be detected, and says nothing about
+ * cryptographic strength. The price is one extra copy of the payload,
+ * counted against the DO's 10 GB cap, and — for `jobs`, which binds
+ * `payload` and `payload_digest` in one INSERT — a statement of twice the
+ * size, so the ceiling that breaks first there is 100 KB per statement
+ * rather than 2 MB per row. (`.thread/51/adr.md` ADR-013.)
  *
  * Normalisation: object keys sorted ascending by Unicode code point,
  * recursively; array order preserved; keys whose value is `undefined`
  * dropped (`JSON.stringify` drops them anyway, and doing it explicitly
  * keeps the rule readable).
  *
- * **Consequence 1 — no collisions exist.** Because the column holds the
- * canonical form itself rather than a digest of it, the failure mode a
- * non-cryptographic hash would have ("a difference is missed, so no
- * `ConflictError` is raised") cannot occur.
- *
- * **Consequence 2 — the price is paid in storage,** which counts against
- * the DO's 10 GB cap. A `jobs` row is heavier by one copy of its payload.
- * Payloads are small values such as target locators and carry neither PII
- * nor a secret, so this adds no new exposure surface.
- *
- * **The effect on statement size is asymmetric between the two tables.**
- * `jobs` binds `payload` and `payload_digest` in the same INSERT, so one
- * statement doubles in size and the ceiling that breaks first is the
- * 100 KB per statement limit, not the 2 MB per row limit. `operations`
- * has no `payload` column and binds only the digest, so nothing doubles —
- * but the canonical form stays for the whole life of the row.
- *
- * **The scopes differ too.** For `jobs` the comparison applies only to
- * the runnable set (`status IN ('pending','running')`); the column
- * definition of `operations.payload_digest` carries no state qualifier,
- * so "a different payload for the same `operation_id` is a
- * `ConflictError`" holds for the whole life of that row.
+ * The scope of the comparison is the caller's, and the two differ: `jobs`
+ * compares only within the runnable set (`status IN ('pending','running')`),
+ * while `operations.payload_digest` carries no state qualifier and holds
+ * for the whole life of the row.
  */
 export function canonicalPayloadDigest(value: unknown): string {
   return JSON.stringify(canonicalize(value));

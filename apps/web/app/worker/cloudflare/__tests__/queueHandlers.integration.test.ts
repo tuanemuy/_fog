@@ -6,12 +6,17 @@ import {
 } from "cloudflare:test";
 import type { OutboxQueueMessage } from "@repo/core/adapters/cloudflare/queueMessage";
 import { createDeliveryTuning } from "@repo/core/application/delivery/tuning";
-import type { QueueContainer } from "@repo/core/application/di/types";
+import type { SendMailMaterials } from "@repo/core/application/delivery/types";
+import type { QueueContainer } from "@repo/core/application/di/serverCloudflare";
 import type { Logger, LogMeta } from "@repo/core/application/ports/logger";
 import { PASSWORD_RESET_REQUESTED } from "@repo/core/domain/identity/passwordResetRequested";
 import type { MailSender } from "@repo/core/domain/identity/ports/mailSender";
-import { describe, expect, it } from "vitest";
-import { handleDlqBatch, handleEventsBatch } from "../queueHandlers";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  handleDlqBatch,
+  handleEventsBatch,
+  handleQueueBatch,
+} from "../queueHandlers";
 
 const EVENTS_QUEUE = "tanstack-start-template-events";
 const DLQ_QUEUE = "tanstack-start-template-events-dlq";
@@ -37,6 +42,31 @@ function mailSender(): MailSender & { calls: unknown[][] } {
   };
 }
 
+type DirectoryBinding = QueueContainer["bindings"]["IDENTITY_DIRECTORY"];
+
+/**
+ * A directory namespace whose stub answers the send-materials RPC with a
+ * fixed envelope. It stands in for the Durable Object so that what this
+ * suite measures is the consumer's own hand-off — the three items of the
+ * response reaching `sendPasswordResetMail` in that order.
+ */
+function directoryAnswering(materials: SendMailMaterials): DirectoryBinding {
+  return {
+    idFromName: (name: string) => name,
+    get: () => ({
+      getResetMailMaterials: async () => ({ ok: true, value: materials }),
+    }),
+  } as unknown as DirectoryBinding;
+}
+
+function unreachableDirectory(): DirectoryBinding {
+  return {
+    idFromName: () => {
+      throw new Error("namespace unavailable");
+    },
+  } as unknown as DirectoryBinding;
+}
+
 function container(overrides: Partial<QueueContainer> = {}): QueueContainer {
   return {
     clock: { now: () => new Date() },
@@ -52,6 +82,12 @@ function container(overrides: Partial<QueueContainer> = {}): QueueContainer {
   };
 }
 
+const calls = (deps: QueueContainer): unknown[][] =>
+  (deps.mailSender as unknown as { calls: unknown[][] }).calls;
+
+const entries = (deps: QueueContainer): LogEntry[] =>
+  (deps.logger as unknown as { entries: LogEntry[] }).entries;
+
 const message = (
   overrides: Partial<OutboxQueueMessage> = {},
 ): OutboxQueueMessage => ({
@@ -63,23 +99,56 @@ const message = (
   ...overrides,
 });
 
+const batchOf = (queue: string, body: OutboxQueueMessage) =>
+  createMessageBatch<OutboxQueueMessage>(queue, [
+    { id: "m1", timestamp: new Date(), attempts: 1, body },
+  ]);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("mail consumer", () => {
   // The bucket answers `nothing-to-send` because #51 has no material
   // source; the consumer's contract is to ack either way, since
   // `nothing-to-send` is not a failure.
   it("acks a message the bucket answers `nothing-to-send` for, without calling the provider", async () => {
     const deps = container();
-    const batch = createMessageBatch<OutboxQueueMessage>(EVENTS_QUEUE, [
-      { id: "m1", timestamp: new Date(), attempts: 1, body: message() },
-    ]);
+    const batch = batchOf(EVENTS_QUEUE, message());
 
     await handleEventsBatch(batch, deps);
 
     const result = await getQueueResult(batch, createExecutionContext());
     expect(result.outcome).toBe("ok");
     expect(result.retryMessages).toEqual([]);
+    expect(calls(deps)).toEqual([]);
+  });
+
+  // The consumer derives no idempotency key and holds no derivation key:
+  // the three items of the `send` response are handed to the provider as
+  // they arrived, in that order.
+  it("passes the recipient, the raw token and the derived key from the `send` response to the provider", async () => {
+    const materials = {
+      kind: "send",
+      to: "someone@example.com",
+      resetToken: "raw-reset-token",
+      providerIdempotencyKey: "derived-key",
+    } as const satisfies SendMailMaterials;
+    const deps = container({
+      bindings: {
+        USER_DATA: env.USER_DATA,
+        IDENTITY_DIRECTORY: directoryAnswering(materials),
+      },
+    });
+    const batch = batchOf(EVENTS_QUEUE, message());
+
+    await handleEventsBatch(batch, deps);
+
+    expect(calls(deps)).toEqual([
+      [materials.to, materials.resetToken, materials.providerIdempotencyKey],
+    ]);
     expect(
-      (deps.mailSender as unknown as { calls: unknown[][] }).calls,
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
     ).toEqual([]);
   });
 
@@ -90,16 +159,10 @@ describe("mail consumer", () => {
     const deps = container({
       bindings: {
         USER_DATA: env.USER_DATA,
-        IDENTITY_DIRECTORY: {
-          idFromName: () => {
-            throw new Error("namespace unavailable");
-          },
-        } as unknown as QueueContainer["bindings"]["IDENTITY_DIRECTORY"],
+        IDENTITY_DIRECTORY: unreachableDirectory(),
       },
     });
-    const batch = createMessageBatch<OutboxQueueMessage>(EVENTS_QUEUE, [
-      { id: "m1", timestamp: new Date(), attempts: 1, body: message() },
-    ]);
+    const batch = batchOf(EVENTS_QUEUE, message());
 
     await expect(handleEventsBatch(batch, deps)).resolves.toBeUndefined();
 
@@ -107,71 +170,61 @@ describe("mail consumer", () => {
     expect(result.retryMessages).toEqual([{ msgId: "m1" }]);
   });
 
-  it("acks a type no consumer subscribes to instead of retrying it forever", async () => {
+  // Deploys run the state Worker first, so the emitter can publish a type
+  // this build cannot route. Retrying carries it to the DLQ instead of
+  // discarding it, which is the disposition every other failure here has.
+  it("retries a type no consumer subscribes to so that it reaches the DLQ", async () => {
     const deps = container();
-    const batch = createMessageBatch<OutboxQueueMessage>(EVENTS_QUEUE, [
-      {
-        id: "m1",
-        timestamp: new Date(),
-        attempts: 1,
-        body: message({ type: "unknown" }),
-      },
-    ]);
+    const batch = batchOf(EVENTS_QUEUE, message({ type: "unknown" }));
 
     await handleEventsBatch(batch, deps);
 
     expect(
       (await getQueueResult(batch, createExecutionContext())).retryMessages,
-    ).toEqual([]);
+    ).toEqual([{ msgId: "m1" }]);
+    expect(calls(deps)).toEqual([]);
   });
 
-  // The allow-list is `event.id` and `type`. The message as a whole never
-  // goes to a log, because it carries `owner_token` — a reusable secret.
-  it("never logs the owner token", async () => {
-    const logger = recordingLogger();
+  // The allow-list is `event.id`, `type` and the projected cause. The
+  // caught error is never passed through, so a provider error quoting the
+  // recipient or the raw token cannot reach a log through it.
+  it("logs a projected cause and never the owner token", async () => {
     const deps = container({
-      logger,
       bindings: {
         USER_DATA: env.USER_DATA,
-        IDENTITY_DIRECTORY: {
-          idFromName: () => {
-            throw new Error("namespace unavailable");
-          },
-        } as unknown as QueueContainer["bindings"]["IDENTITY_DIRECTORY"],
+        IDENTITY_DIRECTORY: unreachableDirectory(),
       },
     });
-    const batch = createMessageBatch<OutboxQueueMessage>(EVENTS_QUEUE, [
-      { id: "m1", timestamp: new Date(), attempts: 1, body: message() },
-    ]);
+    const batch = batchOf(EVENTS_QUEUE, message());
 
     await handleEventsBatch(batch, deps);
 
-    expect(logger.entries.length).toBeGreaterThan(0);
-    for (const entry of logger.entries) {
+    expect(entries(deps).length).toBeGreaterThan(0);
+    for (const entry of entries(deps)) {
       expect(Object.keys(entry.meta).sort()).toEqual([
         "cause",
         "eventId",
         "type",
       ]);
-      expect(JSON.stringify(entry.meta.cause)).not.toContain(OWNER_TOKEN);
+      expect(
+        entry.meta.cause === null || typeof entry.meta.cause === "string",
+      ).toBe(true);
+      expect(JSON.stringify(entry.meta)).not.toContain(OWNER_TOKEN);
     }
   });
 });
 
 describe("DLQ handler", () => {
   it("records the event id, type and attempt count, then acks", async () => {
-    const logger = recordingLogger();
-    const deps = container({ logger });
-    const batch = createMessageBatch<OutboxQueueMessage>(DLQ_QUEUE, [
-      { id: "m1", timestamp: new Date(), attempts: 1, body: message() },
-    ]);
+    const deps = container();
+    const batch = batchOf(DLQ_QUEUE, message());
 
     handleDlqBatch(batch, deps);
 
     expect(
       (await getQueueResult(batch, createExecutionContext())).retryMessages,
     ).toEqual([]);
-    const entry = logger.entries[0];
+    const entry = entries(deps)[0];
     // `attempts` is delivery metadata on the batch, not an item of the
     // message body, so it falls outside the message allow-list. The body
     // itself is still never logged.
@@ -186,8 +239,56 @@ describe("DLQ handler", () => {
   // Forwarding a DLQ message to an external monitoring or log-aggregation
   // sink is prohibited outright — that is the price of carrying
   // `owner_token` on the message at all.
-  it("forwards nothing", () => {
-    const source = handleDlqBatch.toString();
-    expect(source).not.toMatch(/fetch\s*\(/);
+  //
+  // Limit: this covers the ways a message could leave the isolate from
+  // inside the handler — any `fetch`, wherever in the call it is made,
+  // and the one injected dependency that talks to a provider. A logger
+  // implementation that forwards on its own is out of reach here, because
+  // the handler is given the logger rather than choosing it.
+  it("makes no outbound call: no fetch, and no provider call", () => {
+    const fetchSpy = vi.fn(() => Promise.resolve(new Response(null)));
+    vi.stubGlobal("fetch", fetchSpy);
+    const deps = container();
+
+    handleDlqBatch(batchOf(DLQ_QUEUE, message()), deps);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(calls(deps)).toEqual([]);
+    expect(entries(deps).map((entry) => entry.message)).toEqual([
+      "Queue message reached the dead-letter queue",
+    ]);
+  });
+});
+
+// The Worker entry does nothing but build the container and delegate, so
+// this is the branch itself: the same body reaches a different handler
+// depending only on the queue it arrived on.
+describe("queue routing", () => {
+  it("sends a batch from the events queue to the mail consumer", async () => {
+    const deps = container();
+    const batch = batchOf(EVENTS_QUEUE, message({ type: "unknown" }));
+
+    await handleQueueBatch(batch, deps);
+
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
+    ).toEqual([{ msgId: "m1" }]);
+    expect(entries(deps).map((entry) => entry.message)).toEqual([
+      "No consumer for queue message type",
+    ]);
+  });
+
+  it("sends a batch from the dead-letter queue to the DLQ handler", async () => {
+    const deps = container();
+    const batch = batchOf(DLQ_QUEUE, message({ type: "unknown" }));
+
+    await handleQueueBatch(batch, deps);
+
+    expect(
+      (await getQueueResult(batch, createExecutionContext())).retryMessages,
+    ).toEqual([]);
+    expect(entries(deps).map((entry) => entry.message)).toEqual([
+      "Queue message reached the dead-letter queue",
+    ]);
   });
 });

@@ -20,6 +20,15 @@
 #   DIRECTORY_ROUTING_SECRET   — request Worker (canonical → full-length HMAC)
 #   PROVIDER_IDEMPOTENCY_KEY   — state Worker (never leaves the Durable Object)
 #
+# **Locally the split does not hold.** Both wrangler configs sit in this
+# same directory and `.dev.vars` is resolved against the config's
+# directory, so every entry of this file is handed to both Workers —
+# measured with `wrangler dev -c wrangler.toml -c wrangler.state.toml`,
+# where the state Worker receives `SESSION_SECRET` and
+# `DIRECTORY_ROUTING_SECRET` as well. The ownership above is what holds
+# from staging onward, where each secret is installed with
+# `wrangler secret put --config` against one Worker's config only.
+#
 # **This table is not the complete roster of secrets.** Of the three keys
 # that never leave a Durable Object, the reset-token derivation key has
 # its ownership declared by the password-reset slice (#12) and the mail

@@ -9,12 +9,24 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
  * minima — or `null` when both runnable sets are empty.
  *
  * **The four are issued as four statements on purpose.** Each one is a
- * leading-column equality plus the minimum of the next column on an index
- * that already exists, so each resolves as a seek. Issuing
+ * leading-column equality plus the minimum of the next column, so each is
+ * confined to the rows of a single `status`. Issuing
  * `min(max(next_run_at, lease_until))` as a single statement would need an
  * index keyed on that expression, which does not exist, so it would scan
- * the whole runnable set on every wake-up at a cost proportional to the
- * backlog.
+ * both runnable sets together on every wake-up.
+ *
+ * **Limit: none of the four is a seek to the minimum.** Measured with
+ * `EXPLAIN QUERY PLAN` on SQLite 3.51 against the three indexes
+ * `spec/database/index.md` declares per table, the planner does not infer
+ * that `status = 'pending'` implies the partial predicate of
+ * `*_runnable_idx` (`status IN ('pending','running')`), so it answers all
+ * four from `*_completed_idx (status, completed_at)` — a seek to the
+ * status group followed by a scan of it. The leased minima would resolve
+ * as a covering scan of `*_lease_idx` were `*_completed_idx` absent, and
+ * the `pending` minima would have no index at all. Each statement is
+ * therefore proportional to the size of one status group rather than
+ * constant, and `rearm()` runs on every wake-up and after every write that
+ * adds a runnable row.
  *
  * **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS
  * requires the lease to have expired, so a DO left holding nothing but

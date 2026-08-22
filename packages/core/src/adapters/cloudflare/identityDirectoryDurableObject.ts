@@ -7,6 +7,7 @@ import type { IdentityDirectoryUnitOfWorkContext } from "@repo/core/application/
 import { SystemClock } from "@repo/core/application/ports/clock";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
+import type { PasswordResetRequestedPayload } from "@repo/core/domain/identity/passwordResetRequested";
 import {
   AsyncWorkDurableObject,
   type StateWorkerEnv,
@@ -69,6 +70,27 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
   }
 
   /**
+   * Read at the head of the send-materials entry, before the row and the
+   * material are looked at.
+   *
+   * A missing secret is a deployment fault rather than a "there was
+   * nothing to send" answer, so it is not folded into the empty branch.
+   * Deciding it any later would make the *kind* of the response depend on
+   * whether an address is registered, which is the enumeration oracle the
+   * single empty branch exists to prevent.
+   */
+  private requireDerivationKey(): string {
+    const derivationKey = this.env.PROVIDER_IDEMPOTENCY_KEY;
+    if (derivationKey === undefined || derivationKey.length === 0) {
+      throw new SystemError(
+        SystemErrorCode.ConfigurationError,
+        "PROVIDER_IDEMPOTENCY_KEY is not configured for this Durable Object",
+      );
+    }
+    return derivationKey;
+  }
+
+  /**
    * The send-materials RPC.
    *
    * **Two arguments and that is all of them** — `event.id` and
@@ -105,6 +127,7 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
   ): Promise<RpcEnvelope<SendMailMaterials>> {
     return this.envelope(async () => {
       await this.enterRpc();
+      const derivationKey = this.requireDerivationKey();
 
       if (
         typeof eventId !== "string" ||
@@ -135,18 +158,6 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
       const material = this.materialSource.resolve(tokenId);
       if (material === null) return NOTHING_TO_SEND;
 
-      const derivationKey = this.env.PROVIDER_IDEMPOTENCY_KEY;
-      if (derivationKey === undefined || derivationKey.length === 0) {
-        // Not `nothing-to-send`: a missing secret is a deployment fault,
-        // not a "there was nothing to send" answer, and collapsing the
-        // two would make a misconfigured bucket look like a bucket with
-        // no registered addresses.
-        throw new SystemError(
-          SystemErrorCode.ConfigurationError,
-          "PROVIDER_IDEMPOTENCY_KEY is not configured for this Durable Object",
-        );
-      }
-
       return {
         kind: "send",
         to: material.to,
@@ -160,10 +171,15 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
   }
 }
 
+// The key is taken from the domain payload type rather than written as a
+// literal, so renaming the field there fails to compile here instead of
+// silently turning every `send` into `nothing-to-send`.
+const TOKEN_ID_KEY = "tokenId" satisfies keyof PasswordResetRequestedPayload;
+
 function readTokenId(payload: string): string | null {
   const parsed: unknown = JSON.parse(payload);
   if (parsed === null || typeof parsed !== "object") return null;
-  const tokenId = (parsed as Record<string, unknown>).tokenId;
+  const tokenId = (parsed as Record<string, unknown>)[TOKEN_ID_KEY];
   return typeof tokenId === "string" && tokenId.length > 0 ? tokenId : null;
 }
 

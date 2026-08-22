@@ -1,3 +1,5 @@
+import { isCodedError } from "@repo/core/lib/error";
+
 /**
  * Describes one of the two tables the Alarm multiplexes so the runner
  * logic can be shared between them.
@@ -56,6 +58,35 @@ export const OUTBOX_TABLE: RowTableDescriptor = {
 
 export type ClaimedRow<TRow> = Readonly<{ row: TRow; ownerToken: string }>;
 
+const FAILURE_LABEL_MAX_LENGTH = 120;
+
+/**
+ * The one shape a thrown value takes when it reaches `terminal_reason` or
+ * a runner's log.
+ *
+ * Both destinations are named by the hygiene rule in
+ * `spec/async/index.md` — neither PII nor a reusable secret goes into a
+ * log or a `terminalReason` — and a `poison` / `quarantined` row is
+ * retained until an operator acts, so whatever lands there lands there for
+ * good. An error's `message` is written by whoever threw it: a mail
+ * provider's SDK routinely puts the rejected request in it, which is the
+ * recipient and the raw token. It is therefore never taken.
+ *
+ * What is taken is code-owned: a `CodedError`'s `code`, otherwise the
+ * error's constructor name, otherwise `fallback`. The length cap holds the
+ * rule even if a `code` is ever built from something wider than the closed
+ * vocabularies of today.
+ */
+export function failureLabel(error: unknown, fallback: string): string {
+  const label = isCodedError(error)
+    ? error.code
+    : error instanceof Error
+      ? error.name
+      : null;
+  const chosen = label === null || label.length === 0 ? fallback : label;
+  return chosen.slice(0, FAILURE_LABEL_MAX_LENGTH);
+}
+
 /**
  * Mints one claim token: 128 bits from a CSPRNG, hex-encoded.
  *
@@ -93,8 +124,8 @@ export type ClaimOptions = Readonly<{
  * of every lease-expired leased row; while `pending` rows keep arriving,
  * the rows left behind by a DO reset would starve at the back forever.
  * The cost of that sort is accepted because the ordering is what prevents
- * the starvation — the opposite trade-off from the Alarm re-arm, which
- * was decomposed precisely to avoid a scan.
+ * the starvation — the opposite trade-off from the Alarm re-arm, which was
+ * decomposed to keep each statement inside a single `status` group.
  *
  * `UPDATE ... LIMIT` is not used: it needs a SQLite build compiled with
  * `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`, which the DO's SQLite does not
@@ -138,6 +169,8 @@ export function claimRows<TRow extends Record<string, SqlStorageValue>>(
         descriptor.leasedStatus,
         options.now,
       );
+      // `rowsWritten` bills index writes too, so it is not a row count.
+      // Only "zero ⟺ nothing matched" is relied on here.
       if (cursor.rowsWritten === 0) continue;
       claimed.push({ row, ownerToken });
     }
@@ -254,14 +287,18 @@ export function finalizeRow(
  * `DELETE ... LIMIT` is avoided for the same build-flag reason as
  * `UPDATE ... LIMIT`; the subquery's `LIMIT` consumes no bind parameter
  * per row, so the 100-parameter ceiling is not in play.
+ *
+ * **Nothing is returned.** The only count on offer is `rowsWritten`, which
+ * bills index writes as well as row deletions, so it is not the number of
+ * rows deleted and would be read as one the moment it were returned.
  */
 export function pruneCompleted(
   sql: SqlStorage,
   descriptor: RowTableDescriptor,
   completedBefore: number,
   limit: number,
-): number {
-  const cursor = sql.exec(
+): void {
+  sql.exec(
     `DELETE FROM ${descriptor.table}
      WHERE ${descriptor.keyColumn} IN (
        SELECT ${descriptor.keyColumn} FROM ${descriptor.table}
@@ -272,5 +309,4 @@ export function pruneCompleted(
     completedBefore,
     limit,
   );
-  return cursor.rowsWritten;
 }

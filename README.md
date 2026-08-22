@@ -36,7 +36,7 @@ apps/
    │  ├─ routes/       # TanStack Router (file-based)
    │  ├─ components/
    │  ├─ styles/
-   │  ├─ worker/       # background-worker entries (relay / consumer / pruner / dlq)
+   │  ├─ worker/       # state Worker entry (owns the DO classes) + the request Worker's queue handlers
    │  └─ server.cloudflare.ts  # server fetch entry
    └─ scripts/         # render-wrangler.ts (renders wrangler.<stage>.toml from its .tpl)
 infra/                # cloudflare (Pulumi)
@@ -48,7 +48,7 @@ For the deeper rationale, see [`CLAUDE.md`](CLAUDE.md), [`docs/backend_implement
 
 ## Reference runtime
 
-The template targets **Cloudflare Workers + D1 + Queues** — multi-worker, edge-distributed, managed queues. The main app runs in the top-level Worker; outbox publish, queue consumption, daily pruning, and DLQ surfacing each ship as a sibling Worker.
+The template targets **Cloudflare Workers + per-user SQLite-backed Durable Objects + Queues**. Two Workers ship: a **request Worker** that serves HTTP, does the CPU-bound work, and hosts the queue consumers and the DLQ handler in its `queue()` handler, and a **state Worker** that owns the Durable Object classes. Outbox rows live in the Durable Object that emitted them, and the relay runs inside that DO's `alarm()` — it has no Worker of its own. D1 carries the legacy `users` path only.
 
 To target a different runtime (Bun, Fly Machines, etc.), add a new adapter group under `packages/core/src/adapters/{provider}/` and a paired entry point — the inward layers stay put.
 
@@ -76,7 +76,7 @@ For a production build:
 pnpm build
 ```
 
-The build output cannot be run locally yet — both `pnpm start` (`wrangler dev`) and `pnpm preview` fail to boot ([#40](https://github.com/tuanemuy/fog/issues/40)); see [Development commands](#development-commands) for the cause. `pnpm dev` is the only way to run the app locally; deploying to a stage is not a workaround either, since #40 expects the deployed top-level Worker to hit the same failure.
+`pnpm preview` runs that output locally on workerd: the top page responds, and `/__diagnostics/schema-version` makes one round trip from the request Worker into a Durable Object, which is what proves the cross-Worker binding is actually wired. `pnpm start` (`wrangler dev`) is the one local path that does not boot — see [Development commands](#development-commands) for the cause.
 
 See [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md) for deployment, secrets, queues, and per-stage D1 management.
 
@@ -90,8 +90,8 @@ pnpm build                       # alias of pnpm build:cf
 pnpm build:cf
 
 pnpm start                       # alias of pnpm start:cf
-pnpm start:cf                    # wrangler dev (top-level Worker) — currently fails to boot, see below
-pnpm preview                     # vite preview (serves the build output) — fails to boot for the same reason
+pnpm start:cf                    # wrangler dev (both Workers) — currently fails to boot, see below
+pnpm preview                     # vite preview (serves the build output)
 
 pnpm typecheck                   # tsgo (@typescript/native-preview)
 pnpm lint                        # Biome lint
@@ -104,7 +104,7 @@ pnpm test:unit                   # Vitest (unit)
 pnpm test:integration            # integration suites
 ```
 
-**`pnpm start` does not work today** ([#40](https://github.com/tuanemuy/fog/issues/40)). `wrangler dev` bundles the Worker successfully, but workerd refuses to start it: `packages/core/src/application/workers/eventRelayWorker.ts` calls `crypto.randomUUID()` at module scope, and workerd disallows generating random values outside a handler. The top-level Worker reaches that module through `server.cloudflare.ts → application/di/serverCloudflare.ts → application/di/env.ts → application/workers/eventRelayWorker.ts` (`env.ts` value-imports the `DEFAULT_*` tuning constants from it). `pnpm preview` fails identically for the same reason, so **`pnpm dev` is the only way to run the app locally** — Vite evaluates modules inside the request handler, where the restriction does not apply. `pnpm build` itself is unaffected.
+**`pnpm start` does not work today.** `wrangler dev -c wrangler.toml -c wrangler.state.toml` loads both configs and recognises both Workers' bindings, but bundling the request Worker fails: `wrangler` cannot resolve the TanStack Start virtual modules `#tanstack-start-entry`, `#tanstack-router-entry` and `tanstack-start-manifest:v`, which only the Vite plugin supplies. The single-config `wrangler dev -c wrangler.toml` fails on the same three, and the state Worker alone (`wrangler dev -c wrangler.state.toml`) starts fine, so this is about running `wrangler dev` against the source entry and not about the two-Worker layout. `pnpm dev`, `pnpm preview` and `pnpm build` all go through Vite and are unaffected.
 
 Recommended routine after changes:
 

@@ -6,10 +6,13 @@ import type { Logger } from "@repo/core/application/ports/logger";
 import type { OutboxQueueMessage } from "./queueMessage";
 import {
   claimRows,
+  failureLabel,
   finalizeRow,
   OUTBOX_TABLE,
   releaseWithBackoff,
 } from "./rowRunner";
+
+const PUBLISH_FAILED = "Publish failed";
 
 export type OutboxRow = Readonly<{
   id: string;
@@ -55,26 +58,14 @@ export type RelayPassOptions = Readonly<{
  * and published again.
  *
  * **Phase 2 publishes row by row with `send()`; `sendBatch` is not used.**
- * `sendBatch` is all-or-nothing, so one message that trips a limit fails
- * the whole batch and advances `attempt` on every row claimed in that
- * wake-up — which makes the per-row failure isolation the spec requires
- * ("backoff is per row, and one failure does not stop the other
- * deliveries of the same wake-up") structurally unreachable.
- * Sub-batching only shrinks the blast radius without removing it. The
- * relay's count limit already bounds the pass, so N round trips are
- * accepted.
- *
- * **No dedicated terminal branch exists for the per-message size limit**
- * (128,000 bytes). What would be measured is the serialized size of the
- * assembled message, not the length of the row's `payload` — and
- * `outbox_events.payload` is held inside 100 KB per statement and 2 MB
- * per row, with `enqueueEvent` as its only write path, so no row produced
- * by the normal path can assemble a message that reaches the ceiling.
- * Were one to, the `send()` failure is absorbed by per-row backoff and,
- * past the attempt limit, by `quarantined` — the one transition into
- * quarantine the spec declares. Adding a terminal transition that does
- * not advance `attempt` would put a state in the implementation that the
- * spec's state machine does not have.
+ * `sendBatch` is all-or-nothing, so one message that trips a limit would
+ * advance `attempt` on every row claimed in that wake-up, and the per-row
+ * failure isolation the spec requires becomes unreachable. The relay's
+ * count limit already bounds the pass, so N round trips are accepted.
+ * There is likewise no terminal branch for the per-message size limit: no
+ * row the normal write path produces can assemble a message that reaches
+ * it, and per-row backoff into `quarantined` absorbs one that did.
+ * (`.thread/51/adr.md` ADR-012 carries both arguments in full.)
  *
  * Per row, failures are caught: one row that cannot be published must not
  * stop the other deliveries and must not escape `alarm()`.
@@ -114,11 +105,12 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
       });
     } catch (error) {
       // The allow-list for logs is `event.id` and `type`. The message as
-      // a whole never goes to a log, and `owner_token` never does.
+      // a whole never goes to a log, and `owner_token` never does; the
+      // failure itself goes through `failureLabel`.
       logger.error("Outbox publish failed", {
         eventId: row.id,
         type: row.type,
-        cause: error,
+        cause: failureLabel(error, PUBLISH_FAILED),
       });
       try {
         storage.transactionSync(() => {
@@ -128,7 +120,7 @@ export async function runRelayPass(options: RelayPassOptions): Promise<void> {
         logger.error("Failed to record outbox publish failure", {
           eventId: row.id,
           type: row.type,
-          cause: bookkeepingError,
+          cause: failureLabel(bookkeepingError, "Bookkeeping failed"),
         });
       }
     }
@@ -167,8 +159,6 @@ function applyPublishFailure(
     ownerToken,
     "failed",
     now,
-    // Operators read this column, so it carries neither PII nor a
-    // reusable secret — the error's message and nothing else.
-    error instanceof Error ? error.message : "Publish failed",
+    failureLabel(error, PUBLISH_FAILED),
   );
 }

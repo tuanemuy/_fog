@@ -34,10 +34,8 @@ export interface ResetMailMaterialSource {
 }
 
 /**
- * The production source until #12 lands: no table exists to resolve
- * against, so every lookup is "nothing to send". This is a real
- * implementation of the contract, not a stub with a TODO — with no token
- * table there is genuinely no material.
+ * The production source until the reset tables land (#12): there is no
+ * table to resolve against, so every lookup answers "nothing to send".
  */
 export const EmptyResetMailMaterialSource: ResetMailMaterialSource = {
   resolve: () => null,
@@ -54,7 +52,7 @@ export const EmptyResetMailMaterialSource: ResetMailMaterialSource = {
  * event produce the same key, which is how the provider suppresses the
  * duplicate.
  *
- * It is not a column on any table — nobody would read it there.
+ * It is a column on no table (`spec/async/index.md`).
  */
 export async function deriveProviderIdempotencyKey(
   derivationKey: string,

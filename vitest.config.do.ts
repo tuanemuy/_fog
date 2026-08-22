@@ -34,6 +34,14 @@ export default defineConfig({
         },
         // Mirrors the request Worker's config so the disposition of a
         // batch in tests matches what real queues would produce.
+        //
+        // The values are literals rather than reads of
+        // `DELIVERY_TUNING_DEFAULTS`: Vitest loads this config through
+        // Node's strip-only TypeScript support, which rejects the
+        // parameter properties `CodedError` uses, so importing the
+        // tuning module here fails to load at all. `wranglerConfig.test.ts`
+        // parses this block instead and pins every value below against
+        // the declared tuning and the wrangler config.
         queueConsumers: {
           "tanstack-start-template-events": {
             maxBatchSize: 25,

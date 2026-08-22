@@ -118,6 +118,11 @@ export type SerializedRpcError = SerializedErrorBase & { kind: string };
  * returns `toSerialized()`; the calling adapter additionally translates
  * platform failures raised by the stub call itself, which never enter
  * the envelope at all.
+ *
+ * It stays in the application layer — unlike the Queue message, which is
+ * an adapter type — because the envelope is the repository-wide rule for
+ * carrying an error across a process boundary and names no platform type
+ * of its own; the boundary above is only where it is used first.
  */
 export type RpcEnvelope<T> =
   | Readonly<{ ok: true; value: T }>

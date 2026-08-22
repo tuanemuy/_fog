@@ -6,6 +6,7 @@ import type { JobKind } from "@repo/core/application/delivery/types";
 import type { Logger } from "@repo/core/application/ports/logger";
 import {
   claimRows,
+  failureLabel,
   finalizeRow,
   JOBS_TABLE,
   OUTBOX_TABLE,
@@ -145,7 +146,7 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
       logger.error("Job execution failed", {
         kind: row.kind,
         operationKey: row.operation_key,
-        cause: error,
+        cause: failureLabel(error, "Job failed"),
       });
       try {
         storage.transactionSync(() => {
@@ -165,7 +166,7 @@ export async function runJobsPass(options: JobPassOptions): Promise<void> {
         logger.error("Failed to record job failure", {
           kind: row.kind,
           operationKey: row.operation_key,
-          cause: bookkeepingError,
+          cause: failureLabel(bookkeepingError, "Bookkeeping failed"),
         });
       }
     }
@@ -242,7 +243,7 @@ function applyJobFailure(
     return;
   }
 
-  const reason = terminalReasonOf(error);
+  const reason = failureLabel(error, "Job failed");
 
   // Terminal mode: the forward attempts are spent but a roll-back stage
   // exists for this row, so `terminal_reason` is written while the row
@@ -276,15 +277,6 @@ function applyJobFailure(
     now,
     reason,
   );
-}
-
-/**
- * `terminal_reason` is read by operators, so it carries neither PII nor a
- * reusable secret. Only the error's message is kept, and only when the
- * thrown value is an `Error`.
- */
-function terminalReasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : "Job failed";
 }
 
 /**

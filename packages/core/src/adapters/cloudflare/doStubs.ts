@@ -10,7 +10,7 @@ export type DurableObjectBindings = Readonly<{
 }>;
 
 /** `dir:g{generation}:b{index}` — the Identity Directory bucket locator. */
-const DIRECTORY_LOCATOR = /^dir:g\d+:b\d+$/;
+export const DIRECTORY_LOCATOR = /^dir:g\d+:b\d+$/;
 
 /**
  * Resolves a routing key to the Durable Object that owns it.

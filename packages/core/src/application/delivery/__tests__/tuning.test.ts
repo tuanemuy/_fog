@@ -50,6 +50,38 @@ describe("createDeliveryTuning", () => {
     expect(isSystemError(error) && error.code).toBe("CONFIGURATION_ERROR");
   });
 
+  // The left-hand side of both constraints is itself anchored: the
+  // declared retry period has to cover the retries the consumer config
+  // already buys, so the retry count and the period cannot be raised
+  // independently of each other.
+  it("rejects a retry budget the declared retry period cannot cover", () => {
+    const error = capture(() =>
+      createDeliveryTuning({
+        eventsMaxRetries: 6,
+        eventsRetryDelayMs: 30_000,
+      }),
+    );
+    expect(isSystemError(error)).toBe(true);
+    expect(isSystemError(error) && error.code).toBe("CONFIGURATION_ERROR");
+  });
+
+  it("accepts the same retries once the retry period is raised with them", () => {
+    const tuning = createDeliveryTuning({
+      eventsMaxRetries: 6,
+      eventsRetryDelayMs: 30_000,
+      queueMaxRetryPeriodMs: 360_000,
+    });
+    expect(tuning.queueMaxRetryPeriodMs).toBe(360_000);
+  });
+
+  it("declares a retry period that covers the declared consumer settings", () => {
+    const tuning = createDeliveryTuning();
+    expect(tuning.queueMaxRetryPeriodMs).toBeGreaterThanOrEqual(
+      tuning.eventsMaxRetries *
+        (tuning.eventsRetryDelayMs + tuning.eventsMaxBatchTimeoutMs),
+    );
+  });
+
   it("accepts a budget that satisfies both constraints", () => {
     const tuning = createDeliveryTuning({
       queueMaxRetryPeriodMs: 600_000,

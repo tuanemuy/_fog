@@ -282,6 +282,12 @@ export const SystemErrorCode = {
   // one path allowed to run the initialisation branch is
   // `initialize-account` (#64).
   NotInitialized: "NOT_INITIALIZED",
+  // A value thrown behind a catch boundary that no layer classified — it
+  // reached the boundary as something other than a `CodedError`. Kept
+  // apart from `DatabaseError` because that code is a triage entry point:
+  // filing an unclassified `TypeError` under it sends the investigation
+  // to the storage layer.
+  UnclassifiedError: "UNCLASSIFIED_ERROR",
   NetworkError: "NETWORK_ERROR",
   ExternalApiError: "EXTERNAL_API_ERROR",
 } as const;

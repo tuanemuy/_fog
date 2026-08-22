@@ -38,7 +38,7 @@ apps/
    │  ├─ styles/
    │  ├─ worker/       # state Worker entry (owns the DO classes) + the request Worker's queue handlers
    │  └─ server.cloudflare.ts  # server fetch entry
-   └─ scripts/         # render-wrangler.ts (renders wrangler.<stage>.toml from its .tpl)
+   └─ scripts/         # render-wrangler.ts (renders both Workers' <stage> configs from their .tpl)
 infra/                # cloudflare (Pulumi)
 docs/                 # implementation pattern examples + the Cloudflare runtime guide + the testing guide
 spec/                 # entry point for the /spec workflow

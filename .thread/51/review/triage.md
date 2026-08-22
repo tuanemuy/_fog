@@ -171,3 +171,16 @@ fix内訳: domain 2 / application 3 / adapter 2 / worker-infra 2
 
 R5: 新規 2 / fix 2 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規2件・独立・すべて fix）
 fix内訳: domain 0→休止 / application 0→休止 / adapter 0→休止 / worker-infra 2
+
+## Round 6（Worker / Infra の1観点のみ）
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `docs/test.md:36/docs整合` | R6 | fix-editorial | `FakeLogger` の説明が削除済みの `eventRelayWorker` を指し続けている。差分はドキュメント行に閉じる | 0 |
+| `README.md:41/docs整合` | R6 | fix-editorial | `scripts/` の注記が1ステージ2本をレンダリングする実装と合っていない。差分はドキュメント行に閉じる | 0 |
+
+### ラウンドブロック
+
+R6: 新規 2 / fix 0 / fix-editorial 2 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規2件・独立・いずれも fix-editorial）
+fix内訳: domain 0→休止 / application 0→休止 / adapter 0→休止 / worker-infra 0
+**アクティブな観点で fix ゼロ。休止中の3観点があるため、Round 7 で General Review 1体の確認ラウンドを行う。**

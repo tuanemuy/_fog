@@ -1,19 +1,152 @@
-import type { EventDraft } from "@repo/core/domain/common/event";
-import type { UserRepository } from "@repo/core/domain/identity/ports/userRepository";
+import type {
+  IdentityDirectoryJobKind,
+  UserDataJobKind,
+} from "@repo/core/application/delivery/types";
+import type { DomainEvent, EventDraft } from "@repo/core/domain/common/event";
+import type { PasswordResetRequestedEvent } from "@repo/core/domain/identity/passwordResetRequested";
 
-export interface UnitOfWorkContext {
-  userRepository: UserRepository;
+/**
+ * The canonical unit-of-work contract.
+ *
+ * `run` is **fully synchronous**: the conditional return type rejects an
+ * `async` callback at compile time, which turns "no `await` inside a
+ * transaction" from a convention into a language rule. The Durable Object
+ * is the transaction scope, so `run` takes no scope argument — the
+ * `userId` was already consumed when the DO stub was selected.
+ *
+ * The provider is generic over its context because the roster of stores
+ * and side-effect registration points **differs by DO class**
+ * (`spec/database/index.md` is the authority). Only `enqueueJob` and
+ * `enqueueEvent` exist on every class.
+ *
+ * Never put an asynchronous port on a context (`MailSender`,
+ * `PasswordHasher`, a DO stub factory, anything carrying `fetch`), and
+ * never call `run` from inside `run`.
+ */
+export interface UnitOfWorkProvider<TCtx> {
+  run<T>(fn: (ctx: TCtx) => T extends Promise<unknown> ? never : T): T;
   /**
-   * Enqueue domain event drafts for outbox flush at commit time.
+   * Take (and clear) the flag saying the last `run` added runnable rows.
    *
-   * Drafts are identity-less by design — `EventId` is minted by the UoW
-   * implementation against the application's `IdGenerator` port and
-   * attached as the draft is buffered. Domain code therefore never touches
-   * id generation, and usecases never thread `idGenerator` through manually.
+   * The flag is deliberately **not** carried on `run`'s return value: the
+   * canonical signature is `run<T>(fn): T`, and folding a flag into it
+   * would bend that contract on its face. The provider raises the flag
+   * from `enqueueJob` / `enqueueEvent`, clears it on entry to `run`, and
+   * clears it again when `transactionSync` throws (the rows rolled back).
+   *
+   * **Call it outside `run` only.** `setAlarm()` is asynchronous and
+   * cannot be issued from inside a synchronous transaction, so the
+   * re-arm happens after `run` returns.
    */
-  collectEvents(drafts: readonly EventDraft[]): void;
+  takeRearmRequest(): boolean;
 }
 
-export interface UnitOfWorkProvider {
-  run<T>(fn: (ctx: UnitOfWorkContext) => Promise<T>): Promise<T>;
+/**
+ * Input to `enqueueJob`.
+ *
+ * `operationKey` is derived deterministically by the caller — it is the
+ * job's identity and re-submissions converge onto the existing row — so
+ * it is never minted from `IdGenerator`. `payload` carries neither PII
+ * nor a reusable secret, and `nextRunAt` is excluded from the payload
+ * digest comparison (bringing a job forward is not a conflict).
+ */
+export type EnqueueJobInput<TKind extends string> = Readonly<{
+  operationKey: string;
+  kind: TKind;
+  payload: Record<string, unknown>;
+  nextRunAt: Date;
+}>;
+
+/**
+ * Value domain of `operations.kind` — five tokens, and that is the whole
+ * of it (`spec/database/index.md`). Two of them (`credential-change` /
+ * `withdrawal`) are reservations for sagas whose stages live outside this
+ * spec: the schema carries them, and no writer exists for them today.
+ */
+export type OperationKind =
+  | "signup"
+  | "link"
+  | "unlink"
+  | "credential-change"
+  | "withdrawal";
+
+export type RecordOperationInput = Readonly<{
+  operationId: string;
+  kind: OperationKind;
+  payload: Record<string, unknown>;
+  phase: string;
+  targetLocators?: readonly Record<string, unknown>[];
+}>;
+
+export type UpdateOperationInput = Readonly<{
+  operationId: string;
+  phase: string;
+  /**
+   * Omitted leaves the stored reason as it is; `null` clears it. The two
+   * are distinct because a call that only advances the phase must not
+   * erase a termination already recorded, and only the type says which of
+   * the two a caller meant — `terminalReason?: string` alone cannot.
+   */
+  terminalReason?: string | null;
+  /**
+   * Replaces the stored array when present, on the same terms. Never
+   * emptied on completion: the locators stay as recovery material
+   * (`spec/recovery/index.md`), so there is no clearing form for them.
+   */
+  targetLocators?: readonly Record<string, unknown>[];
+}>;
+
+/**
+ * Registration points shared by every DO class. Both write into the DO's
+ * own tables inside the same `transactionSync` as the business write, so
+ * a rollback unwinds them together with it.
+ *
+ * Both are bound to the roster their DO class is allowed to write:
+ * `TKind` to that class's `jobs.kind` union, `TEvent` to the union of the
+ * **event types themselves** rather than of their `type` strings — so the
+ * domain's payload type is what a draft is measured against, and
+ * DOM-identity-046 ("no PII and no reusable secret in a payload") holds
+ * structurally instead of by review. `TEvent` defaults to `never`, which
+ * makes a draft unconstructable and leaves the empty array as the only
+ * accepted argument — that is how a class whose enumerated event roster
+ * is empty says so in the type rather than by convention
+ * (`spec/async/index.md`).
+ */
+export interface CommonUnitOfWorkContext<
+  TKind extends string,
+  TEvent extends DomainEvent = never,
+> {
+  enqueueJob(input: EnqueueJobInput<TKind>): void;
+  enqueueEvent(drafts: readonly EventDraft<TEvent>[]): void;
 }
+
+/**
+ * User Data DO context — the complete roster today. Aggregate
+ * repositories and the remaining non-aggregate stores are added by the
+ * slices that own them (#10 / #64).
+ *
+ * Its event roster is empty and stays empty: `TEvent` is left at `never`,
+ * so `enqueueEvent` here accepts nothing but `[]`.
+ */
+export interface UserDataUnitOfWorkContext
+  extends CommonUnitOfWorkContext<UserDataJobKind> {
+  recordOperation(input: RecordOperationInput): void;
+  updateOperation(input: UpdateOperationInput): void;
+}
+
+/**
+ * Identity Directory DO context — the complete roster today. The v1
+ * schema of this DO class carries no business table at all (the window
+ * and token tables are #12, `credential_mappings` is #64).
+ */
+export interface IdentityDirectoryUnitOfWorkContext
+  extends CommonUnitOfWorkContext<
+    IdentityDirectoryJobKind,
+    PasswordResetRequestedEvent
+  > {}
+
+export type UserDataUnitOfWorkProvider =
+  UnitOfWorkProvider<UserDataUnitOfWorkContext>;
+
+export type IdentityDirectoryUnitOfWorkProvider =
+  UnitOfWorkProvider<IdentityDirectoryUnitOfWorkContext>;

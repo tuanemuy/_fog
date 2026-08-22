@@ -40,17 +40,16 @@ export type SessionSecret = string & {
 /**
  * Asserts a usable `SESSION_SECRET` while the request config is built.
  *
- * `ServerEnv` keeps `SESSION_SECRET` optional on purpose: the same shape
- * is read by the relay / consumer / pruner / DLQ Workers, which never
- * touch a session and are deliberately not given the secret
- * (`docs/runtime_cloudflare.md`). Marking it required there would not
- * enforce anything — `ServerEnv` is a hand-written type with no runtime
- * validation, and the worker entries only use it to annotate their
- * handler parameter, so a required field would neither fail a boot nor
- * fail `pnpm typecheck`; it would just claim a binding four Workers do
- * not have. Optional keeps the type honest, and this function puts the
- * actual guarantee where the secret is consumed: the request path, which
- * cannot build its config without one.
+ * `ServerEnv` keeps `SESSION_SECRET` optional, as it does every secret.
+ * It is a hand-written type with no runtime validation, used only to
+ * annotate the request Worker's `fetch` and `queue` parameters, so
+ * marking it required would fail neither a boot nor `pnpm typecheck`; it
+ * would only claim that `wrangler secret put` had already been run
+ * against this Worker's config for this stage (`.dev.vars.example`
+ * declares which Worker owns which secret). Optional keeps the type
+ * honest, and this function puts the actual guarantee where the secret
+ * is consumed: the request path, which cannot build its config without
+ * one. The `queue()` handlers read the same shape and touch no session.
  *
  * Cloudflare hands `env` to a handler and never to module scope, so
  * there is no boot phase that could validate it and the request config

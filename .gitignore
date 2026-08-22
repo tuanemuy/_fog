@@ -10,14 +10,15 @@ dist/
 # Cloudflare Wrangler
 .wrangler/
 worker-configuration.d.ts
+worker-configuration.state.d.ts
 .dev.vars
 # Rendered from `wrangler.<stage>.toml.tpl` by scripts/render-wrangler.ts.
 # Edit the `.tpl` instead — these are regenerated on every deploy.
 wrangler.staging.toml
 wrangler.production.toml
-# Per-worker variants rendered while splitting the app across Durable Objects.
-wrangler.*.staging.toml
-wrangler.*.production.toml
+# State Worker configs rendered from `wrangler.state.<stage>.toml.tpl`.
+wrangler.state.staging.toml
+wrangler.state.production.toml
 
 # Local env files
 .env

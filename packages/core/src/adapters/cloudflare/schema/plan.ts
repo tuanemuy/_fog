@@ -1,0 +1,145 @@
+import type { JobKind } from "@repo/core/application/delivery/types";
+
+/**
+ * The two `jobs.kind` values that reach the table through the migration
+ * gate rather than through `enqueueJob` — they are not enqueued from
+ * usecases at all.
+ */
+export type MigrationSeedableJobKind = Extract<
+  JobKind,
+  "reindex" | "migrate-bulk"
+>;
+
+/**
+ * A job the migration gate seeds when a step needs data rewritten or the
+ * search index rebuilt.
+ *
+ * `TKind` is the seeding DO class's own share of
+ * {@link MigrationSeedableJobKind}, so the gate is bound to the per-class
+ * roster in `spec/async/index.md` on the same terms `enqueueJob` is. A
+ * class that owns neither of the two kinds resolves it to `never` and can
+ * therefore declare no seed at all.
+ *
+ * Seeding is a synchronous single-row write, so it does not break the
+ * gate's "not one `await`" rule; arming the Alarm for it happens
+ * **outside** the gate, because `setAlarm()` is asynchronous.
+ */
+export type MigrationJobSeed<TKind extends MigrationSeedableJobKind> =
+  Readonly<{
+    operationKey: string;
+    kind: TKind;
+    payload: Record<string, unknown>;
+  }>;
+
+/**
+ * One forward-only step. `version` is the `schema_version` the DO carries
+ * once the step commits; `apply` runs inside the gate's `transactionSync`
+ * together with the version update, so "applied but the version did not
+ * move" is not a representable state.
+ *
+ * Steps are written re-runnably (`CREATE TABLE IF NOT EXISTS`), but being
+ * idempotent is not the same as being bounded — a `CREATE INDEX` on an
+ * already-large table is re-runnable and still will not finish in one
+ * input.
+ */
+export type MigrationStep<TKind extends MigrationSeedableJobKind> = Readonly<{
+  version: number;
+  apply(sql: SqlStorage): void;
+  seedJobs?: readonly MigrationJobSeed<TKind>[];
+}>;
+
+/**
+ * The ordered steps this build knows. `targetVersion` is the maximum
+ * `schema_version` the code understands; a DO carrying more than that is
+ * failed closed rather than written through.
+ *
+ * **v1 is the whole schema and stays that way until first deployment.**
+ * Nothing is deployed yet, so later slices extend v1 in place rather than
+ * adding a v2 — `schema_version` moves only after the first production
+ * deploy. Without that rule one slice would add a v2 while another
+ * extended v1, and the fail-closed gate's expected maximum would diverge
+ * between them.
+ */
+export type MigrationPlan<
+  TKind extends MigrationSeedableJobKind = MigrationSeedableJobKind,
+> = Readonly<{
+  targetVersion: number;
+  steps: readonly MigrationStep<TKind>[];
+}>;
+
+/**
+ * DDL shared by both DO classes: the two asynchronous-work tables and
+ * their three indexes each. The Alarm multiplexes both tables, so both
+ * classes carry both.
+ */
+export function applyAsyncWorkTables(sql: SqlStorage): void {
+  sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
+    operation_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    payload_digest TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    next_run_at INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('pending','running','done','poison')),
+    lease_until INTEGER,
+    owner_token TEXT,
+    terminal_reason TEXT,
+    completed_at INTEGER
+  )`);
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS jobs_runnable_idx ON jobs (status, next_run_at) WHERE status IN ('pending','running')`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS jobs_lease_idx ON jobs (lease_until) WHERE status = 'running'`,
+  );
+  sql.exec(
+    "CREATE INDEX IF NOT EXISTS jobs_completed_idx ON jobs (status, completed_at)",
+  );
+
+  // No partial UNIQUE index here on purpose: there is no `dedupe_key`,
+  // so there is nothing to deduplicate on. An event is one row, immutable,
+  // and never converges — folding two occurrences into one row would lose
+  // one delivery.
+  sql.exec(`CREATE TABLE IF NOT EXISTS outbox_events (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    aggregate_id TEXT NOT NULL,
+    occurred_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    next_run_at INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('pending','publishing','published','quarantined')),
+    lease_until INTEGER,
+    owner_token TEXT,
+    terminal_reason TEXT,
+    completed_at INTEGER
+  )`);
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS outbox_runnable_idx ON outbox_events (status, next_run_at) WHERE status IN ('pending','publishing')`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS outbox_lease_idx ON outbox_events (lease_until) WHERE status = 'publishing'`,
+  );
+  sql.exec(
+    "CREATE INDEX IF NOT EXISTS outbox_completed_idx ON outbox_events (status, completed_at)",
+  );
+}
+
+/**
+ * `_meta` — two columns, one row.
+ *
+ * The single-row property is held structurally rather than by a
+ * constraint: the migration gate is the only writer in the system (there
+ * is no usecase-facing write path to `_meta` at all), and it inserts
+ * exactly once, in the initialisation branch, which by definition runs
+ * only while the table has no row. A `CHECK` cannot express "one row",
+ * and a unique index on a constant expression would add a seventh index
+ * to a class whose index roster is fixed at six.
+ */
+export function applyMetaTable(sql: SqlStorage): void {
+  sql.exec(`CREATE TABLE IF NOT EXISTS _meta (
+    schema_version INTEGER NOT NULL,
+    self_locator TEXT NOT NULL
+  )`);
+}

@@ -8,17 +8,17 @@ Tests are classified along two axes: **layer × purpose**. By separating a fast 
 
 - **Targets**: domain-layer + application-layer logic (the pure parts).
 - **Dependencies**: the only fakes kept on hand are the three under `packages/core/src/application/__tests__/fakes/`: `FakeIdGenerator` (a deterministic UUIDv7 stream), `FakeLogger` (a recording Logger), and `FakePasswordHasher` (a cheap deterministic digest). `Clock` can simply be passed to the usecase as a freestanding `now: Date`, and repository-style fakes are intentionally absent (the judgment being that imitating transaction / OCC with an in-memory fake is no substitute for integration). We don't aim to exhaustively cover application-layer logic with fakes; behavior verification is pushed onto integration tests.
-- **Aim**: invariants of the domain layer (value object / entity / events decoding), error-code branching, and the behavior of pure application-layer helpers like `outboxPrune`'s retention window.
+- **Aim**: invariants of the domain layer (value object / entity / the event-type roster), error-code branching, and the behavior of pure application-layer helpers like the constraint checks in `createDeliveryTuning`.
 - **Speed**: a few to a dozen-or-so milliseconds. `vitest.config.ts` excludes `**/*.integration.test.ts`, so nothing here touches a DB.
-- **Naming**: `**/__tests__/<target>.test.ts` (e.g. `entity.test.ts`, `eventDecoders.test.ts`, `outboxPrune.test.ts`).
+- **Naming**: `**/__tests__/<target>.test.ts` (e.g. `entity.test.ts`, `eventTypeRoster.test.ts`, `tuning.test.ts`).
 
 ### Integration (`pnpm test:integration`)
 
-- **Targets**: the Drizzle SQLite adapter implementation, adapter × application integration, concurrent / OCC (optimistic concurrency control) scenarios, and outbox poll / dispatch behavior.
-- **Dependencies**: real SQLite through a single Workers pool — an in-memory Miniflare D1 binding.
-- **Aim**: realistically verify batch rollback, `ConflictError("OPTIMISTIC_LOCK_FAILURE")` (raised from the `_occ_guard` CHECK when an OCC-guarded write matches zero rows), and the outbox's `claimPending` / `finalize`.
+- **Targets**: the D1 adapter implementation, adapter × application integration, concurrent / OCC (optimistic concurrency control) scenarios, and the Durable Object machinery — schema migrations, the job runner, the Outbox relay, and the queue handlers that consume what the relay publishes.
+- **Dependencies**: a real Workers isolate (Miniflare), in two projects — an in-memory D1 binding (`env.DB`) for the D1 suites, SQLite-backed Durable Objects for the DO suites.
+- **Aim**: realistically verify batch rollback, `ConflictError("OPTIMISTIC_LOCK_FAILURE")` (raised from the `_occ_guard` CHECK when an OCC-guarded write matches zero rows), and the claim / publish / finalize passes a DO's `alarm()` runs over `jobs` and `outbox_events`.
 - **Speed**: roughly 10× unit. Day to day you run `pnpm test:unit`, and run `pnpm test:integration` when you touch an adapter or before a PR.
-- **Naming**: `**/__tests__/<target>.integration.test.ts` (e.g. `identity.integration.test.ts`, `userRepository.integration.test.ts`, `outboxRepository.integration.test.ts`).
+- **Naming**: `**/__tests__/<target>.integration.test.ts` (e.g. `identity.integration.test.ts`, `userRepository.integration.test.ts`, `outboxRelay.integration.test.ts`).
 
 ### Property-based (fast-check)
 
@@ -33,7 +33,7 @@ Tests are classified along two axes: **layer × purpose**. By separating a fast 
 Currently the following three are the only fakes kept under `packages/core/src/application/__tests__/fakes/`:
 
 - **`FakeIdGenerator`** — returns deterministic ids by embedding a counter into a UUIDv7 template. The output is shaped to pass the adapter-side rehydration validation (`IdGenerator.validate`), so it won't fail format checks even in round-trip tests through storage. The starting number can be fixed via the constructor, and the prefix is `ffffffff-...` so that generated ids sort after the test's fixed rows (they come after the `01950000-...` series when sorting by `(createdAt, id)`).
-- **`FakeLogger`** — merely records each `info` / `warn` / `error` call into an `entries` array. Use `byLevel("error")` to extract them and assert on the observability behavior of the relay worker / usecase.
+- **`FakeLogger`** — merely records each `info` / `warn` / `error` call into an `entries` array. Use `byLevel("error")` to extract them and assert on the observability behavior of a usecase or of the presentation-layer error middleware.
 - **`FakePasswordHasher`** — a cheap deterministic digest, so integration suites don't pay a real key derivation per registration / login (the real algorithm is covered by the WebCrypto adapter's own unit tests, and a test that genuinely needs a PBKDF2 round trip injects `createPbkdf2PasswordHasher({ iterations })` at a low count instead). Its output deliberately does **not** embed the plaintext: every suite using it asserts "no plaintext reached `users.password_hash`" against that value, and a fake that prefixed the password would make the assertion hold by accident.
 
 The `FakePasswordHasher` case is the criterion for adding a fake at all: the port is a pure CPU-bound transform whose real implementation is separately unit-tested, and the fake preserves the one property the tests read off it. Fakes for repositories, the UoW, and the Clock are intentionally not kept.
@@ -43,11 +43,12 @@ The `FakePasswordHasher` case is the criterion for adding a fake at all: the por
 
 ## Real DB test (integration) policy
 
-- `pnpm test:integration:cf` runs D1/application/Cloudflare-worker tests against a **Workers isolate + Miniflare D1 binding** via `vitest-pool-workers`. `vitest.config.integration.ts` handles the pool configuration, and `packages/core/src/adapters/d1/__tests__/setup.ts` handles applying migrations and the `beforeEach` TRUNCATE.
+- `pnpm test:integration:cf` runs every integration suite inside a **Workers isolate** via `vitest-pool-workers`. `vitest.config.integration.ts` is a thin delegation: it lists two projects and nothing else. The pool configuration lives in each of them — `vitest.config.d1.ts` (a Miniflare D1 binding) and `vitest.config.do.ts` (SQLite-backed Durable Objects and a test entry for `main`) — because `@cloudflare/vitest-pool-workers` configures `main` and `durableObjects` per pool, that is, per project.
+- `setupFiles` belongs to the **D1 project only**: `packages/core/src/adapters/d1/__tests__/setup.ts` applies the migrations and runs the `beforeEach` TRUNCATE. The DO project has none — a Durable Object is identified by its name, so its suites get per-test isolation by addressing a fresh locator (`nextUserId()` / `nextBucket()` in `packages/core/src/adapters/cloudflare/__tests__/helpers.ts`).
 - `setupTestContainer()` (`packages/core/src/application/__tests__/helpers.ts`) returns a production-equivalent, D1-backed container from `env.DB`. Cross-test state cleanup is handled by the global setup, so the helper is just a factory + getter.
-- The `afterEach` in that setup file asserts `_occ_guard` is empty after every integration test, and it is the only automated check that the OCC guard's CHECK leaves no rows behind (the dedicated libSQL-side test was deleted with that runtime in PR #39). Do not add a blanket `DELETE FROM _occ_guard` to the cleanup — it would silently mask exactly the schema regression this assertion exists to catch.
+- The `afterEach` in that setup file asserts `_occ_guard` is empty after every test of the D1 project, and it is the only automated check that the OCC guard's CHECK leaves no rows behind (the dedicated libSQL-side test was deleted with that runtime in PR #39). Do not add a blanket `DELETE FROM _occ_guard` to the cleanup — it would silently mask exactly the schema regression this assertion exists to catch.
 - File names are `*.integration.test.ts`. The unit `vitest.config.ts` excludes this pattern and runs only unit tests.
-- The suffix alone is not enough to get a file run: `vitest.config.integration.ts` selects integration tests through an explicit `include` allow-list of directories. A new `*.integration.test.ts` outside those directories is excluded from the unit suite by its suffix **and** skipped by the integration suite for not matching `include` — it silently runs nowhere. When you add integration tests under a new directory, add it to `include` in the same change.
+- The suffix alone is not enough to get a file run: each project selects its tests through an explicit `include` allow-list of directories. `vitest.config.d1.ts` covers `packages/core/src/adapters/d1/` and `packages/core/src/application/`; `vitest.config.do.ts` covers `packages/core/src/adapters/cloudflare/` and `apps/web/app/worker/cloudflare/`. A new `*.integration.test.ts` outside both allow-lists is excluded from the unit suite by its suffix **and** claimed by neither project — it silently runs nowhere. When you add integration tests under a new directory, decide which project it belongs to — a D1 binding or a Durable Object — and add the directory to that project's `include` in the same change. `vitest.config.integration.ts` has no `include` of its own; adding one there changes nothing.
 - When writing tests that are conscious of concurrent / OCC, use patterns such as firing `run` simultaneously with `Promise.all` and observing `ConflictError("OPTIMISTIC_LOCK_FAILURE")`. In D1's deferred-batch UoW the outcome depends on how the two callbacks interleave: a loser whose read ran before the winner's batch committed hits the `_occ_guard` CHECK and surfaces `ConflictError("OPTIMISTIC_LOCK_FAILURE")`, while one whose read ran after sees the committed row and simply succeeds. Keep assertions loose enough to pass under either interleaving.
 
 ## Property-based policy
@@ -58,9 +59,9 @@ The `FakePasswordHasher` case is the criterion for adding a fake at all: the por
 
 ## Timeout / flakiness
 
-- The configs currently use Vitest's default timeouts. Unit tests finish in a few hundred milliseconds; if an integration test needs a longer ceiling, set it in `vitest.config.integration.ts` rather than slowing the unit suite.
+- The configs currently use Vitest's default timeouts. Unit tests finish in a few hundred milliseconds; if an integration test needs a longer ceiling, set `testTimeout` in the project config that owns it — `vitest.config.d1.ts` or `vitest.config.do.ts` — rather than slowing the unit suite. A `test` option on `vitest.config.integration.ts` does not reach either project: in projects mode the root config only lists them.
 - The D1 adapter has **no** built-in transient retry, so there is no retry backoff to tune. `SQLITE_BUSY` / `SQLITE_LOCKED` are connection-level conditions the D1 binding handles upstream of the adapter, and whatever still reaches the caller is a signal, not a retry candidate (`packages/core/src/adapters/d1/unitOfWork.ts`).
-- Four integration tests run work concurrently today, and each pins a single deterministic outcome rather than a range: the registration race in `identity.integration.test.ts` (the loser always surfaces as a `UNIQUE_VIOLATION`, since D1 aborts its batch), two competing `claimPending` callers in `outboxRepository.integration.test.ts`, three competing `markProcessed` calls in `idempotencyStore.integration.test.ts`, and a pair of concurrent reads in `userRepository.integration.test.ts`. Nothing races two OCC-guarded writes yet — that is the one shape with two possible outcomes (see "Real DB test (integration) policy" above), so a new test of that kind should assert loosely enough to accept both before reaching for per-test `test.extend` / `vi.useFakeTimers`.
+- Two integration tests run work concurrently today, and each pins a single deterministic outcome rather than a range: the registration race in `identity.integration.test.ts` (the loser always surfaces as `ConflictError("EMAIL_ALREADY_REGISTERED")` carrying the `UNIQUE_VIOLATION` as its `cause`, since D1 aborts its batch) and a pair of concurrent reads in `userRepository.integration.test.ts`. The Durable Object suites race nothing: contention over a row is expressed by seeding its lease and `owner_token` state and then running one pass, not by firing two callers. Nothing races two OCC-guarded writes yet — that is the one shape with two possible outcomes (see "Real DB test (integration) policy" above), so a new test of that kind should assert loosely enough to accept both before reaching for per-test `test.extend` / `vi.useFakeTimers`.
 
 ## Commands
 
@@ -68,7 +69,7 @@ The `FakePasswordHasher` case is the criterion for adding a fake at all: the por
 | --- | --- |
 | All | `pnpm test` |
 | Unit only | `pnpm test:unit` |
-| Integration only (Workers pool + D1) | `pnpm test:integration` (alias of `pnpm test:integration:cf`) |
+| Integration only (Workers pool: D1 + Durable Objects) | `pnpm test:integration` (alias of `pnpm test:integration:cf`) |
 | A single file or path pattern | `pnpm test:unit packages/core/src/domain/identity` |
 
 ## Coverage
@@ -76,5 +77,5 @@ The `FakePasswordHasher` case is the criterion for adding a fake at all: the por
 Coverage numbers are not enforced. Rules of thumb:
 
 - **Domain**: aim for ~100%. Logic is local and easy to fully cover, and a missing test translates directly into a broken invariant.
-- **Application + Adapter (integration)**: per "representative path". Provide at least one for each route, such as OCC success / OCC failure, same-tx placement of the outbox, per-row isolation of relay-worker decode failures, and the race of a concurrent delete. For usecase orchestration coverage, prioritize confirming it "ran on a real DB" via integration over exhaustive coverage with fakes.
+- **Application + Adapter (integration)**: per "representative path". Provide at least one for each route, such as OCC success / OCC failure, same-tx placement of the outbox row, per-row isolation in the Outbox relay (one row that cannot be published backs off without touching the others), and the race of a concurrent delete. For usecase orchestration coverage, prioritize confirming it "ran on a real DB" via integration over exhaustive coverage with fakes.
 - **Frontend**: the bare minimum. The server function's wire-type boundary and UI logic are broadly covered by the behavior of Conform / Zod and `useActionState` / `useOptimistic`.

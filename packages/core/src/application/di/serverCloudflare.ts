@@ -1,41 +1,55 @@
-import type { D1Database, Fetcher } from "@cloudflare/workers-types";
-import { ServiceBindingRelayTrigger } from "@repo/core/adapters/cloudflare/serviceBindingRelayTrigger";
+import type { D1Database } from "@cloudflare/workers-types";
+import type { DurableObjectBindings } from "@repo/core/adapters/cloudflare/doStubs";
+import type { IdentityDirectoryDurableObject } from "@repo/core/adapters/cloudflare/identityDirectoryDurableObject";
+import type { UserDataDurableObject } from "@repo/core/adapters/cloudflare/userDataDurableObject";
+import { createConsoleMailSender } from "@repo/core/adapters/console/mailSender";
 import { getDatabase } from "@repo/core/adapters/d1/client";
-import { D1IdempotencyStore } from "@repo/core/adapters/d1/repositories/idempotencyStore";
-import { D1OutboxRepository } from "@repo/core/adapters/d1/repositories/outboxRepository";
 import { D1UnitOfWorkProvider } from "@repo/core/adapters/d1/unitOfWork";
 import { createHmacSessionCodec } from "@repo/core/adapters/webcrypto/hmacSessionCodec";
 import { createPbkdf2PasswordHasher } from "@repo/core/adapters/webcrypto/pbkdf2PasswordHasher";
 import { content } from "@repo/core/config";
+import type { MailSender } from "@repo/core/domain/identity/ports/mailSender";
+import { createDeliveryTuning, type DeliveryTuning } from "../delivery/tuning";
 import { SystemClock } from "../ports/clock";
 import { UuidV7Generator } from "../ports/idGenerator";
 import { ConsoleLogger } from "../ports/logger";
-import { NoopRelayTrigger, type RelayTrigger } from "../ports/relayTrigger";
-import type { TuningEnv } from "./env";
-import {
-  type PruneTuning,
-  type RelayTuning,
-  readPruneTuning as readPruneTuningShared,
-  readRelayTuning as readRelayTuningShared,
-} from "./env";
 import { type RequestSecrets, requireSessionSecret } from "./secrets";
-import type {
-  AppConfig,
-  RequestContainer,
-  SharedDeps,
-  WorkerContainer,
-} from "./types";
+import type { AppConfig, RequestContainer, SharedDeps } from "./types";
 
 export {
   type ContainerStore,
   installContainerStore,
 } from "./containerStore";
-export type {
-  AppConfig,
-  RequestContainer,
-  SharedDeps,
-  WorkerContainer,
-} from "./types";
+export type { AppConfig, RequestContainer, SharedDeps } from "./types";
+
+/**
+ * Container for the `queue()` handlers — the mail consumer and the DLQ
+ * handler, both hosted in the request Worker.
+ *
+ * It carries no repository and no unit of work: a consumer makes no
+ * business judgement, so there is no aggregate for it to mutate. What it
+ * needs is the Durable Object bindings (to call the send-materials RPC)
+ * and the mail provider adapter.
+ *
+ * **`tuning` is held so that building the container checks the declared
+ * operating values, and neither handler reads it.** The constraints on
+ * those values are enforced at construction, and this is one of the two
+ * places construction happens.
+ *
+ * There is deliberately no processed-events store on it. Idempotency is
+ * declared per consumer, and this one keeps no key at all.
+ *
+ * It lives in this composition root rather than in `di/types.ts` because
+ * `bindings` is a Cloudflare namespace type: the layer-neutral container
+ * module stays free of platform types, and only the entry point that
+ * already names the platform carries them.
+ */
+export type QueueContainer = SharedDeps &
+  Readonly<{
+    tuning: DeliveryTuning;
+    bindings: DurableObjectBindings;
+    mailSender: MailSender;
+  }>;
 
 /**
  * Request-path config: extends `AppConfig` (SSR head/meta) with the
@@ -44,69 +58,41 @@ export type {
 export type RequestServerConfig = AppConfig &
   Readonly<{
     binding: D1Database;
-    // Service Binding to the relay Worker — present on the request
-    // path. Workers (relay / consumer / pruner / dlq) build their own
-    // container without this binding and never kick the relay.
-    relay?: Fetcher;
-    // `ExecutionContext.waitUntil` bridge so the kicker can outlive
-    // the originating request. Required when `relay` is set; ignored
-    // otherwise.
-    waitUntil?: (promise: Promise<unknown>) => void;
     secrets: RequestSecrets;
   }>;
 
 /**
- * Cloudflare bindings shape. See {@link TuningEnv} for the `OUTBOX_*`
- * vars.
+ * Bindings of the **request Worker**.
+ *
+ * It serves HTTP, does the CPU-bound work, and hosts the queue consumers
+ * and the DLQ handler in its `queue()` handler; the Durable Object
+ * classes live in the state Worker and are reached through these two
+ * namespace bindings, whose `script_name` names that Worker.
+ *
+ * The mail provider's secret is a request-Worker secret because the
+ * consumer lives here. The provider-idempotency derivation key is not:
+ * it belongs to the state Worker and never leaves the Durable Object.
  */
 export type ServerEnv = Readonly<{
   DB: D1Database;
   APP_URL: string;
-  RELAY?: Fetcher;
+  USER_DATA: DurableObjectNamespace<UserDataDurableObject>;
+  IDENTITY_DIRECTORY: DurableObjectNamespace<IdentityDirectoryDurableObject>;
   // Delivered as a wrangler secret (`wrangler secret put` / `.dev.vars`),
-  // never as a `[vars]` entry. Optional here — the request path is what
-  // demands it (see `requireSessionSecret`), so workers boot without one.
+  // never as a `[vars]` entry.
   SESSION_SECRET?: string;
-  // Worker tuning knobs. Wrangler `[vars]` deliver strings — parse +
-  // default via `readRelayTuning` / `readPruneTuning` at the worker
-  // entry boundary. Missing values fall back to the application-layer
-  // defaults exported from the worker modules.
-  OUTBOX_BATCH_SIZE?: string;
-  OUTBOX_LEASE_MS?: string;
-  OUTBOX_MAX_ATTEMPTS?: string;
-  OUTBOX_RETENTION_MS?: string;
+  MAIL_PROVIDER_API_KEY?: string;
+  DIRECTORY_ROUTING_SECRET?: string;
+  // Registered as a `[vars]` entry in the local config only, so the
+  // diagnostic route exists in dev / preview and in no deployed stage.
+  DIAGNOSTICS_ENABLED?: string;
 }>;
 
-export type { PruneTuning, RelayTuning } from "./env";
-
-// Re-exported so the worker entries take their tuning readers from this
-// composition root alone. `ServerEnv` is structurally compatible with
-// `TuningEnv`, so the cast only re-labels the shape.
-export function readRelayTuning(env: ServerEnv): RelayTuning {
-  return readRelayTuningShared(env as TuningEnv);
-}
-
-export function readPruneTuning(env: ServerEnv): PruneTuning {
-  return readPruneTuningShared(env as TuningEnv);
-}
-
-export function readRequestServerConfig(
-  env: ServerEnv,
-  // Only the request path supplies a context — workers omit this.
-  ctx?: { waitUntil(promise: Promise<unknown>): void },
-): RequestServerConfig {
-  // `exactOptionalPropertyTypes` forbids `relay: undefined`, so build
-  // the optional pair conditionally instead of always spreading them.
+export function readRequestServerConfig(env: ServerEnv): RequestServerConfig {
   return {
     ...content,
     appUrl: env.APP_URL,
     binding: env.DB,
-    ...(env.RELAY ? { relay: env.RELAY } : {}),
-    ...(ctx
-      ? {
-          waitUntil: (promise: Promise<unknown>) => ctx.waitUntil(promise),
-        }
-      : {}),
     secrets: { sessionSecret: requireSessionSecret(env.SESSION_SECRET) },
   };
 }
@@ -120,28 +106,20 @@ function buildSharedDeps(): SharedDeps {
 }
 
 /**
- * Build the request-scoped container. Wires the unit-of-work
- * provider with a relay trigger (Service Binding when available,
- * no-op otherwise), and exposes `config` for SSR head/meta.
+ * Build the request-scoped container.
+ *
+ * `unitOfWorkProvider` is still the transitional D1 provider: the
+ * identity usecases have not moved into the User Data DO yet (#64).
  */
 export function createRequestContainer(
   config: RequestServerConfig,
 ): RequestContainer {
   const db = getDatabase(config.binding);
-  const { binding: _binding, relay, waitUntil, secrets, ...appConfig } = config;
-  const relayTrigger: RelayTrigger =
-    relay && waitUntil
-      ? new ServiceBindingRelayTrigger(relay, waitUntil, ConsoleLogger)
-      : NoopRelayTrigger;
+  const { binding: _binding, secrets, ...appConfig } = config;
   return {
     ...buildSharedDeps(),
     config: appConfig satisfies AppConfig,
-    unitOfWorkProvider: new D1UnitOfWorkProvider(
-      db,
-      SystemClock,
-      UuidV7Generator,
-      relayTrigger,
-    ),
+    unitOfWorkProvider: new D1UnitOfWorkProvider(db, UuidV7Generator),
     passwordHasher: createPbkdf2PasswordHasher(),
     sessionCodec: createHmacSessionCodec({
       secret: secrets.sessionSecret,
@@ -150,15 +128,27 @@ export function createRequestContainer(
 }
 
 /**
- * Build the worker-scoped container. Workers don't render HTML
- * (no `config`) and don't mutate aggregates (no `unitOfWorkProvider`)
- * — they read/write the outbox directly and stamp idempotency keys.
+ * Build the container the `queue()` handlers use.
+ *
+ * **This is one of the two places the delivery tuning is constructed, and
+ * construction is where its constraints are checked.** Doing it at module
+ * scope would make a violated constraint a top-level throw in the built
+ * Worker and stop it from booting at all; doing it here means the failure
+ * surfaces on the path that needs the values.
+ *
+ * The consumers hold no repositories and no unit of work: every business
+ * judgement about a delivery is made inside the emitting Durable Object.
  */
-export function createWorkerContainer(env: ServerEnv): WorkerContainer {
-  const db = getDatabase(env.DB);
+export function createQueueContainer(env: ServerEnv): QueueContainer {
   return {
     ...buildSharedDeps(),
-    outboxRepository: new D1OutboxRepository(db, UuidV7Generator, SystemClock),
-    idempotencyStore: new D1IdempotencyStore(db, SystemClock),
+    tuning: createDeliveryTuning(),
+    bindings: {
+      USER_DATA: env.USER_DATA,
+      IDENTITY_DIRECTORY: env.IDENTITY_DIRECTORY,
+    },
+    mailSender: createConsoleMailSender(ConsoleLogger),
   };
 }
+
+export type { DeliveryTuning };

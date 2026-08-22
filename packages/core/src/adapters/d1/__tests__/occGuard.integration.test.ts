@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { describe, expect, it } from "vitest";
-import { occGuard, outboxEvents, users } from "../schema";
+import { occGuard, users } from "../schema";
 
 // Pins, end-to-end against a real Workers / Miniflare D1 binding, that
 // the `_occ_guard` CHECK-constraint trick aborts an entire D1 batch when
@@ -30,9 +30,6 @@ describe("OCC guard via _occ_guard CHECK constraint", () => {
     const db = drizzle(env.DB, { schema: { users, occGuard } });
     await db.insert(users).values(seedRow("user-1"));
 
-    // Stale version: row is at v=0, attempt to advance from v=99 → v=100.
-    // The UPDATE will match zero rows, the guard INSERT will violate the
-    // CHECK constraint, and the entire batch must roll back.
     const stalePreviousVersion = 99;
     const promise = db.batch([
       db
@@ -60,7 +57,6 @@ describe("OCC guard via _occ_guard CHECK constraint", () => {
       version: 0,
     });
 
-    // The guard INSERT must have rolled back too — no stray rows.
     const guardRows = await db.select().from(occGuard);
     expect(guardRows).toHaveLength(0);
   });
@@ -98,19 +94,8 @@ describe("OCC guard via _occ_guard CHECK constraint", () => {
     const db = drizzle(env.DB, { schema: { users, occGuard } });
     await db.insert(users).values(seedRow("user-3"));
 
-    // Simulates: aggregate save (UPDATE with stale version) plus an
-    // outbox event INSERT in the same batch. The outbox row must NOT
-    // be persisted when the OCC check fails — this is the property
-    // that makes "writes ⇔ outbox" atomicity hold under D1.
     const promise = db.batch([
-      db.insert(outboxEvents).values({
-        id: "evt-1",
-        eventType: "identity.trashRetentionChanged",
-        aggregateId: "user-3",
-        payload: {},
-        occurredAt: now,
-        createdAt: now,
-      }),
+      db.insert(users).values(seedRow("user-4")),
       db
         .update(users)
         .set({ trashRetentionDays: 1, version: 100, updatedAt: now })
@@ -122,7 +107,7 @@ describe("OCC guard via _occ_guard CHECK constraint", () => {
 
     await expect(promise).rejects.toThrow();
 
-    const outboxRows = await db.select().from(outboxEvents);
-    expect(outboxRows).toHaveLength(0);
+    const rows = await db.select().from(users);
+    expect(rows.map((row) => row.id)).toEqual(["user-3"]);
   });
 });

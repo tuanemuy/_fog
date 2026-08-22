@@ -1,10 +1,16 @@
+/**
+ * Layer-neutral container types, shared by every entry point.
+ *
+ * A container whose shape names a platform type belongs to that
+ * platform's composition root (`di/serverCloudflare.ts`), not here: this
+ * module is imported by presentation and application code alike, so a
+ * binding type leaking in would put a runtime dependency on all of them.
+ */
 import type { PasswordHasher } from "@repo/core/domain/identity/ports/passwordHasher";
-import type { UnitOfWorkProvider } from "../execution/unitOfWork";
+import type { LegacyUnitOfWorkProvider } from "../execution/legacyUnitOfWork";
 import type { Clock } from "../ports/clock";
-import type { IdempotencyStore } from "../ports/idempotencyStore";
 import type { IdGenerator } from "../ports/idGenerator";
 import type { Logger } from "../ports/logger";
-import type { OutboxRepository } from "../ports/outboxRepository";
 import type { SessionCodec } from "../ports/sessionCodec";
 
 export type AppConfig = Readonly<{
@@ -32,13 +38,14 @@ export type SharedDeps = Readonly<{
  * (which must run inside `unitOfWorkProvider.run`) and to the
  * presentation layer for SSR head/meta via `config`.
  *
- * Intentionally does NOT carry `outboxRepository` or
- * `idempotencyStore`: those are worker concerns. A request that needs
- * to enqueue a domain event uses the UoW's `collectEvents`, which
- * funnels through the transactional outbox write inside the unit of
- * work — never touching the repository directly.
+ * `unitOfWorkProvider` is the **transitional** D1 provider
+ * (`LegacyUnitOfWorkProvider`), which the identity usecases still run
+ * on; it disappears with the D1 `users` path in #64. Domain events do
+ * not travel through it — `outbox_events` lives in the emitting Durable
+ * Object and its only write path is the canonical context's
+ * `enqueueEvent`.
  *
- * Repositories likewise stay out: `UnitOfWorkContext` is their single
+ * Repositories stay off the container: the UoW context is their single
  * point of issue, which is what keeps every aggregate access inside a
  * unit of work. `passwordHasher` is a deliberate exception to that rule
  * — it is a domain port but not a repository, it touches no storage, and
@@ -53,22 +60,7 @@ export type SharedDeps = Readonly<{
 export type RequestContainer = SharedDeps &
   Readonly<{
     config: AppConfig;
-    unitOfWorkProvider: UnitOfWorkProvider;
+    unitOfWorkProvider: LegacyUnitOfWorkProvider;
     passwordHasher: PasswordHasher;
     sessionCodec: SessionCodec;
-  }>;
-
-/**
- * Worker-path container. Used by the relay (`processOutboxEvents`),
- * pruner (`pruneOutbox`), queue consumer, and DLQ handler.
- *
- * Intentionally does NOT carry `config` or `unitOfWorkProvider`:
- * `config` is SSR-only metadata, and worker code that reads/writes
- * the outbox does so through `outboxRepository` directly without a
- * unit of work (no aggregate is mutated).
- */
-export type WorkerContainer = SharedDeps &
-  Readonly<{
-    outboxRepository: OutboxRepository;
-    idempotencyStore: IdempotencyStore;
   }>;

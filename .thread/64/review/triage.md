@@ -140,3 +140,12 @@ fix内訳: domain 2 / application 0→休止 / adapter 1 / presentation 0→休�
 
 R5: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規1件・独立・fix 系のみで省略条件を満たす）
 fix内訳: domain 1 / adapter 0→休止 / general 0→休止（application・presentation・spec の休止分を General Review 1体が引き受け、受け入れ基準 AC-1〜AC-13 の全達成を確認した）
+
+## R6 の指摘
+
+なし（Blocker 0 / Warning 0）。
+
+R6: 新規 0 / fix 0 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 指摘ゼロ）
+fix内訳: domain 0 / general 0（application・presentation・adapter・spec の休止分を General Review 1体が引き受け、受け入れ基準 AC-1〜AC-13 の全達成と品質ゲート4本の green を確認した）
+
+**完了。** `fix` ゼロのラウンドを観測し、確認申告ゼロのコード・spec・docs ファイルも無い。Verdict: **APPROVED**。

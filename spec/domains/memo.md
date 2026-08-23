@@ -3,7 +3,7 @@
 タイムラインに積まれるメモとそのリビジョン履歴を管理する。
 
 - 上流: [requirements.md](../requirements.md) 2章・4.1・4.3、[シナリオ: タイムライン](../scenario/timeline.md)、[シナリオ: AI連携](../scenario/ai.md)、[シナリオ: ゴミ箱](../scenario/trash.md)
-- 関連 ADR: [ADR-003](../adr/003-source-link-after-hard-delete.md)、[ADR-004](../adr/004-domain-boundaries.md)（`spec/adr/005` は superseded）
+- 関連 ADR: [ADR-003](../adr/003-source-link-after-hard-delete.md)、[ADR-004](../adr/004-domain-boundaries.md)
 
 ## ドメイン境界に関する前提
 

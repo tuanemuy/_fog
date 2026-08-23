@@ -642,3 +642,30 @@ canonical は **HMAC の主キー**なので、穴の代償は表示の揺れで
 - 良い点: FQDN 表記のメールアドレスが1つの canonical へ収束するので、HMAC も bucket も1つに決まる
 - 未配備（ADR-005）なので**データ移行コストはゼロ**。出荷後だと既存の `hmac` 列と locator の引き直しになるのでゼロではない
 - 手順5（local 部は lowercase のみで NFKC を掛けない）とは非対称になる。ただし**ドメイン部は IDNA 上 FQDN 表記と等価**であり、local 部の不透明性とは前提が違う。したがってこれは非対称の受容判断ではなく、**正しさの回復**である
+- 畳みを置く位置は ADR-025 で punycode 変換の後へ移した
+
+## ADR-025: 末尾ドメインドットの畳みを punycode 変換の後に置く
+
+### Context
+
+ADR-024 は末尾ドメインドットの畳みを **punycode 変換の前**に置いた。しかしその位置は判定が `endsWith(".")`（`U+002E`）でしかできず、**IDNA のラベル区切り文字を取りこぼす**。
+
+UTS46 はラベル区切りとして `.` (`U+002E`) / `．` (`U+FF0E`) / `。` (`U+3002`) / `｡` (`U+FF61`) の4文字を扱う。畳みの前段にある NFKC が `.` へ写すのは `．` だけであり、`｡` は `U+3002` になるだけ、`。` は不変である。結果 `user@example.com。` の canonical は `user@example.com.` となり、`user@example.com` と別値へ割れる。`EMAIL_PATTERN` の `\s` にも `trim()` にも `U+3002` は掛からないので、この入力は構造チェックを素通りする。
+
+canonical は **HMAC の主キー**なので、割れれば同一メールボックスで重複アカウントが作れる。さらにこの canonical は**自分自身の不動点ではない**（`user@example.com.` を再投入すると `user@example.com` になる）。canonical 化の唯一の出所が冪等でないことは、それ自体が欠陥である。
+
+### Decision
+
+**畳みを `toAsciiDomain` の後へ移す。** `stripRootDot(toAsciiDomain(NFKC + lowercase))` の順にする。
+
+- **UTS46 が4つのラベル区切りをすべて `.` へ写すので、変換後が全数を1箇所で拾える唯一の位置である。** 変換前で拾おうとすれば `U+3002` / `U+FF61` を個別に列挙することになり、UTS46 の表と二重管理になる
+- `toAsciiDomain` は非 ASCII のときだけ `URL` を通す。畳みをその**外側**に置くことで、ASCII 経路（`user@example.com.`）でも末尾ドットは従来どおり落ちる
+- **拒否条件は変えない。** 落とした結果が空、または依然 `.` で終わるものは `InvalidEmail`。`user@example.com。.` / `user@。` も空ラベルとして拒否される
+- spec 手順6 と `DOM-identity-005` の順序記述も同じ順へ揃える。**「8手順」の呼称は変えない**
+
+### Consequences
+
+- 良い点: `.` / `．` / `。` / `｡` のどの綴りでも1つの canonical へ収束する。日本語の文章から `連絡先は user@example.com。` を貼った入力が別クレデンシャルを作らない
+- **`canonical(canonical(x)) === canonical(x)` が成り立つ。** canonical 出力は ASCII・lowercase・末尾ドット無しであり、再投入時は NFKC も `toAsciiDomain` も `stripRootDot` も恒等になる。テストで固定した
+- 別アドレスが同一 canonical へ潰れる経路は増えない。`URL` が port / path / userinfo を吸う件の防御（ADR-023）は `toAsciiDomain` の内側に残っており、畳みの移動はその判定より後段に位置する
+- 未配備（ADR-005）なのでデータ移行コストはゼロ

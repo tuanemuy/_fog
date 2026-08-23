@@ -137,30 +137,53 @@ describe("Email", () => {
     );
   });
 
-  // NFKC runs before the dot is stripped, so the full-width spelling folds
-  // as well.
-  it("folds a full-width trailing root dot onto the same value", () => {
-    expect(Email.create("user@example.com．")).toBe(
-      Email.create("user@example.com"),
-    );
+  // UTS46 maps all four IDNA label separators onto `.`, and the strip runs
+  // after that conversion, so every spelling of the root folds. NFKC alone
+  // would only reach the full-width stop.
+  it.each([
+    ["full-width stop U+FF0E", "user@example.com．"],
+    ["ideographic stop U+3002", "user@example.com。"],
+    ["halfwidth ideographic stop U+FF61", "user@example.com｡"],
+  ])("folds a trailing root dot spelled as %s", (_label, raw) => {
+    expect(Email.create(raw)).toBe(Email.create("user@example.com"));
   });
 
   // Stripping is one dot, not all of them: an empty label is not a domain,
   // and folding it would merge two distinct addresses.
   it.each([
     ["two trailing dots", "user@example.com.."],
+    ["mixed trailing separators", "user@example.com。."],
     ["root only", "user@."],
+    ["ideographic root only", "user@。"],
   ])("rejects an empty domain label: %s", (_label, raw) => {
     expect(codeOf(() => Email.create(raw))).toBe(
       IdentityErrorCode.InvalidEmail,
     );
   });
 
-  // The strip sits before punycode conversion, so the IDN path folds too:
-  // `URL.hostname` would otherwise preserve the dot.
+  // The ASCII path skips the punycode conversion, so the strip has to sit
+  // outside it rather than inside.
   it("folds a trailing root dot on a non-ASCII domain", () => {
     expect(Email.create("user@exä.com.")).toBe("user@xn--ex-wia.com");
     expect(Email.create("user@exä.com.")).toBe(Email.create("user@exä.com"));
+    expect(Email.create("user@exä.com。")).toBe("user@xn--ex-wia.com");
+  });
+
+  // Canonicalisation is the key the credential mapping is keyed by, so it
+  // has to be its own fixed point: feeding an output back in must not move
+  // it onto a second credential.
+  it.each([
+    "user@example.com",
+    "  User@Example.COM  ",
+    "user@example.com.",
+    "user@example.com。",
+    "user@example.com｡",
+    "user@exä.com。",
+    "user@ｅｘａｍｐｌｅ.com",
+    "user@exämple.com",
+  ])("is its own fixed point for %s", (raw) => {
+    const once = Email.create(raw);
+    expect(Email.create(once)).toBe(once);
   });
 
   // A domain part that carries a port, path or userinfo would be swallowed

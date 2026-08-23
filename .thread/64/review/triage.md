@@ -131,3 +131,12 @@ fix内訳: domain 2 / application 3 / adapter 1 / presentation 2 / spec 0→休�
 
 R4: 新規 4 / fix 3 / fix-editorial 1 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: domain 2 / application 0→休止 / adapter 1 / presentation 0→休止 / spec 休止中（R2・R3 と fix ゼロ）
+
+## R5 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `domain/identity/valueObject.ts:Email/IDNAラベル区切り` | R5 | fix | R4 で入れた末尾ドット畳みが `U+3002` / `U+FF61` を取りこぼし、canonical が自分自身の不動点にならない。畳みを punycode 変換の後へ移す（ADR-025） | 0 |
+
+R5: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規1件・独立・fix 系のみで省略条件を満たす）
+fix内訳: domain 1 / adapter 0→休止 / general 0→休止（application・presentation・spec の休止分を General Review 1体が引き受け、受け入れ基準 AC-1〜AC-13 の全達成を確認した）

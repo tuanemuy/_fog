@@ -70,11 +70,10 @@ export default defineConfig({
     name: "durable-objects",
     include: [
       "packages/core/src/adapters/cloudflare/**/*.integration.test.ts",
-      // The identity usecases run against the Durable Objects now, so
-      // their integration suites belong to this pool and not to the D1
-      // one. Listed here the moment the D1 config stopped claiming them,
-      // because a directory neither config names runs in no pool at all
-      // and reports nothing.
+      // The identity usecases run against the Durable Objects, so their
+      // integration suites belong to this pool and not to the D1 one. A
+      // directory neither config names runs in no pool at all and reports
+      // nothing.
       "packages/core/src/application/**/*.integration.test.ts",
       "apps/web/app/worker/cloudflare/**/*.integration.test.ts",
     ],

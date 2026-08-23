@@ -5,10 +5,10 @@ import type {
 import type { User } from "../entity";
 
 /**
- * The per-user settings half of what used to be one `UserRepository`.
+ * The per-user settings half of the account.
  *
- * The credential half went to the Identity Directory when the physical
- * boundary split; what stays here is the `User` a single Durable Object
+ * The credential half lives on the Identity Directory side of the physical
+ * boundary; what this port covers is the `User` a single Durable Object
  * owns — the credential summary, the trash retention setting, and the OCC
  * version.
  *

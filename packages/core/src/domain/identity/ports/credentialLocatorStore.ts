@@ -71,13 +71,15 @@ export interface CredentialLocatorStore {
    *
    * **`credentialVersion` is written as the greater of the argument and
    * the highest value currently held by *any* row of the same
-   * `credentialId`** — not just the row being written, and **the rule
-   * applies to creating a row as much as to updating one**. Without it, a
-   * record that lands after another generation has advanced writes a
-   * stale version and the generations diverge; once they do,
-   * {@link advanceCredentialVersion} no longer has one answer to return
-   * and login's version check turns into whatever the implementation
-   * happens to read.
+   * `credentialId`, and that value is written to *every* one of those
+   * rows** — not just the row being written, and **the rule applies to
+   * creating a row as much as to updating one**. Without it, a record
+   * that lands after another generation has advanced writes a stale
+   * version, and one carrying a value above the stored maximum leaves the
+   * other generations behind; either way the generations diverge, and
+   * once they do {@link advanceCredentialVersion} no longer has one
+   * answer to return and login's version check turns into whatever the
+   * implementation happens to read.
    *
    * **Never a no-op when the row already exists.** A record that quietly
    * does nothing locks the user out at the next reachability check.

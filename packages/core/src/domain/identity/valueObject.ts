@@ -78,7 +78,10 @@ export const CredentialId = {
  * would redirect mail to a different mailbox. Non-ASCII local parts are
  * rejected outright rather than guessed at (SMTPUTF8 is not supported).
  * The domain part is NFKC-normalised, lowercased and converted to
- * punycode, since it is case- and IDNA-insensitive by definition.
+ * punycode, since it is case- and IDNA-insensitive by definition. A single
+ * trailing dot (the FQDN spelling of the root) is folded away; what is left
+ * may not end in another dot, because an empty label is not a domain and
+ * folding it would merge two distinct addresses onto one canonical value.
  */
 export type Email = string & { readonly [emailBrand]: true };
 
@@ -101,6 +104,16 @@ function invalidEmail(): never {
     IdentityErrorCode.InvalidEmail,
     "Invalid email address",
   );
+}
+
+// Runs after NFKC (so a full-width dot is folded too) and before punycode
+// conversion, so both the ASCII and the IDN path reach the same canonical
+// value for `example.com` and `example.com.`.
+function stripRootDot(domain: string): string {
+  if (!domain.endsWith(".")) return domain;
+  const stripped = domain.slice(0, -1);
+  if (stripped.length === 0 || stripped.endsWith(".")) return invalidEmail();
+  return stripped;
 }
 
 function toAsciiDomain(domain: string): string {
@@ -136,7 +149,7 @@ export const Email = {
     if (hasNonAscii(local)) return invalidEmail();
 
     const canonical = `${local.toLowerCase()}@${toAsciiDomain(
-      domain.normalize("NFKC").toLowerCase(),
+      stripRootDot(domain.normalize("NFKC").toLowerCase()),
     )}`;
 
     // Punycode can lengthen the address, so the RFC 5321 path limit is

@@ -621,3 +621,24 @@ bucket 番号は全長 HMAC を `2^32` で割った剰余を `bucketCount` で�
 - **実装は spec に無い追加ガードを1つ持つ。** 非 ASCII ドメインの punycode 変換に `URL` を使うため、`url.href !== "http://" + url.hostname + "/"` なら `InvalidEmail` へ倒す。`URL` は port / path / query / userinfo を黙って `hostname` の外へ落とすので、これが無いと `user@exä.com/x` と `user@exä.com` が同一 canonical へ潰れる（＝別人のクレデンシャルへ当たる経路になる）
 - **`new URL` の `TypeError` を `BusinessRuleError(InvalidEmail)` へ翻訳する狭い `try / catch` が1箇所ある。** 値オブジェクトの構築は CLAUDE.md が認める検証境界そのものであり、`URL` は失敗を戻り値で返す API を持たないのでこの形以外に取りようが無い
 - 限界: **変異テストで生存した等価変異が2件ある。** (1)「最後の `@`」→「最初の `@`」は、`EMAIL_PATTERN` が `@` を2個含む文字列を先に弾くため観測できない。(2) domain 部の `NFKC` は、後段の `URL`（UTS46 マッピング）に包含される範囲があり、非 ASCII 経路では単独で落ちない。どちらも「テストが薄い」ではなく「その位置では区別できない」であり、テストを足しても赤くならない
+
+## ADR-024: `Email` の canonical 化で末尾ドメインドットを畳む
+
+### Context
+
+直前のラウンドで `Email` の canonical 化を `spec/domains/identity.md` の8手順へ揃えた（ADR-023）。ところが**その8手順に末尾ドメインドットの規定が無い**。domain 部を扱う唯一の手順は手順6であり、NFKC + lowercase + punycode で止まっている。つまりこれは**実装の逸脱ではなく spec 側の穴**である。
+
+canonical は **HMAC の主キー**なので、穴の代償は表示の揺れでは済まない。`user@example.com.` と `user@example.com` が別クレデンシャルへ割れると、同一メールボックスで重複アカウントが作れ、綴りを変えた本人が締め出されうる。
+
+### Decision
+
+**畳む。** domain 部の NFKC + lowercase の後、punycode 変換の前に、末尾のドット1個を落とす。
+
+- **落とした結果が空、または依然 `.` で終わるものは `InvalidEmail`。** `user@.` / `user@example.com..` のような空ラベルを新たな collapse にしないため、1個だけ落として残りは拒否に倒す
+- **spec 側にも同時に足す。** 実装だけ直すと spec との乖離が復活する。手順6の中に節として足し、**「8手順」という呼称は壊さない**（手順を9個に増やさない）
+
+### Consequences
+
+- 良い点: FQDN 表記のメールアドレスが1つの canonical へ収束するので、HMAC も bucket も1つに決まる
+- 未配備（ADR-005）なので**データ移行コストはゼロ**。出荷後だと既存の `hmac` 列と locator の引き直しになるのでゼロではない
+- 手順5（local 部は lowercase のみで NFKC を掛けない）とは非対称になる。ただし**ドメイン部は IDNA 上 FQDN 表記と等価**であり、local 部の不透明性とは前提が違う。したがってこれは非対称の受容判断ではなく、**正しさの回復**である

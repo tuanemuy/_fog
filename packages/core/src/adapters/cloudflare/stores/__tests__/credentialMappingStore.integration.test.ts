@@ -55,6 +55,8 @@ type MappingRow = Readonly<{
   change_state: string | null;
   change_origin: string | null;
   credential_version: number;
+  encrypted_canonical: string;
+  encryption_nonce: string;
   failed_attempts: number;
   next_attempt_allowed_at: number | null;
   caller_token: string;
@@ -71,8 +73,8 @@ function rowOf(
   return storage.sql
     .exec<MappingRow>(
       `SELECT credential_id, status, user_id, password_verifier, pending_verifier,
-              change_state, change_origin, credential_version, failed_attempts,
-              next_attempt_allowed_at, caller_token
+              change_state, change_origin, credential_version, encrypted_canonical,
+              encryption_nonce, failed_attempts, next_attempt_allowed_at, caller_token
        FROM credential_mappings WHERE credential_id = ?`,
       credentialId,
     )
@@ -471,6 +473,45 @@ describe("the caller-binding floor on the reservation side", () => {
       expect(isSystemError(error)).toBe(true);
       expect(isSystemError(error) && error.code).toBe("CONFIGURATION_ERROR");
       expect(rowOf(storage, CREDENTIAL_ID)).toBeUndefined();
+    });
+  });
+});
+
+describe("reserveCredential — the re-send that converges on its own row", () => {
+  it("succeeds and replaces the sealed canonical, nonce and all", async () => {
+    await inBucket(async (seam, storage) => {
+      await reserve(seam, COORDINATE);
+
+      await expect(
+        reserve(seam, COORDINATE, {
+          sealedCanonical: {
+            ciphertext: "ciphertext-2",
+            encryptionGeneration: 1,
+            nonce: "nonce-2",
+          },
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(rowOf(storage, CREDENTIAL_ID)).toMatchObject({
+        encrypted_canonical: "ciphertext-2",
+        encryption_nonce: "nonce-2",
+      });
+    });
+  });
+
+  // What holds this is the absence of `status` from the update branch's
+  // `SET`, so nothing but this test notices a column added back to it.
+  it("leaves a settled mapping settled when the re-send arrives after activation", async () => {
+    await inBucket(async (seam, storage) => {
+      await reserve(seam, COORDINATE);
+      await activate(seam, COORDINATE);
+
+      await expect(reserve(seam, COORDINATE)).resolves.toBeUndefined();
+
+      expect(rowOf(storage, CREDENTIAL_ID)).toMatchObject({
+        status: "active",
+        user_id: OWNER,
+      });
     });
   });
 });

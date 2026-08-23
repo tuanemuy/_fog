@@ -128,6 +128,41 @@ describe("Email", () => {
     expect(nfd).toBe(nfc);
   });
 
+  // The FQDN spelling names the same mailbox, so it has to land on the same
+  // credential; leaving the dot in would split one person across two
+  // accounts and lock them out after the spelling changes.
+  it("folds a trailing root dot onto the same value", () => {
+    expect(Email.create("user@example.com.")).toBe(
+      Email.create("user@example.com"),
+    );
+  });
+
+  // NFKC runs before the dot is stripped, so the full-width spelling folds
+  // as well.
+  it("folds a full-width trailing root dot onto the same value", () => {
+    expect(Email.create("user@example.com．")).toBe(
+      Email.create("user@example.com"),
+    );
+  });
+
+  // Stripping is one dot, not all of them: an empty label is not a domain,
+  // and folding it would merge two distinct addresses.
+  it.each([
+    ["two trailing dots", "user@example.com.."],
+    ["root only", "user@."],
+  ])("rejects an empty domain label: %s", (_label, raw) => {
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  // The strip sits before punycode conversion, so the IDN path folds too:
+  // `URL.hostname` would otherwise preserve the dot.
+  it("folds a trailing root dot on a non-ASCII domain", () => {
+    expect(Email.create("user@exä.com.")).toBe("user@xn--ex-wia.com");
+    expect(Email.create("user@exä.com.")).toBe(Email.create("user@exä.com"));
+  });
+
   // A domain part that carries a port, path or userinfo would be swallowed
   // by the IDNA parser and collapse two distinct addresses onto one value.
   it.each([

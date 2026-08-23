@@ -10,7 +10,7 @@
 | DOM-identity-002 | AiClientConnection エンティティ | spec/domains/identity.md#AiClientConnection | active / revoked の直和型（revokedAt は revoked のみ）。**createdAtResetVersion（作成時点の resetVersion。生成後は不変）**を持ち、リセット完了時の自動失効の対象はこの値が前進前の resetVersion と等しい接続だけである。create / revoke（active のみ・不可逆）/ recordUsage（OCC 非対象のベストエフォート更新）を提供する |
 | DOM-identity-003 | UserId 値オブジェクト | spec/domains/identity.md#UserId | ブランド型。trim 後非空を create で検証し、違反は BusinessRuleError を throw する |
 | DOM-identity-004 | AiClientConnectionId 値オブジェクト | spec/domains/identity.md#AiClientConnectionId | ブランド型。trim 後非空の不透明文字列として検証する |
-| DOM-identity-005 | Email 値オブジェクト | spec/domains/identity.md#Email | canonical 化の唯一の出所。trim → 構造チェック → 最後の `@` で分割 → local 部は非 ASCII 拒否・lowercase のみ（NFKC を掛けない）→ domain 部は NFKC + lowercase + punycode → 再結合、の順で正規化する。長さ上限 320 を正規化の前後で2回見る。違反は InvalidEmail |
+| DOM-identity-005 | Email 値オブジェクト | spec/domains/identity.md#Email | canonical 化の唯一の出所。trim → 構造チェック → 最後の `@` で分割 → local 部は非 ASCII 拒否・lowercase のみ（NFKC を掛けない）→ domain 部は NFKC + lowercase + 末尾のドット1個を落とす（落とした結果が空、または依然 `.` で終わるものは拒否）+ punycode → 再結合、の順で正規化する。長さ上限 320 を正規化の前後で2回見る。違反は InvalidEmail |
 | DOM-identity-006 | PlainPassword 値オブジェクト | spec/domains/identity.md#PlainPassword | 8〜128文字を検証（違反は PasswordTooWeak）。ログ・永続化への漏出を防止する実装を持つ |
 | DOM-identity-007 | PasswordHash 値オブジェクト | spec/domains/identity.md#PasswordHash | 非空のみ検証する不透明文字列。照合は文字列比較ではなく PasswordHasher.verify 経由に限定される |
 | DOM-identity-008 | SsoProvider 値オブジェクト | spec/domains/identity.md#SsoProvider | "google" \| "apple" のリテラルユニオン。違反は UnsupportedSsoProvider |

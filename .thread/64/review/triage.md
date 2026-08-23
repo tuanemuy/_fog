@@ -117,4 +117,17 @@ fix内訳: domain 3 / application 1 / adapter 4 / presentation 2 / spec 0
 | `spec/inventory/test.md:178/TC-loginWithPassword-016` | R3 | fix-editorial | 台帳の PASS 条件に対応する前提が定義側に無かった（L22 を in-place で拡張・行数不変） | 0 |
 
 R3: 新規 20 / fix 8 / fix-editorial 12 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
-fix内訳: domain 2 / application 3 / adapter 1 / presentation 2 / spec 0
+fix内訳: domain 2 / application 3 / adapter 1 / presentation 2 / spec 0→休止
+（spec 観点は R2・R3 と連続で fix ゼロ。次ラウンドは起動しない）
+
+## R4 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `ports/credentialLocatorStore.ts:record + stores/credentialLocatorStore.ts/契約と実装の不整合` | R4 domain W-001 | fix | spec L600/L602 が既に「全行に同時に効く」「全世代が同値」を要求済み。実装と JSDoc が追いついていない実装漏れ | 0 |
+| `domain/identity/valueObject.ts:Email/末尾ドメインドット` | R4 domain W-002 | fix | spec の8手順に末尾ドットの規定が無い＝**設計の穴**。canonical は HMAC 主キーで、割れると重複アカウント／締め出し。実装と spec を対で直す（ADR-024） | 0 |
+| `stores/credentialMappingStore.ts:reserveCredential/テスト網羅` | R4 adapter W-001 | fix | 他5操作は両側固定済みで、収束側だけ空いている非対称 | 0 |
+| `presentation/currentUser.ts:104-108 + authState.ts/セッション・パフォーマンス` | R4 presentation W-001 | fix-editorial | 指摘は事実だが折り返し後は公開画面へ出るので往復の実コストは小さい。cookie 破棄は残しコメントの効果主張を落とす（要確認1→(b)） | 0 |
+
+R4: 新規 4 / fix 3 / fix-editorial 1 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: domain 2 / application 0→休止 / adapter 1 / presentation 0→休止 / spec 休止中（R2・R3 と fix ゼロ）

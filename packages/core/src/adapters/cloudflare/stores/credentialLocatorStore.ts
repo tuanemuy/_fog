@@ -127,10 +127,12 @@ export function createCredentialLocatorStore(
         );
       }
       // The greater of the argument and the highest value **any** row of
-      // this credential holds, applied to inserts as much as to updates: a
-      // record that lands after another generation has advanced must not
-      // create a row at the stale version, or the generations diverge and
-      // `advanceCredentialVersion` stops having one answer to return.
+      // this credential holds, written to every one of those rows: a record
+      // that lands after another generation has advanced must not create a
+      // row at the stale version, and one that carries a value above the
+      // stored maximum must not leave the other generations behind. Either
+      // way the generations diverge and `advanceCredentialVersion` stops
+      // having one answer to return.
       const highest =
         sql
           .exec<{ highest: number | null }>(
@@ -164,6 +166,16 @@ export function createCredentialLocatorStore(
         locator.label,
         now,
         now,
+      );
+
+      sql.exec(
+        `UPDATE credential_locators
+           SET credential_version = ?, updated_at = ?
+         WHERE credential_id = ? AND credential_version < ?`,
+        credentialVersion,
+        now,
+        locator.credentialId,
+        credentialVersion,
       );
     },
 

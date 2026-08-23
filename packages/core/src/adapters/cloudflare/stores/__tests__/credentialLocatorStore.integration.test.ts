@@ -126,6 +126,37 @@ describe("CredentialLocatorStore.record — the monotonic rule", () => {
     });
   });
 
+  // The other direction of the same rule: an argument above the stored
+  // maximum has to lift the generations it is not writing, or
+  // `advanceCredentialVersion` returns a value `findByCredentialId` never
+  // reports and login's version check can never match again.
+  it("lifts every other generation when the argument is above the stored maximum", async () => {
+    await inStore(async (seam, storage) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.credentialLocatorStore.record(locator(1, { credentialVersion: 5 }));
+        ctx.credentialLocatorStore.record(locator(2, { credentialVersion: 5 }));
+      });
+
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(locator(1, { credentialVersion: 7 })),
+      );
+
+      expect(rowsOf(storage).map((row) => row.credential_version)).toEqual([
+        7, 7,
+      ]);
+
+      const advanced = await seam.runUnitOfWork<number>((ctx) =>
+        ctx.credentialLocatorStore.advanceCredentialVersion(CREDENTIAL_ID),
+      );
+      expect(advanced).toBe(8);
+
+      const found = await seam.runUnitOfWork<CredentialLocator | null>((ctx) =>
+        ctx.credentialLocatorStore.findByCredentialId(CREDENTIAL_ID),
+      );
+      expect(found?.credentialVersion).toBe(8);
+    });
+  });
+
   // A record that quietly does nothing because the row exists locks the
   // user out at the next reachability check.
   it("is never a no-op on an existing row", async () => {

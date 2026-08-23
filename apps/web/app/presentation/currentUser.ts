@@ -103,8 +103,11 @@ export async function requireUserId(): Promise<string> {
 
   // Unconditional, and that is what keeps the three refusals
   // indistinguishable: whichever one it was, that token will never pass
-  // again, so leaving it in the browser only buys a Durable Object round
-  // trip on every later navigation.
+  // again. Limit: this is not where a dead cookie is usually met — under
+  // `_app` the `beforeLoad` calls `readAuthStateFn`, which turns back to
+  // `/login` first and never touches the cookie, so what reaches here is a
+  // server-function call or an expiry that raced a request already past
+  // `beforeLoad`.
   endSession();
 
   // `getRequestUrl()` is whatever URL is being served, which for a server

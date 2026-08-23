@@ -12,7 +12,10 @@ export const IdentityErrorCode = {
   InvalidTrashRetentionDays: "IDENTITY_INVALID_TRASH_RETENTION_DAYS",
   /** A factory was handed a credential set holding no login method. */
   LoginMethodRequired: "IDENTITY_LOGIN_METHOD_REQUIRED",
-  /** Removing a credential would leave no login method behind. */
+  /**
+   * Removing a credential would leave no login method behind. No issuer
+   * today; it returns with `removeCredential` (#12).
+   */
   LastCredentialRemoval: "IDENTITY_LAST_CREDENTIAL_REMOVAL",
 } as const;
 

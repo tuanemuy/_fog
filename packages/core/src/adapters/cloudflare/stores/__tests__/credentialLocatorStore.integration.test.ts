@@ -1,4 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
+import { isSystemError } from "@repo/core/application/errors";
 import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
 import type { CredentialLocator } from "@repo/core/domain/identity/ports/credentialLocatorStore";
 import { CredentialId } from "@repo/core/domain/identity/valueObject";
@@ -63,6 +64,16 @@ async function inStore(
   await runInDurableObject(stub, async (instance, state) => {
     await fn(seamOf<UserDataUnitOfWorkContext>(instance), state.storage);
   });
+}
+
+async function codeOf(operation: Promise<unknown>): Promise<string> {
+  try {
+    await operation;
+  } catch (error) {
+    if (isSystemError(error)) return error.code;
+    throw error;
+  }
+  throw new Error("expected the operation to throw");
 }
 
 // `record`'s monotonic rule is what keeps all generations of one
@@ -157,6 +168,29 @@ describe("CredentialLocatorStore — generation-independent identity", () => {
       expect(rowsOf(storage).map((row) => row.credential_version)).toEqual([
         4, 4,
       ]);
+    });
+  });
+
+  // Returning as if it had advanced would hand the directory side a
+  // version this object never wrote, and the two would align on it.
+  it("refuses to report a version for a credential it holds no row of", async () => {
+    await inStore(async (seam) => {
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(
+          locator(1, {
+            credentialId: CredentialId.create("cred-2"),
+            mapping: mapping(1, "b".repeat(64)),
+          }),
+        ),
+      );
+
+      await expect(
+        codeOf(
+          seam.runUnitOfWork<number>((ctx) =>
+            ctx.credentialLocatorStore.advanceCredentialVersion(CREDENTIAL_ID),
+          ),
+        ),
+      ).resolves.toBe("DATA_INTEGRITY_ERROR");
     });
   });
 

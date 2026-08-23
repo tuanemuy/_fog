@@ -64,30 +64,90 @@ export const CredentialId = {
   },
 };
 
+/**
+ * A canonicalised email address.
+ *
+ * This factory is the single source of canonicalisation: the value it
+ * returns is what the credential mapping is keyed by, so two spellings of
+ * the same mailbox that canonicalise apart become two separate
+ * credentials — a second account for one person, and a login that fails
+ * after the spelling changes.
+ *
+ * The local part is lowercased but never Unicode-normalised: it is opaque
+ * octets to the receiving MTA, and folding full-width or ligature forms
+ * would redirect mail to a different mailbox. Non-ASCII local parts are
+ * rejected outright rather than guessed at (SMTPUTF8 is not supported).
+ * The domain part is NFKC-normalised, lowercased and converted to
+ * punycode, since it is case- and IDNA-insensitive by definition.
+ */
 export type Email = string & { readonly [emailBrand]: true };
 
 // Deliberately structural (`local@domain`, no whitespace) rather than a
 // full RFC 5322 grammar: the authoritative check on an address is whether
 // mail to it is delivered, and an over-strict pattern rejects valid
-// addresses. Length is capped at the RFC 5321 path limit.
+// addresses.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+$/;
+
+function hasNonAscii(value: string): boolean {
+  for (const char of value) {
+    const codePoint = char.codePointAt(0);
+    if (codePoint !== undefined && codePoint >= 0x80) return true;
+  }
+  return false;
+}
+
+function invalidEmail(): never {
+  throw new BusinessRuleError(
+    IdentityErrorCode.InvalidEmail,
+    "Invalid email address",
+  );
+}
+
+function toAsciiDomain(domain: string): string {
+  if (!hasNonAscii(domain)) return domain;
+  let url: URL;
+  try {
+    url = new URL(`http://${domain}`);
+  } catch {
+    return invalidEmail();
+  }
+  // The parser silently absorbs a port, path, query or userinfo into parts
+  // `hostname` drops. Two distinct addresses would then collapse onto one
+  // canonical value, so demand that the host was all there was to parse.
+  if (url.href !== `http://${url.hostname}/`) return invalidEmail();
+  return url.hostname;
+}
 
 export const Email = {
   create: (raw: string): Email => {
-    const normalized = raw.trim().toLowerCase();
-    if (codePointLength(normalized) > EMAIL_MAX_LENGTH) {
+    const trimmed = raw.trim();
+    if (codePointLength(trimmed) > EMAIL_MAX_LENGTH) {
       throw new BusinessRuleError(
         IdentityErrorCode.InvalidEmail,
         `Email exceeds maximum length (${EMAIL_MAX_LENGTH})`,
       );
     }
-    if (!EMAIL_PATTERN.test(normalized)) {
+    if (!EMAIL_PATTERN.test(trimmed)) return invalidEmail();
+
+    const separator = trimmed.lastIndexOf("@");
+    const local = trimmed.slice(0, separator);
+    const domain = trimmed.slice(separator + 1);
+
+    if (hasNonAscii(local)) return invalidEmail();
+
+    const canonical = `${local.toLowerCase()}@${toAsciiDomain(
+      domain.normalize("NFKC").toLowerCase(),
+    )}`;
+
+    // Punycode can lengthen the address, so the RFC 5321 path limit is
+    // checked again on the value that is actually stored.
+    if (codePointLength(canonical) > EMAIL_MAX_LENGTH) {
       throw new BusinessRuleError(
         IdentityErrorCode.InvalidEmail,
-        "Invalid email address",
+        `Email exceeds maximum length (${EMAIL_MAX_LENGTH})`,
       );
     }
-    return normalized as Email;
+    return canonical as Email;
   },
 };
 

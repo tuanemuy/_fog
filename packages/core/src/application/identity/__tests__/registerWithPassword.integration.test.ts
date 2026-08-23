@@ -127,7 +127,7 @@ describe("registerWithPassword — the four phases", () => {
 
     const { userId, credentialId } = await registerAccount(container, email);
 
-    await inUserDataStorage(userId, (storage) => {
+    const accountCallerToken = await inUserDataStorage(userId, (storage) => {
       const account = storage.sql
         .exec<{
           status: string;
@@ -162,12 +162,18 @@ describe("registerWithPassword — the four phases", () => {
           )
           .toArray(),
       ).toEqual([{ credential_id: credentialId, usable_for_login: 1 }]);
+
+      return account?.caller_token ?? null;
     });
 
     await inDirectoryStorage(email, (storage) => {
       const mapping = readMapping(storage, credentialId);
       expect(mapping?.status).toBe("active");
       expect(mapping?.user_id).toBe(userId);
+      // The caller binding is one secret held on both sides: the directory
+      // only answers a request that carries the token the user's object
+      // stores. Two different values would leave the binding meaningless.
+      expect(mapping?.caller_token).toBe(accountCallerToken);
       // The candidate and the saga's locator set survive activation: they
       // are the only material a terminated saga's clean-up works from.
       expect(mapping?.candidate_user_id).toBe(userId);

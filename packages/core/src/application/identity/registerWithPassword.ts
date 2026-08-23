@@ -13,11 +13,10 @@ export type RegisterWithPasswordOutput = {
   userId: string;
 };
 
-function emailAlreadyRegistered(cause?: unknown): ConflictError {
+function emailAlreadyRegistered(): ConflictError {
   return new ConflictError(
     "EMAIL_ALREADY_REGISTERED",
     "That email address is already registered",
-    cause,
   );
 }
 

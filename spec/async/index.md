@@ -153,7 +153,7 @@ consumer は event payload から送信内容を組み立てず、**発行元 DO
 ### consumer の置き場
 
 - **consumer と DLQ ハンドラは request Worker の `queue()` ハンドラに置く。Worker は request / state の2本のままである。**
-- **メール provider の秘密の帰属が state Worker から request Worker へ移る**（`.dev.vars.example` の追記は実装が担う）。
+- **メール provider の秘密の帰属が state Worker から request Worker へ移る。秘密の帰属（どの Worker がどれを持つか）の正本は `apps/web/.dev.vars.example` である**。
 - 同居させても判定規則2 は空文化しない — そこで言う「独立」は実行責任の独立だからである。物理的に分けたくなったときは Worker を1本足せばよく、その判断は運用の材料が出てから運用設計が行う。
 
 ### 責務分界と DLQ

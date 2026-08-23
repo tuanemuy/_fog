@@ -100,6 +100,65 @@ describe("Email", () => {
       );
     },
   );
+
+  it.each([
+    ["accented local part", "üser@example.com"],
+    ["CJK local part", "ユーザー@example.com"],
+  ])("rejects a non-ASCII local part: %s", (_label, raw) => {
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  it("converts a non-ASCII domain to punycode", () => {
+    expect(Email.create("user@exämple.com")).toBe("user@xn--exmple-cua.com");
+  });
+
+  it("folds full-width domain characters to their ASCII form", () => {
+    expect(Email.create("user@ｅｘａｍｐｌｅ.com")).toBe("user@example.com");
+  });
+
+  // The domain part is the only half that is Unicode-normalised, so the two
+  // spellings of "ä" have to land on one credential; the local part is left
+  // alone on purpose and is not covered by this.
+  it("canonicalises NFC and NFD domains to the same value", () => {
+    const nfc = Email.create("user@ex\u00e4mple.com");
+    const nfd = Email.create("user@exa\u0308mple.com");
+    expect(nfc).toBe("user@xn--exmple-cua.com");
+    expect(nfd).toBe(nfc);
+  });
+
+  // A domain part that carries a port, path or userinfo would be swallowed
+  // by the IDNA parser and collapse two distinct addresses onto one value.
+  it.each([
+    ["path", "user@exä.com/x"],
+    ["port", "user@exä.com:8080"],
+  ])("rejects a non-ASCII domain carrying a %s", (_label, raw) => {
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  // Punycode lengthens the address, so an input inside the 320 limit can
+  // leave it once converted.
+  it("rejects an address that exceeds 320 characters only after conversion", () => {
+    const domain = `${"\u00e4".repeat(50)}.com`;
+    const raw = `${"a".repeat(320 - 1 - domain.length)}@${domain}`;
+    expect([...raw]).toHaveLength(320);
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  // The limit is read before normalisation as well, so a decomposed domain
+  // that would only fit once NFKC has composed it is still rejected.
+  it("rejects an address longer than 320 characters before normalisation", () => {
+    const raw = `${"a".repeat(220)}@${"a\u0308".repeat(50)}.com`;
+    expect([...raw]).toHaveLength(325);
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
 });
 
 describe("PlainPassword", () => {

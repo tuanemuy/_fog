@@ -2,6 +2,7 @@ import { trippingIdentityGateway } from "@repo/core/application/__tests__/fakes"
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { isSystemError } from "@repo/core/application/errors";
+import type { IdentityGateway } from "@repo/core/application/identity/gateway";
 import { createIdentityTuning } from "@repo/core/application/identity/tuning";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
@@ -77,7 +78,9 @@ describe("endSession", () => {
 describe("startSession", () => {
   let issued: ReadonlyArray<readonly [string, number, Date]>;
 
-  beforeEach(() => {
+  function installContainer(
+    readAccountState: IdentityGateway["readAccountState"],
+  ): void {
     issued = [];
     const container = {
       config: { ...content, appUrl: "http://localhost:3000" },
@@ -88,13 +91,7 @@ describe("startSession", () => {
         (name) => {
           throw new Error(`startSession must not reach ${name}`);
         },
-        {
-          readAccountState: async () => ({
-            status: "active",
-            sessionEpoch: SESSION_EPOCH,
-            resetVersion: 0,
-          }),
-        },
+        { readAccountState },
       ),
       identityTuning: createIdentityTuning(),
       passwordHasher: {
@@ -120,6 +117,14 @@ describe("startSession", () => {
     } satisfies RequestContainer;
 
     installContainerStore({ getStore: () => container });
+  }
+
+  beforeEach(() => {
+    installContainer(async () => ({
+      status: "active",
+      sessionEpoch: SESSION_EPOCH,
+      resetVersion: 0,
+    }));
   });
 
   it("issues exactly one token, stamped with the container clock and the account's session generation", async () => {
@@ -144,6 +149,29 @@ describe("startSession", () => {
     expect(written[0]).toContain("HttpOnly");
     expect(written[0]).toContain("SameSite=Lax");
     expect(written[0]).toContain(`Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}`);
+  });
+
+  // The issuing half of the asymmetry: a caller that reached here without
+  // an account has no generation to stamp, and a silent zero would mint a
+  // token no later revocation could refuse. `getCurrentUserId` takes the
+  // same state as "nobody" instead — `currentUser.test.ts` holds that leg.
+  it("refuses to issue a token when the account read comes back empty", async () => {
+    installContainer(async () => null);
+    const written: string[] = [];
+
+    let caught: unknown;
+    try {
+      await startSession(USER_ID, (value) => {
+        written.push(value);
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(isSystemError(caught)).toBe(true);
+    expect(isSystemError(caught) && caught.code).toBe("DATA_INTEGRITY_ERROR");
+    expect(issued).toEqual([]);
+    expect(written).toEqual([]);
   });
 
   // Shares `writeSessionCookie` with `endSession`, so this also guards

@@ -166,8 +166,16 @@ const ALREADY_REGISTERED: Readonly<Record<CredentialKind, string>> = {
  * key that turns an address into one is distributed to the request Worker
  * alone, so this side is handed the result and never re-derives it.
  *
- * **Every write is one CAS statement whose matched-row count is read
- * back.** The predicates are drawn from `operation_id` / `change_state` /
+ * **Every write is one CAS statement, and its matched-row count is read
+ * back on four of the six writer paths** — `reserveCredential`,
+ * `activateReservation`, `beginCredentialChange` and `promoteVerifier`.
+ * The two deletes do not read it back: their bindings *are* the predicate,
+ * so telling a mismatch from an absent row would answer for somebody
+ * else's row (see `cancelReservation`). The seventh write path does not
+ * either — a row deleted between login resolving it and the report
+ * arriving costs the abuse counter's advance and nothing more, and the
+ * report has no caller to answer.
+ * The predicates are drawn from `operation_id` / `change_state` /
  * `status` / `saga_committed` / `caller_token` / `credential_id`; there is
  * no OCC `version` column here and none is layered on top, because two
  * authorities over one row is exactly what the CAS form avoids.
@@ -438,6 +446,11 @@ export function createCredentialMappingWriter(
  * failure side needs no read-back and no second statement: SQLite evaluates
  * every `SET` expression against the row as it stood before the statement,
  * so one `CASE` over `failed_attempts` decides both columns at once.
+ *
+ * **Neither branch reads its matched-row count back.** Matching no row
+ * means the mapping was deleted between login resolving it and this
+ * report; what is lost is the counter's advance, and the contract returns
+ * nothing to report it to.
  */
 export function createCredentialAttemptRecorder(
   sql: SqlStorage,

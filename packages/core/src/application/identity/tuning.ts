@@ -119,6 +119,12 @@ export function createIdentityTuning(
       "Identity tuning: loginLockoutThreshold must be an integer >= 1",
     );
   }
+  if (tuning.loginLockoutBaseMs <= 0) {
+    throw new SystemError(
+      SystemErrorCode.ConfigurationError,
+      "Identity tuning: loginLockoutBaseMs must be positive, or the lockout never engages",
+    );
+  }
   if (tuning.loginLockoutMaxMs < tuning.loginLockoutBaseMs) {
     throw new SystemError(
       SystemErrorCode.ConfigurationError,

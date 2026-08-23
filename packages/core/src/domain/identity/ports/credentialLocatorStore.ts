@@ -45,7 +45,8 @@ export type CredentialLocator = Readonly<{
  * one generation and not the others leaves the two sides disagreeing.
  *
  * Every method is synchronous. Driver failures become
- * `SystemError(DatabaseError)`.
+ * `SystemError(DatabaseError)`; a stored row that cannot be read back as a
+ * {@link CredentialLocator} is `SystemError(DataIntegrityError)`.
  */
 export interface CredentialLocatorStore {
   /** Every credential this Durable Object holds. There is no `userId` predicate. */
@@ -90,6 +91,9 @@ export interface CredentialLocatorStore {
    * **Not idempotent** — each call advances — so a resuming saga must not
    * re-issue it; it reads the current value with
    * {@link findByCredentialId} instead.
+   *
+   * **Matching no row is `SystemError(DataIntegrityError)`** — there is no
+   * value after the advance to report.
    *
    * The single answer this returns is what the directory side aligns to.
    * That it *is* single rests on `record`'s monotonic rule above: all

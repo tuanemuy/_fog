@@ -90,3 +90,31 @@ fix内訳: domain 6 / application 5 / adapter 4 / presentation 4 / spec 4
 R2: 新規 24 / fix 10 / fix-editorial 14 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: domain 3 / application 1 / adapter 4 / presentation 2 / spec 0
 （spec 観点の指摘は全て fix-editorial。ただし spec 側は他観点の決定の写しを多数受けたため次ラウンドも起動する）
+
+## R3 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `docs/test.md:19/全数申告` | R3 | fix-editorial | 同じ PR が `d1/schema.ts` を「would」へ直しており docs 側だけが現在形で偽 | 0 |
+| `ports/credentialLocatorStore.ts:advanceCredentialVersion/契約の完全性` | R3 | fix | R2 で `AccountStore` に入れた0行契約の解決が本ポートへ及んでいない | 0 |
+| `domain/identity/valueObject.ts:Email/specとの乖離` | R3 | fix | canonical が HMAC 入力になった今、乖離は主キーの分裂を生む。未配備なら移行コスト0（要確認1→(a)） | 0 |
+| `ports/accountStore.ts:AccountState.status/死んだ状態` | R3 | fix-editorial | R1 で fix-editorial とした限界1文が**未実施**だった | 0 |
+| `domain/identity/errorCode.ts:LastCredentialRemoval/死んだエラーコード` | R3 | fix-editorial | 兄弟と同形の1文で揃う | 0 |
+| `domain/identity/entity.ts:credentialKind/エラークラス体系` | R3 | fix-editorial | 新符号は spec の符号宣言を伴うため採らず1文で塞ぐ（要確認5→(a)） | 0 |
+| `application/identity/tuning.ts:97/test-coverage` | R3 | fix | ADR-014 の成果を支えるものがコード自身しか無い | 0 |
+| `application/identity/tuning.ts:122/correctness` | R3 | fix | `loginLockoutBaseMs` だけ検査が無く非正値で規則 i が黙って消える | 0 |
+| `application/identity/registerWithPassword.ts:16/dead-code` | R3 | fix | 唯一の呼び出しが `cause` を渡さず、渡す経路も無い | 0 |
+| `userDataDurableObject.ts:recordCredentialLocator/呼び出し元束縛` | R3 | fix-editorial | 照合実装は `AccountStore` の6メソッド目を要し AC-2 を破る。限界1文×2 + #74 で追跡（要確認2→(a)） | 0 |
+| `stores/credentialMappingStore.ts/モジュールJSDoc` | R3 | fix-editorial | 全数申告が偽。射程を実装で確かめて限定した（読み戻すのは7経路中4つ） | 0 |
+| `registerWithPassword.integration.test.ts/caller_token同値` | R3 | fix | 両側束縛の同値性を型も lint も守れない | 0 |
+| `session.ts:55 + currentUser.ts:58/テスト` | R3 | fix | 非対称の両脚が同時に反転しても赤くならない | 0 |
+| `currentUser.ts:58-60 + session.ts:54/セッション` | R3 | fix-editorial | domain W-003 と同一論点。presentation 側にも同義の1文 | 0 |
+| `currentUser.ts:13-18/ドキュメント` | R3 | fix-editorial | 「a single port call」が本 PR で偽 | 0 |
+| `currentUser.ts:99-102/cookie衛生` | R3 | fix | 無条件に失効 cookie を書けば3経路の非開示は保たれる（要確認3→(a)） | 0 |
+| `spec/database/index.md:728/CAS述語の全数` | R3 | fix-editorial | 4列の「すべて」が6列の新正本と食い違う。正本を指す形へ | 0 |
+| `docs/backend_implementation_example.md:385/d1に残るものの全数` | R3 | fix-editorial | R2 の片側取りこぼし | 0 |
+| `spec/async/index.md:156, spec/inventory/adapter.md:168/委譲表現` | R3 | fix-editorial | R2 の `rotation/index.md:42` と同一表現の双子 | 0 |
+| `spec/inventory/test.md:178/TC-loginWithPassword-016` | R3 | fix-editorial | 台帳の PASS 条件に対応する前提が定義側に無かった（L22 を in-place で拡張・行数不変） | 0 |
+
+R3: 新規 20 / fix 8 / fix-editorial 12 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: domain 2 / application 3 / adapter 1 / presentation 2 / spec 0

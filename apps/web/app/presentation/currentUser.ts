@@ -8,13 +8,17 @@ import { redirect } from "@tanstack/react-router";
 import { getRequestUrl, setResponseHeader } from "@tanstack/react-start/server";
 import { cache } from "react";
 import { toSafeRedirect } from "./redirectSearch";
-import { readSessionToken } from "./session";
+import { endSession, readSessionToken } from "./session";
 
 /**
  * Authentication helpers for server components and server functions.
  *
  * `getCurrentUserId` is the escape hatch of hitting `getContainer()`
- * directly: a single port call with no usecase module.
+ * directly: two port calls and the revocation rule that joins them, with
+ * no usecase module. It sits here rather than inward because
+ * `requireUserId` below is the authoritative guard every server execution
+ * point calls for itself, and because `react.cache` — a presentation-side
+ * fold — is what holds the account read to once per request.
  */
 
 /**
@@ -29,6 +33,12 @@ import { readSessionToken } from "./session";
  * `null`, because saying *why* a token was refused tells the holder what
  * has happened to the account behind it — and because a session that
  * cannot name an account is a session, not a fault.
+ *
+ * **Limit: no guard reads `status` today, this check included** —
+ * `sessionEpoch` is the only authority on expiry, so `deleting` /
+ * `deleted` stop neither login, nor session validation, nor the issue of a
+ * fresh session, until the withdrawal saga and the callers of
+ * `AccountStore.beginDeletion` arrive (#74).
  *
  * An account that is not there arrives as `SystemError(NOT_INITIALIZED)`:
  * the User Data DO's gate refuses an object it never initialised without
@@ -90,6 +100,12 @@ export async function requireUserId(): Promise<string> {
     setResponseHeader("cache-control", "no-store, private");
     return userId;
   }
+
+  // Unconditional, and that is what keeps the three refusals
+  // indistinguishable: whichever one it was, that token will never pass
+  // again, so leaving it in the browser only buys a Durable Object round
+  // trip on every later navigation.
+  endSession();
 
   // `getRequestUrl()` is whatever URL is being served, which for a server
   // function is `/_serverFn/...` — never a place to send a signed-in user

@@ -8,6 +8,13 @@
  * The one conditional update below conditions on `status`.
  */
 export type AccountState = Readonly<{
+  /**
+   * **Limit: no guard reads this value today** — `sessionEpoch` is the only
+   * authority on expiry, so `deleting` / `deleted` stop neither login, nor
+   * session validation, nor the issue of a fresh session, until the
+   * withdrawal saga and the callers of {@link AccountStore.beginDeletion}
+   * arrive (#74).
+   */
   status: "active" | "deleting" | "deleted";
   /** The only authority on session expiry. Monotonically increasing. */
   sessionEpoch: number;
@@ -88,6 +95,10 @@ export interface AccountStore {
    * account, deleting a mapping, recording a locator — fails its binding
    * check, because that check treats `NULL` as a mismatch before it
    * compares anything.
+   *
+   * **Limit: the entry point that records a locator does not check the
+   * caller binding today** — the issuers that require the check
+   * (`record-remapped-locator` / `abandon-account`) are outside this slice.
    *
    * **Matching no row is `SystemError(DataIntegrityError)`.** Returning as
    * a no-op would leave `caller_token` `NULL` and every later operation

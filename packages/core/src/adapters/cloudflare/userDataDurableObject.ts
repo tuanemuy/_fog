@@ -151,6 +151,10 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
    * while the procedure still reads as unfinished — and the clean-up that
    * runs after a terminated saga would then be entitled to abandon a
    * completed account.
+   *
+   * **Limit: this entry point does not check the caller binding today** —
+   * the issuers that require the check (`record-remapped-locator` /
+   * `abandon-account`) are outside this slice.
    */
   async recordCredentialLocator(
     input: RecordCredentialLocatorInput,

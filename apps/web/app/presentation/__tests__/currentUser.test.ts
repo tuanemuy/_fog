@@ -40,14 +40,16 @@ const SESSION_EPOCH = 2;
 type Verified = { userId: string; sessionEpoch: number } | null;
 
 /**
- * What the account read answers: a generation, or the failure it raises.
+ * What the account read answers: a generation, the failure it raises, or
+ * nothing at all.
  *
- * The shipped gateway never answers `null` for an account that is not
- * there — the User Data DO's gate refuses an uninitialised object with
- * `SystemError(NOT_INITIALIZED)` — so the suite drives that state by the
- * throw the production path actually produces.
+ * An account that was never initialised reaches here as
+ * `SystemError(NOT_INITIALIZED)` — the User Data DO's gate refuses the
+ * object before reading a row — so the suite drives that state by the
+ * throw the production path actually produces. `null` is the other
+ * state: an initialised object whose `account` row is gone.
  */
-type AccountAnswer = number | SystemError;
+type AccountAnswer = number | SystemError | null;
 
 let verifyCalls: ReadonlyArray<readonly [string, Date]>;
 let accountReads: readonly string[];
@@ -67,6 +69,7 @@ function installContainer(
       {
         readAccountState: async (userId: string) => {
           accountReads = [...accountReads, userId];
+          if (account === null) return null;
           if (typeof account !== "number") throw account;
           return {
             status: "active",
@@ -182,6 +185,19 @@ describe("the session generation check", () => {
 
     const { getCurrentUserId } = await currentUser();
     await expect(getCurrentUserId()).resolves.toBeNull();
+  });
+
+  // The half of the asymmetry this side owns: an initialised object whose
+  // `account` row is gone names nobody, and naming nobody is what a
+  // session check answers. `startSession` takes the same state as a broken
+  // invariant instead — `session.test.ts` holds that leg.
+  it("reports nobody when the account read comes back empty", async () => {
+    mocks.cookie = TOKEN;
+    installContainer({ userId: USER_ID, sessionEpoch: SESSION_EPOCH }, null);
+
+    const { getCurrentUserId } = await currentUser();
+    await expect(getCurrentUserId()).resolves.toBeNull();
+    expect(accountReads).toEqual([USER_ID]);
   });
 
   // The only fold is `react.cache`'s, and it ends with the request — so a
@@ -304,5 +320,40 @@ describe("requireUserId", () => {
     expect(isRedirect(caught) && caught.options.search).toEqual({
       redirect: "/settings",
     });
+  });
+
+  // A token refused for a stale generation costs a Durable Object round
+  // trip on every later navigation for as long as it stays in the browser.
+  // The expiry cookie is written unconditionally, so clearing it neither
+  // depends on nor discloses which of the three refusals happened.
+  it("clears the session cookie whichever way the token was refused", async () => {
+    const written: Array<readonly [string, string]> = [];
+
+    mocks.cookie = "tampered.token";
+    installContainer(null);
+    await captureRedirect();
+    written.push(...mocks.headers);
+
+    mocks.headers = [];
+    mocks.cookie = TOKEN;
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      SESSION_EPOCH + 1,
+    );
+    await captureRedirect();
+    written.push(...mocks.headers);
+
+    mocks.headers = [];
+    mocks.cookie = TOKEN;
+    installContainer({ userId: USER_ID, sessionEpoch: SESSION_EPOCH }, null);
+    await captureRedirect();
+    written.push(...mocks.headers);
+
+    expect(written).toHaveLength(3);
+    for (const [name, value] of written) {
+      expect(name).toBe("set-cookie");
+      expect(value).toContain(`${SESSION_COOKIE_NAME}=;`);
+      expect(value).toContain("Max-Age=0");
+    }
   });
 });

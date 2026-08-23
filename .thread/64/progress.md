@@ -1,6 +1,6 @@
 # 残存課題 — Issue #64: クレデンシャル基盤・ログイン到達性検査
 
-steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm lint` / `pnpm format:check` / `pnpm test` はクリーン。unit 934 / integration 191 / failed 0）。ここに記録するのは、実装できなかったものではなく、**この Issue のスコープ内では閉じられないと判明した限界**である。
+steps.md の22ステップはすべて実装済みで、レビュー3周目（R1〜R3）の修正まで反映済み（`pnpm typecheck` / `pnpm lint` / `pnpm format:check` / `pnpm test` はクリーン。unit 1001 / integration 223 / failed 0）。ここに記録するのは、実装できなかったものではなく、**この Issue のスコープ内では閉じられないと判明した限界**である。
 
 ## 1. 鍵ローテーションの限界（#44 へ）
 
@@ -30,6 +30,8 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 | `User.addCredential` / `removeCredential` と `LastCredentialRemoval` 不変条件 | #12 / #74（**本 Issue では未実装**） |
 | `credential_mappings.saga_committed` の書き手 | #74（掃除） |
 
+**`credentialMappingStore.ts` のモジュール JSDoc が挙げる CAS 述語の列に `status` / `saga_committed` があるが、現在どの文もこの2列を条件にしていない。** 予約の掃除（＝#74 の担当）が付いて初めて述語に入る列であり、**実装のほうが正しく、列挙が先取りしている**。7つの書き込み口のうち読み戻しを持つのが4つであることは R3 で射程を限定して現在形へ直したが、この列挙は正本（`spec/database/index.md`）側の集合をそのまま写しているので残した。
+
 ## 3. リセットトークンの同時削除が no-op
 
 `cancelReservation` / `deleteMapping` / `beginCredentialChange` は、同一トランザクションで `password_reset_tokens` 行を削除・無効化する規則を持つ（ADR-003）。**その表は #12 のスコープなので存在せず、削除は no-op になる。**
@@ -53,6 +55,7 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 ## 6. 本 Issue で解消しなかった既存の乱れ
 
 - **`adapters/d1/pendingBatch.ts` と `repositories/helpers.ts` の `isOccGuardViolation` が呼び出し元0件になった。** `occGuard.integration.test.ts` が同じ仕掛けを pin しているので残置した。**撤去は別 Issue とし、D1 アダプター全体の整理と同時に行う**（ステップ15 が消したのはレガシー UoW と `UserRepository` まで。ここだけ先に消すと pin だけが宙に浮く）
+- **`packages/core/src/adapters/d1/schema.ts:20` のコメントが「trim + lowercase で正規化済み」と旧挙動を述べている。** `Email` の canonical 化を spec の8手順へ揃えた（ADR-023）結果、事実でなくなった。D1 の `users` 表は本 PR 以降どこからも読まれないので実害は無いが、**上の撤去（D1 アダプター全体の整理）と同時に直す**
 - **SSO の登録・ログイン経路は本 Issue に無い。** `CredentialMappingRepository.findBySsoIdentity` は契約として置いただけで呼び出し元が0件であり、`registerWithPassword` 側だけが「予約の獲得で判定する」形になっている。両者が揃うのは SSO 経路を実装する #12 の時点である
 - **`IdentityTuning` に台帳 ID が無い**（ADR-018）。運用値は既存台帳でも「読む側の行が持つ」扱いなので規則どおりだが、次のスライスのチェックリストには載らない
 
@@ -70,3 +73,11 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 - **なぜ本 Issue で閉じないか**: 揃えるには `credential_mappings` へ digest 列を足す必要があり、schema + spec の変更になる
 - **記録先**: #74（後始末の再送機構を持ち込む側で、両側の収束条件を揃える）
 - **副次的な限界**: digest の材料に `locators` を含めたので、digest が**配列順に敏感**である。現状 saga は常に1要素なので実害は無く、ソート正規化は入れていない
+
+## 9. 逆引きの記録が呼び出し元束縛を照合しない（#74 へ）
+
+`userDataDurableObject.ts` の `recordCredentialLocator`（逆引きの記録の入口）は、`spec` とポート JSDoc が言う **caller binding（`account.caller_token`）の照合を実行していない。**
+
+- **なぜ本 Issue で閉じないか**: 照合するには `caller_token` を**同一トランザクション内で読む**手段が要る。`AccountStore` は `find` / `advanceSessionEpoch` / `advanceResetVersion` / `initializeCallerBinding` / `beginDeletion` の**5メソッド**で、6メソッド目を足すと **AC-2 と `spec/domains/identity.md` L460–506 の「5メソッド」を破る**。ポートの形を先に崩す判断を、照合を要求する呼び出し元が1件も無いスライスで下すことはしない
+- **適用した回避策**: 限界をポート（`initializeCallerBinding`）と DO（`recordCredentialLocator`）の**両方の JSDoc に独立文で宣言**した
+- **追跡先**: **#74**。照合を要求する発行元（`record-remapped-locator` / `abandon-account`）がそのスライスに入るので、**それらの実装と同時に照合も実装する**

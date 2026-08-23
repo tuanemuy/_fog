@@ -382,7 +382,7 @@ Key points:
 4. both registration points raise a re-arm flag, which `takeRearmRequest()` hands to the caller **after** `run` has returned; `setAlarm()` is asynchronous and cannot be issued from inside `transactionSync`
 5. when `transactionSync` throws, the flag is cleared again — the rows rolled back, so nothing should be woken for them
 
-There is no second provider. The transitional D1 one went with the `users` table's last caller, so `UnitOfWorkProvider` — synchronous, `async`-rejecting — is now the only unit-of-work contract in the repository. What remains of the D1 adapter is the driver-error classification and the schema its integration tests pin.
+There is no second provider. The transitional D1 one went with the `users` table's last caller, so `UnitOfWorkProvider` — synchronous, `async`-rejecting — is now the only unit-of-work contract in the repository. What remains of the D1 adapter is the driver-error classification, the schema its integration tests pin, and `pendingBatch.ts`, which no longer has a caller.
 
 ### Durable Object entry points
 

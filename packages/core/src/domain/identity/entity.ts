@@ -192,6 +192,9 @@ export const User = {
   },
 };
 
+// Inside `reconstruct` only: the bare `Error` is wrapped in
+// `RehydrationError` there, and a caller reaching this from anywhere else
+// would carry an unclassified error out to the transport boundary.
 function credentialKind(raw: string): CredentialKind {
   if (raw !== "email" && raw !== "sso") {
     throw new Error(`Unknown credential kind: ${raw}`);

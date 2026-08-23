@@ -1,6 +1,11 @@
 import { trippingIdentityGateway } from "@repo/core/application/__tests__/fakes";
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import type { RequestContainer } from "@repo/core/application/di/types";
+import {
+  isSystemError,
+  SystemError,
+  SystemErrorCode,
+} from "@repo/core/application/errors";
 import { createIdentityTuning } from "@repo/core/application/identity/tuning";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
@@ -34,13 +39,25 @@ const SESSION_EPOCH = 2;
 
 type Verified = { userId: string; sessionEpoch: number } | null;
 
+/**
+ * What the account read answers: a generation, or the failure it raises.
+ *
+ * The shipped gateway never answers `null` for an account that is not
+ * there — the User Data DO's gate refuses an uninitialised object with
+ * `SystemError(NOT_INITIALIZED)` — so the suite drives that state by the
+ * throw the production path actually produces.
+ */
+type AccountAnswer = number | SystemError;
+
 let verifyCalls: ReadonlyArray<readonly [string, Date]>;
+let accountReads: readonly string[];
 
 function installContainer(
   verified: Verified,
-  accountEpoch: number | null = SESSION_EPOCH,
+  account: AccountAnswer = SESSION_EPOCH,
 ): void {
   verifyCalls = [];
+  accountReads = [];
   const container = {
     config: { ...content, appUrl: "https://app.example" },
     identityGateway: trippingIdentityGateway(
@@ -48,14 +65,15 @@ function installContainer(
         throw new Error(`reading the session must not reach ${name}`);
       },
       {
-        readAccountState: async () =>
-          accountEpoch === null
-            ? null
-            : {
-                status: "active",
-                sessionEpoch: accountEpoch,
-                resetVersion: 0,
-              },
+        readAccountState: async (userId: string) => {
+          accountReads = [...accountReads, userId];
+          if (typeof account !== "number") throw account;
+          return {
+            status: "active",
+            sessionEpoch: account,
+            resetVersion: 0,
+          };
+        },
       },
     ),
     identityTuning: createIdentityTuning(),
@@ -166,9 +184,11 @@ describe("the session generation check", () => {
     await expect(getCurrentUserId()).resolves.toBeNull();
   });
 
-  // Read on every request and never cached: a cache here is exactly a
+  // The only fold is `react.cache`'s, and it ends with the request — so a
+  // second request re-reads the generation rather than answering from the
+  // first. Anything held across containers here would be exactly the
   // window in which a revoked session still works.
-  it("consults the account on every call rather than answering from the first one", async () => {
+  it("keeps no answer across requests and re-reads the generation", async () => {
     mocks.cookie = TOKEN;
     installContainer(
       { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
@@ -182,12 +202,14 @@ describe("the session generation check", () => {
       SESSION_EPOCH + 1,
     );
     await expect(getCurrentUserId()).resolves.toBeNull();
+    expect(accountReads).toEqual([USER_ID]);
   });
 
-  // Saying *why* a token was refused tells an attacker whether the account
-  // exists and what has happened to it, so the three answers are one
-  // answer.
-  it("gives one indistinguishable answer to a refused signature, a stale generation and a missing account", async () => {
+  // Saying *why* a token was refused tells the holder what has happened to
+  // the account behind it, so the three answers are one answer. The third
+  // leg is driven by the throw the shipped gateway produces, not by a
+  // `null` no production path returns.
+  it("gives one indistinguishable answer to a refused signature, a stale generation and an account that is not there", async () => {
     const { getCurrentUserId } = await currentUser();
     const answers: Array<string | null> = [];
 
@@ -202,10 +224,40 @@ describe("the session generation check", () => {
     );
     answers.push(await getCurrentUserId());
 
-    installContainer({ userId: USER_ID, sessionEpoch: SESSION_EPOCH }, null);
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      new SystemError(
+        SystemErrorCode.NotInitialized,
+        "This Durable Object has not been initialised",
+      ),
+    );
     answers.push(await getCurrentUserId());
 
     expect(answers).toEqual([null, null, null]);
+  });
+
+  // The translation is one code wide. Folding any other system failure
+  // into "nobody" would send a broken deploy to `/login` instead of
+  // surfacing it.
+  it("lets a system failure that is not an uninitialised object through", async () => {
+    mocks.cookie = TOKEN;
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      new SystemError(SystemErrorCode.DatabaseError, "storage refused"),
+    );
+
+    const { getCurrentUserId } = await currentUser();
+    let caught: unknown;
+    try {
+      await getCurrentUserId();
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(isSystemError(caught)).toBe(true);
+    expect(isSystemError(caught) && caught.code).toBe(
+      SystemErrorCode.DatabaseError,
+    );
   });
 
   it("turns a revoked session into the same redirect an expired one gets", async () => {

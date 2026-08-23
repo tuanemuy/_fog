@@ -195,6 +195,14 @@ function verifiableRow(
  * value-object failures, which everywhere else in the codebase surface as
  * `BusinessRuleError`.
  *
+ * **A row that cannot be read back is not one of those ways.** Stored
+ * material that violates its invariants — an empty credential id, an empty
+ * verifier — is drift rather than an answer, and the directory's reader
+ * raises `SystemError(DataIntegrityError)` for it before anything here
+ * sees the row. That is why the verifier this hands to `PasswordHasher` is
+ * material the reader has already vouched for, and why a corrupted
+ * directory cannot look like a wrong password forever.
+ *
  * Response time is levelled the same way: every path that cannot verify
  * against real material still pays for one key derivation
  * ({@link burnVerificationTime}), so the wall clock does not disclose what

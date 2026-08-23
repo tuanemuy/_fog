@@ -41,11 +41,20 @@ export function createUserSettingsRepository(
   now: number,
 ): UserSettingsRepository {
   return {
-    // Writes both single-row tables, which is what makes "the account
-    // exists" one fact rather than two. It runs in the same
-    // `transactionSync` as the schema's initialisation branch, so a
-    // failure anywhere in `initialize-account` leaves the Durable Object
-    // at zero bytes instead of leaving an empty one behind.
+    /**
+     * Writes both single-row tables, which is what makes "the account
+     * exists" one fact rather than two. It runs in the same
+     * `transactionSync` as the schema's initialisation branch, so a
+     * failure anywhere in `initialize-account` leaves the Durable Object
+     * at zero bytes instead of leaving an empty one behind.
+     *
+     * **Limit: this entry writes the settings half of the aggregate only,
+     * and reads nothing from `user.credentials`.** The credential side
+     * owns those values, and `CredentialLocatorStore.record` is the sole
+     * writer of the `credential_locators` rows `find` projects them back
+     * from — so a `User` handed here with a credential the reverse
+     * index never receives is caught by neither a type nor a test.
+     */
     insert: (user) => {
       sql.exec(
         `INSERT INTO account (

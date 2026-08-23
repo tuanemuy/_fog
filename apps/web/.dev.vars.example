@@ -21,11 +21,12 @@
 #   IDENTITY_MAIL_ENCRYPTION_KEY — state Worker (never leaves the Durable Object)
 #   PROVIDER_IDEMPOTENCY_KEY     — state Worker (never leaves the Durable Object)
 #
-# **The two keys above are distributed to opposite Workers on purpose.**
-# The request Worker can compute where a credential lives and cannot read
-# any address back; the state Worker can read an address back and cannot
-# compute where anything lives. Handing either key to both Workers
-# collapses that split, and nothing in the code would notice.
+# **DIRECTORY_ROUTING_SECRET and IDENTITY_MAIL_ENCRYPTION_KEY are
+# distributed to opposite Workers on purpose.** The request Worker can
+# compute where a credential lives and cannot read any address back;
+# the state Worker can read an address back and cannot compute where
+# anything lives. Handing either key to both Workers collapses that
+# split, and nothing in the code would notice.
 #
 # **Locally the split does not hold.** Both wrangler configs sit in this
 # same directory and `.dev.vars` is resolved against the config's

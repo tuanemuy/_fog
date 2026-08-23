@@ -83,6 +83,9 @@ export type RequestServerConfig = AppConfig &
  * it belongs to the state Worker and never leaves the Durable Object.
  */
 export type ServerEnv = Readonly<{
+  // No request path reads this binding any more; it stays because
+  // dropping it also rewrites the Pulumi resources and the wrangler
+  // renderer, and retiring the D1 adapter is a change of its own.
   DB: D1Database;
   APP_URL: string;
   USER_DATA: DurableObjectNamespace<UserDataDurableObject>;

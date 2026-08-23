@@ -72,9 +72,10 @@ describe("deriveLocator", () => {
 
   // Carried on the entry rather than fixed globally, because the count is
   // an attribute of the generation: a rotation that changes it is what
-  // opens a new set of buckets.
+  // opens a new set of buckets. A power of two, like every real count —
+  // `bucketIndexOf` favours the leading buckets under any other value.
   it("keeps the bucket inside the generation's own count", async () => {
-    const bucketCount = 7;
+    const bucketCount = 8;
     const key = entry({ bucketCount });
 
     for (let index = 0; index < 64; index += 1) {

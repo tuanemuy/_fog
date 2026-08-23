@@ -89,9 +89,26 @@ function usableForLogin(row: MappingRow, kind: CredentialKind): boolean {
   return kind === "sso" || row.password_verifier !== null;
 }
 
+/**
+ * Stored material is either absent or usable; an empty string is neither.
+ *
+ * The column admits it — there is no `CHECK` — so the state is decided
+ * here, where a stored row that cannot be read back is drift. Left to the
+ * caller it would arrive as material to verify against, and login would
+ * answer a corrupted row with the refusal it reserves for a wrong
+ * password.
+ */
+function passwordVerifierOf(raw: string | null): string | null {
+  if (raw !== null && raw.length === 0) {
+    throw integrity("Stored credential mapping has empty password material");
+  }
+  return raw;
+}
+
 function toRecord(row: MappingRow): CredentialMappingRecord {
   try {
     const kind = credentialKindOf(row.kind);
+    const passwordVerifier = passwordVerifierOf(row.password_verifier);
     return {
       mapping: {
         credentialId: CredentialId.create(row.credential_id),
@@ -107,7 +124,7 @@ function toRecord(row: MappingRow): CredentialMappingRecord {
             ? null
             : new Date(row.next_attempt_allowed_at),
       },
-      passwordVerifier: row.password_verifier,
+      passwordVerifier,
       sealedCanonical: {
         ciphertext: row.encrypted_canonical,
         encryptionGeneration: row.encryption_generation,
@@ -157,6 +174,15 @@ const ALREADY_REGISTERED: Readonly<Record<CredentialKind, string>> = {
  *
  * **Verification itself does not happen here.** `PasswordHasher` computes
  * it, outside this transaction and outside this Durable Object.
+ *
+ * **Limit: the Durable Object stores do not classify a unique-index
+ * violation into the shared error contracts.** `cm_credential_id_uq` here,
+ * and `cl_hmac_uq` on the locator side, would reach the caller as an
+ * unclassified `SystemError` rather than a `ConflictError` — tolerable
+ * only because no path reaches either: `credential_id` is a fresh UUIDv7,
+ * and one credential holds one locator row per key generation. The slice
+ * that puts a second credential on one address (#12) brings the
+ * translation with it.
  *
  * **Limit: every reset-token side effect below is a no-op today.**
  * `cancelReservation` / `deleteMapping` are specified to delete that
@@ -409,6 +435,23 @@ export function createCredentialMappingWriter(
  * verification refused because the lockout was still in force reports
  * nothing at all — advancing the counter there is what would let an
  * attacker keep pushing the lockout out.
+ *
+ * **The failure statement advances the row; it does not overwrite it.**
+ * The caller reads the counters, pays for a key derivation and only then
+ * reports, so attempts that overlap on one credential all compute from the
+ * same read — writing their value verbatim would leave the counter one
+ * higher however many attempts were in flight, and raising the parallelism
+ * would be enough to keep guessing without ever reaching a lockout. Taking
+ * the higher of the row's own advance and the reported value closes that
+ * window without moving the ceiling or the decay into this statement: the
+ * caller still decides the value, and the row decides that the value may
+ * not pull it backwards. A report carrying no timestamp leaves the stored
+ * one where it is, rather than lifting a lockout an overlapping attempt
+ * has just written.
+ *
+ * **Limit: the stored counter therefore falls only on a success.** A value
+ * the decay lowered is not written back, so the decay reaches the wait
+ * through the caller's read of the row rather than through the row itself.
  */
 export function createCredentialAttemptRecorder(
   sql: SqlStorage,
@@ -429,12 +472,19 @@ export function createCredentialAttemptRecorder(
         );
         return;
       }
+      const reportedAt = outcome.nextAttemptAllowedAt?.getTime() ?? null;
       sql.exec(
         `UPDATE credential_mappings
-         SET failed_attempts = ?, next_attempt_allowed_at = ?, updated_at = ?
+         SET failed_attempts = max(failed_attempts + 1, ?),
+             next_attempt_allowed_at = max(
+               coalesce(next_attempt_allowed_at, ?),
+               coalesce(?, next_attempt_allowed_at)
+             ),
+             updated_at = ?
          WHERE kind = ? AND hmac = ? AND credential_id = ?`,
         outcome.failedAttempts,
-        outcome.nextAttemptAllowedAt?.getTime() ?? null,
+        reportedAt,
+        reportedAt,
         now,
         locator.kind,
         locator.hmac,

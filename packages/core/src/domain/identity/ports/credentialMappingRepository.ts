@@ -102,6 +102,11 @@ export type CredentialMapping = Readonly<{
  * Uniqueness is **not** decided by calling these first and writing after:
  * that check would race. {@link CredentialMappingWriter.reserveCredential}
  * decides it by winning the reservation.
+ *
+ * **Limit: no type implements this interface.** The contract it states is
+ * answered by the pair described on {@link CredentialMappingReader}, and
+ * nothing checks that the pair still answers it — if one half drifts, no
+ * type and no test turns red on this interface.
  */
 export interface CredentialMappingRepository {
   /** Resolves a canonicalised address. `Email.create` already normalised it. */
@@ -193,9 +198,13 @@ export type ReserveCredentialParams = Readonly<{
   /** Caller-binding opaque value, mirrored from `account.caller_token`. */
   callerToken: string;
   sealedCanonical: SealedCanonical;
-  /** Written only where the credential is meant to be a password login method. */
+  /**
+   * Written only where the credential is meant to be a password login
+   * method. Together with `coordinate.kind` it **is** the authority on
+   * whether the mapping is usable for login, which is why no separate flag
+   * travels with a write.
+   */
   passwordVerifier: string | null;
-  usableForLogin: boolean;
   /** Absolute expiry of the reservation. */
   reservedUntil: Date;
   coordinatorRole: ReservationRole;
@@ -206,7 +215,6 @@ export type ActivateReservationParams = Readonly<{
   /** Matched against the row: only the procedure that took the reservation may settle it. */
   operationId: string;
   userId: UserId;
-  usableForLogin: boolean;
 }>;
 
 export type CancelReservationParams = Readonly<{
@@ -293,8 +301,8 @@ export interface CredentialMappingWriter {
   reserveCredential(params: ReserveCredentialParams): void;
 
   /**
-   * Promotes a reservation to a settled mapping and fixes
-   * `usableForLogin`.
+   * Promotes a reservation to a settled mapping by writing the owning
+   * user onto it.
    *
    * Affects only the row still held by the same procedure. `false` means
    * no such row — the reservation was cancelled or taken over.

@@ -16,12 +16,17 @@ export type GetCurrentUserOutput = CurrentUserView;
  * so a miss means the account was deleted while a session outlived it —
  * hence `NotFoundError` rather than an authorization failure.
  *
- * **Two Durable Objects, in order.** The settings and the credential
- * summary come from the user's own object; the address itself lives on the
- * Identity Directory side, encrypted under a key the request Worker does
+ * **Four round trips render the screen, and three of them address the
+ * same object.** `readAccountState` (session verification),
+ * `readUserSettings` and `findCredentialLocator` all go to the user's own
+ * Durable Object; `readCanonicalForUser` goes to the Identity Directory,
+ * where the address is held encrypted under a key the request Worker does
  * not hold. The first object cannot call the second — a stub factory is
  * asynchronous and cannot sit on a unit-of-work context — so the request
- * path visits them in turn.
+ * path visits them in turn. The two reads of the user's own object stay
+ * separate rather than folding into one entry: the coordinate the second
+ * returns must not ride on a response whose credential summary already
+ * has the output DTO's shape.
  *
  * **Exactly one row is decrypted, and it is the caller's own.** The
  * directory entry is bound to the owning `userId`, and there is no batch

@@ -6,11 +6,11 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 
 ### 1-1. 鍵コミットメントの照合が実装に無い
 
-`spec/rotation/index.md` は鍵コミットメント（state Worker 側の `{ role, generation, keyDigest, bucketCount }`）と bucket 側の4点照合を「初期デプロイ（単一世代）から必須の常設変数」と断定しているが、**実装に state Worker 側のコミットメント変数も照合も無い**。
+`spec/rotation/index.md` は鍵コミットメント（state Worker 側の `{ role, generation, keyDigest, bucketCount }`）と bucket 側の4点照合を定めているが、**実装に state Worker 側のコミットメント変数も照合も無い**。spec 側は「previous を持つ世代集合を配布する時点で keyring と対で必須になる」の断定へ直したので、単一世代の現状と食い違う記述は残っていない。
 
 - **影響**: 写像鍵・メール暗号鍵を取り違えたままデプロイしても、起動時に検出されない。単一世代のあいだは「取り違えた鍵で書いて取り違えた鍵で読む」ので動いてしまい、正しい鍵に戻した時点で既存データが読めなくなる
-- **なぜ本 Issue で閉じないか**: 照合は `bucketCount` と `keyDigest` の一致を見るもので、鍵世代の管理（#44）と一体の設計になる。単独で足すとコミットメントの持ち方だけ先に固定してしまう
-- **記録先**: CLAUDE.md の「コードが規則に追いついていない穴は docs に記録せず issue tracker で追う」に従い、`spec/` には書いていない。**Phase 5 で Issue に起票する**
+- **なぜ本 Issue で閉じないか**: 照合は `bucketCount` と `keyDigest` の一致を見るもので、鍵世代の管理（#67）と一体の設計になる。単独で足すとコミットメントの持ち方だけ先に固定してしまう
+- **記録先**: CLAUDE.md の「コードが規則に追いついていない穴は docs に記録せず issue tracker で追う」に従い、`spec/` には書いていない。**#67 が「鍵コミットメント（state Worker のデプロイ変数。役割つき・照合4点）と `.dev.vars.example` の帰属表追記」を本文でスコープ済みなので、新規起票は不要である**
 
 ### 1-2. 2世代 lookup の再プローブが無い
 

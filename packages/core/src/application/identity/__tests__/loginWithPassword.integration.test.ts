@@ -257,6 +257,23 @@ describe("loginWithPassword (integration)", () => {
     expect(isSystemError(error) && error.code).toBe("DATA_INTEGRITY_ERROR");
   });
 
+  // Same line, drawn on the material rather than on the identity: the
+  // column has no CHECK, so an empty verifier is a state the schema admits
+  // and login must not verify against. Answering it with
+  // `INVALID_CREDENTIALS` would report drift as a wrong password;
+  // rebuilding a value object from it would answer with a third kind.
+  it("surfaces an empty stored verifier as SystemError (TC-loginWithPassword-010)", async () => {
+    const container = createTestContainer();
+    const account = await registerAccount(container);
+    await updateMapping(account, "password_verifier = ''");
+
+    const error = await capture(() => login(container, account.email));
+
+    expect(isValidationError(error)).toBe(false);
+    expect(isBusinessRuleError(error)).toBe(false);
+    expect(isSystemError(error) && error.code).toBe("DATA_INTEGRITY_ERROR");
+  });
+
   it("distinguishes a failing verify computation from a mismatch (TC-loginWithPassword-011)", async () => {
     const seeding = createTestContainer();
     const { email } = await registerAccount(seeding);
@@ -444,6 +461,44 @@ describe("reporting how a verification went (TC-loginWithPassword-016)", () => {
     expect(await readCounters(account)).toEqual({
       failed_attempts: 0,
       next_attempt_allowed_at: null,
+    });
+  });
+
+  // Every attempt reads the counters, pays for a key derivation and only
+  // then reports, so attempts that overlap on one credential all compute
+  // from the same read. If the report overwrote the row, the counter would
+  // land at one however many attempts were in flight, and raising the
+  // parallelism would be enough to keep guessing without ever reaching a
+  // lockout. The hasher here holds both attempts until both have read.
+  it("counts every overlapping failure that computed from the same read", async () => {
+    let atTheHasher = 0;
+    let admit = (): void => undefined;
+    const bothHaveRead = new Promise<void>((resolve) => {
+      admit = resolve;
+    });
+    const delegate = new FakePasswordHasher();
+    const container = createTestContainer({
+      clock: FIXED_CLOCK,
+      passwordHasher: {
+        hash: (plain) => delegate.hash(plain),
+        verify: async (plain, hash) => {
+          atTheHasher += 1;
+          if (atTheHasher === 2) admit();
+          await bothHaveRead;
+          return delegate.verify(plain, hash);
+        },
+      },
+    });
+    const account = await registerAccount(container);
+
+    await Promise.all([
+      capture(() => login(container, account.email, "wrong-password")),
+      capture(() => login(container, account.email, "wrong-password")),
+    ]);
+
+    expect(await readCounters(account)).toEqual({
+      failed_attempts: 2,
+      next_attempt_allowed_at: NOW.getTime(),
     });
   });
 

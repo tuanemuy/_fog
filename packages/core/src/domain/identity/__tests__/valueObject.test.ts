@@ -5,6 +5,7 @@ import {
   Actor,
   AiClientConnectionId,
   ClientName,
+  CredentialId,
   Email,
   PasswordHash,
   PlainPassword,
@@ -40,6 +41,38 @@ describe("UserId", () => {
     expect(codeOf(() => UserId.create("   \t\n "))).toBe(
       IdentityErrorCode.InvalidUserId,
     );
+  });
+});
+
+describe("CredentialId", () => {
+  it("accepts a non-empty id", () => {
+    expect(CredentialId.create("01950000-0000-7000-8000-0000000000c1")).toBe(
+      "01950000-0000-7000-8000-0000000000c1",
+    );
+  });
+
+  // The same credential is named from two Durable Objects (the user's own
+  // and its Identity Directory bucket), so trimming has to be part of the
+  // value rather than of a caller: an untrimmed copy would compare unequal
+  // to a trimmed one and the reachability check at login would miss.
+  it("trims surrounding whitespace", () => {
+    expect(CredentialId.create("  cred-1\t\n")).toBe("cred-1");
+  });
+
+  it.each([
+    ["empty string", ""],
+    ["whitespace only", "   \t\n "],
+  ])("rejects %s with BusinessRuleError", (_label, raw) => {
+    expect(codeOf(() => CredentialId.create(raw))).toBe(
+      IdentityErrorCode.InvalidCredentialId,
+    );
+  });
+
+  it("keeps the brand: a raw string is not assignable", () => {
+    const credentialId: CredentialId = CredentialId.create("cred-1");
+    // @ts-expect-error a plain string is not a CredentialId
+    const forged: CredentialId = "cred-1";
+    expect(credentialId).toBe(forged);
   });
 });
 

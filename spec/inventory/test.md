@@ -175,7 +175,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-loginWithPassword-013 | credentialVersion 不一致 | spec/testcases/identity/loginWithPassword.md#L19 | 照合で拒否され ValidationError("INVALID_CREDENTIALS") なら PASS |
 | TC-loginWithPassword-014 | changeState 中間状態 | spec/testcases/identity/loginWithPassword.md#L20 | null でない間はダミー材料が返り旧新どちらも通らなければ PASS |
 | TC-loginWithPassword-015 | nextAttemptAllowedAt 未到達 | spec/testcases/identity/loginWithPassword.md#L21 | ダミー経路へ倒れ成功と失敗を区別できなければ PASS |
-| TC-loginWithPassword-016 | 照合結果の報告 | spec/testcases/identity/loginWithPassword.md#L22 | 成功で failedAttempts が 0 にリセットされ失敗で前進すれば PASS |
+| TC-loginWithPassword-016 | 照合結果の報告 | spec/testcases/identity/loginWithPassword.md#L22 | 成功で failedAttempts が 0 にリセットされ失敗で前進すれば PASS。**重なった失敗がそれぞれ数えられれば PASS**（同じ読みから算出した報告値をそのまま書く実装は、同時に走った試行の数によらずカウンタが1しか進まない） |
 | TC-loginWithPassword-017 | 鍵ローテーション中の両世代並存 | spec/testcases/identity/loginWithPassword.md#L23 | 到達性検査が credentialId だけを見るためログインできれば PASS |
 | TC-logout-001 | ログアウトの正常系 | spec/testcases/identity/logout.md#L9 | void 正常終了し、ドメイン状態変更・永続化が一切ないなら PASS |
 | TC-logout-002 | セッション破棄は presentation 責務 | spec/testcases/identity/logout.md#L10 | presentation 層がセッションを破棄すれば PASS |

@@ -41,6 +41,9 @@ export type Versioned<T> = {
  * Both `save` and `delete` raise `ConflictError("OPTIMISTIC_LOCK_FAILURE")`
  * when the supplied token does not match the persisted version.
  *
+ * All four methods return values rather than promises: the unit of work is
+ * a single `transactionSync`, which cannot await.
+ *
  * Read-only access patterns (listing, projection queries) live as
  * additional methods on the concrete repository interface — they are
  * intentionally not part of this base so that "must thread OCC" is
@@ -55,11 +58,8 @@ export type Versioned<T> = {
  * exists only as a fallback for aggregates that have no dedicated id VO.
  */
 export interface TransactionalRepository<TEntity, TId = string> {
-  insert(entity: TEntity): Promise<void>;
-  findById(id: TId): Promise<Versioned<TEntity> | null>;
-  save(
-    entity: TEntity,
-    expectedVersion: ExpectedVersion<TEntity>,
-  ): Promise<void>;
-  delete(id: TId, expectedVersion: ExpectedVersion<TEntity>): Promise<void>;
+  insert(entity: TEntity): void;
+  findById(id: TId): Versioned<TEntity> | null;
+  save(entity: TEntity, expectedVersion: ExpectedVersion<TEntity>): void;
+  delete(id: TId, expectedVersion: ExpectedVersion<TEntity>): void;
 }

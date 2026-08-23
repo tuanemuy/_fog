@@ -93,7 +93,6 @@ export type ReserveCredentialInput = Readonly<{
   callerToken: string;
   canonical: string;
   passwordVerifier: string | null;
-  usableForLogin: boolean;
   reservedUntilMs: number;
   coordinatorRole:
     | Readonly<{
@@ -108,7 +107,6 @@ export type ActivateReservationInput = Readonly<{
   coordinate: CredentialCoordinateInput;
   operationId: string;
   userId: string;
-  usableForLogin: boolean;
 }>;
 
 export type CredentialMappingView = Readonly<{

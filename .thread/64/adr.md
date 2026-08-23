@@ -140,6 +140,7 @@
 - トレードオフ（大きい）: **ステートレスだったセッション検証が、リクエストごとの DO 読みを持つ。** `hmacSessionCodec.ts` の JSDoc は現在「Stateless by design: no session table, no read on the request path」と書いており、**この記述が事実でなくなるので同時に直す**（CLAUDE.md「Any guarantee written in docs needs either a test or a type that fails when it breaks, or its limit stated alongside it」）。
 - 緩和は `react.cache` による1リクエスト1回への畳み込みだけで、**キャッシュは張らない** — 張ると失効が遅延して照合の意味が消える。
 - 限界: 未初期化の User Data DO（`account` が0行）に対する照合は、migration ゲートの規則により **1行も書かずに fail closed で戻る**（`SystemError`。`spec/database/index.md` L849）。署名は正しいが DO にアカウントが無いセッションは、失効ではなくシステムエラーとして現れる。**これは「User Data DO を実体化してよいのは `initialize-account` だけ」という規則からの帰結であり、緩めない。**
+- **その `SystemError(NOT_INITIALIZED)` は呼び出し元（`getCurrentUserId`）で `null` へ翻訳する** — 翻訳はゲートの手前ではなく RPC のこちら側で起こり、ゲートの規則（1行も読まず書かずに拒否する）は不変である。翻訳する `code` はこの1つだけで、他の `SystemError` は素通しする。これにより署名不正・世代不一致・アカウント不在の3つが呼び出し元から区別できない状態が実際に成立し、未登録 `userId` を指すセッションは `/login` へ戻れる。
 - `logout` は引き続きセッション破棄だけで完結する（`sessionEpoch` は進めない — 進める操作4つに含まれない）。
 
 ---
@@ -300,6 +301,7 @@ ADR-003 は `credential_mappings` への書き込み口を予約系6操作に固
 - 良い点: 書き込み口の全数が「UoW コンテキストのメンバー」で数えられる状態が保たれる（読み1 + 書き6 + 報告1）。
 - 良い点: `DOM-identity-037` の「6操作」が動かない。7つめは別ポートなので、台帳行の粒度も割れない。
 - トレードオフ: 規則 i / ii / iii のどれもストア側では強制されない。**守っているかを検証できるのはステップ13 のユースケースのテストだけである**（`TC-loginWithPassword-015` / `016`）。
+- **並列試行の窓（読み取りから報告までのあいだに他の試行が同じ `failed_attempts` を読む）は、失敗側 SQL の単調更新で閉じる。** 呼び出し元が値を算出して渡す分担（成功側は引数なし・失敗側は算出値）はそのまま保つ — 閉じるのは「読んだ値を上書きする」という書き方であって、天井と減衰の所在ではない。
 - ステップ21 で台帳行の新設が要る（`ADP-identity-0xx` 相当と、対応する TC 行）。
 
 ---
@@ -347,6 +349,7 @@ Identity Directory DO（5本）:
 - 良い点: `runUnitOfWork` の本番呼び出し元が0件でなくなる（AC-10）。`provider.run` を直接呼ぶ経路を1本も作っていない。
 - 良い点: 暗号材料の出入りが RPC の signature に現れるので、「どこで暗号化・復号したか」がレビューで数えられる。
 - トレードオフ: **検証材料が request Worker のメモリに載る。** ADR-001 の計算位置の帰結であり、1回の照合のあいだだけ保持してどこにも永続化しない、という規約で受ける。
+- **収束規則の照合材料に `operations.payload_digest` を含める。** 「行が在れば成功」だけでは、同じ `operationId` を別の材料で再送した要求まで成功へ倒れる。digest は DO の中で `{ userId, credentialId }` から導くので、同じ材料の再送だけが一致する。
 - 限界: `initializeAccount` の収束判定は `operations` 行の存在だけを見て `caller_token` を照合しない。照合材料（`account.caller_token`）は同じ手続きが書いた値であり、再送は同じ値を運ぶが、**照合を足しても拒否できる相手が増えない**ため置いていない。#74 の後始末が同じ表を読むときの規則とは別物である。
 
 ---
@@ -455,6 +458,7 @@ ADR-011 は RPC 面（入出力型・エントリの全数）を決めたが、*
 
 - 良い点: RPC 面が ADR-011 のまま動かない。復号の口も `readCanonicalForUser` の1本のままである
 - トレードオフ: User Data DO への往復が2回になる（設定 + 逆引き1件）。どちらも SQLite の点読みで、Identity Directory への1回と合わせて3往復である
+- トレードオフ（実測可能な数字）: セッション検証の `readAccountState`（同じ User Data DO への3本目）を数えると、**`/settings` の描画1回あたり往復は4回**である（User Data DO へ3本・Identity Directory へ1本）。`readAccountState` は AC-9 の要求そのものなので削れない
 - 限界: 新規登録 saga の phase 2 と phase 4 のあいだ（`credential_locators` が空の窓）に `getCurrentUser` を呼ぶと `SystemError` になる。その窓ではまだセッションが確立していないので実経路からは踏めないが、**回収経路が同じ窓を観測する場合は別の答えが要る**
 
 ## ADR-016: 未登録 `userId` に対する `getCurrentUser` の答え

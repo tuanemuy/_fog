@@ -1,6 +1,10 @@
-import { isRehydrationError } from "@repo/core/domain/error";
+import {
+  isBusinessRuleError,
+  isRehydrationError,
+} from "@repo/core/domain/error";
 import { describe, expect, it } from "vitest";
 import { type CredentialRef, User } from "../entity";
+import { IdentityErrorCode } from "../errorCode";
 import { CredentialId, TrashRetentionDays } from "../valueObject";
 
 const NOW = new Date("2026-01-01T00:00:00.000Z");
@@ -23,6 +27,16 @@ const ssoCredential: CredentialRef = {
   usableForLogin: true,
 };
 
+function codeOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (error) {
+    if (isBusinessRuleError(error)) return error.code;
+    throw error;
+  }
+  throw new Error("expected the factory to throw");
+}
+
 describe("User.registerWithPassword", () => {
   it("starts at version 0 with both timestamps at `now`, the default retention and one credential", () => {
     const entity = User.registerWithPassword(
@@ -44,6 +58,17 @@ describe("User.registerWithPassword", () => {
     expect(() =>
       User.registerWithPassword({ id: "  ", credential: emailCredential }, NOW),
     ).toThrow();
+  });
+
+  it("rejects a credential that is not a login method", () => {
+    expect(
+      codeOf(() =>
+        User.registerWithPassword(
+          { id: ID, credential: { ...emailCredential, usableForLogin: false } },
+          NOW,
+        ),
+      ),
+    ).toBe(IdentityErrorCode.LoginMethodRequired);
   });
 });
 
@@ -71,9 +96,55 @@ describe("User.registerWithSso", () => {
   });
 
   it("rejects an account with no credential at all", () => {
+    expect(
+      codeOf(() => User.registerWithSso({ id: ID, credentials: [] }, NOW)),
+    ).toBe(IdentityErrorCode.LoginMethodRequired);
+  });
+
+  // The email element reserves the address across auth methods; it is not a
+  // login method, so a set holding only it leaves the account unreachable.
+  it("rejects a credential set whose only element is not a login method", () => {
+    expect(
+      codeOf(() =>
+        User.registerWithSso(
+          {
+            id: ID,
+            credentials: [{ ...emailCredential, usableForLogin: false }],
+          },
+          NOW,
+        ),
+      ),
+    ).toBe(IdentityErrorCode.LoginMethodRequired);
+  });
+
+  it("counts distinct credential ids, not elements", () => {
+    expect(
+      codeOf(() =>
+        User.registerWithSso(
+          {
+            id: ID,
+            credentials: [
+              { ...emailCredential, usableForLogin: false },
+              { ...emailCredential, usableForLogin: false, label: "duplicate" },
+            ],
+          },
+          NOW,
+        ),
+      ),
+    ).toBe(IdentityErrorCode.LoginMethodRequired);
+
     expect(() =>
-      User.registerWithSso({ id: ID, credentials: [] }, NOW),
-    ).toThrow();
+      User.registerWithSso(
+        {
+          id: ID,
+          credentials: [
+            ssoCredential,
+            { ...emailCredential, usableForLogin: false },
+          ],
+        },
+        NOW,
+      ),
+    ).not.toThrow();
   });
 });
 

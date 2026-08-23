@@ -56,6 +56,14 @@ function emailAlreadyRegistered(cause?: unknown): ConflictError {
  * nor logged in with, and taking it forward or unwinding it belongs to the
  * recovery machinery (#74). What this function guarantees is that no phase
  * commits half of itself.
+ *
+ * **A lost phase 3 leaves something else, and it is not that intermediate
+ * state**: phase 2 has already initialized the user's Durable Object, and
+ * the reservation now belongs to another procedure, so what remains is a
+ * fully initialized orphan object with no mapping of its own — nothing
+ * `cancelReservation` may take back, since the reservation is somebody
+ * else's. Reclaiming it is the recovery machinery's `abandon-account`
+ * (#74).
  */
 export async function registerWithPassword({
   container,
@@ -87,7 +95,6 @@ export async function registerWithPassword({
     callerToken,
     canonical: email,
     passwordVerifier,
-    usableForLogin: true,
     reservedUntilMs: now.getTime() + container.identityTuning.reservationTtlMs,
     // One credential, so the saga's coordinator row is this row and its
     // locator set is a single element. The set is kept as the material a
@@ -107,7 +114,6 @@ export async function registerWithPassword({
     coordinate,
     operationId,
     userId,
-    usableForLogin: true,
   });
   // The reservation is no longer this procedure's, so the address is
   // somebody else's — the same answer the caller would have got had the

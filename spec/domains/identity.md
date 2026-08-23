@@ -41,7 +41,7 @@ fog のアカウント。**認証方式の判別可能ユニオンは持たな�
 | 名前 | 型 | 制約 |
 |---|---|---|
 | id | `UserId` | required |
-| credentials | `readonly CredentialRef[]` | required。保有クレデンシャルの要約（下記）。1件以上 |
+| credentials | `readonly CredentialRef[]` | required。保有クレデンシャルの要約（下記）。**集合を作る操作が1件以上を保ち、組み立て直しは検査しない**（後述の不変条件） |
 | trashRetentionDays | `TrashRetentionDays` | required。既定 `TrashRetentionDays.default()`（30日） |
 | version | `number` | required。OCC 用。生成時 0 |
 | createdAt | `Date` | required |
@@ -121,7 +121,8 @@ export const User = {
 - メールアドレスは全ユーザー間で一意（S-AC-01 異常系）。一意性の権威は認証情報側の credential 行であり、登録は予約を取ってから進む。重複は `ConflictError("EMAIL_ALREADY_REGISTERED")`
 - メール一意性は**認証方式をまたいで**適用する。SSO 初回サインイン時に IdP から得たメールが既存アカウントのものと一致する場合、既存アカウントへの自動リンクは行わず `EMAIL_ALREADY_REGISTERED` とする（UI はパスワードログインへの導線を示す）。逆も同様である
 - `(provider, providerSubject)` の組も全ユーザー間で一意。重複は `ConflictError("SSO_IDENTITY_ALREADY_REGISTERED")`
-- **`credentials` は常に1件以上で、そのうち少なくとも1件は `usableForLogin: true` である。** 最後のログイン手段を解除する操作は `BusinessRuleError` で拒否する。数えるのは要素数ではなく**`usableForLogin` が真である要素の `credentialId` の異なり数**である（同じクレデンシャルが複数の表現を持ちうるため、要素数で数えるとログイン手段が0のアカウントを作れてしまう。`usableForLogin` を見ないと SSO 専用アカウントのメール要素まで数に入る）
+- **`credentials` に `usableForLogin: true` の要素が1件以上あることを、集合を作る操作が保つ。** 生成のファクトリ（`registerWithPassword` / `registerWithSso`）は満たさない集合を渡されると `BusinessRuleError(LoginMethodRequired)` を投げ、最後のログイン手段を解除する操作は `BusinessRuleError(LastCredentialRemoval)` で拒否する。数えるのは要素数ではなく**`usableForLogin` が真である要素の `credentialId` の異なり数**である（同じクレデンシャルが複数の表現を持ちうるため、要素数で数えるとログイン手段が0のアカウントを作れてしまう。`usableForLogin` を見ないと SSO 専用アカウントのメール要素まで数に入る）
+- **保存済みの行から `User` を組み立て直す経路はこの不変条件を検査しない。** `credentials` は `CredentialLocatorStore` の投影であり、登録の手続きはユーザー単位設定側の行を phase 2（手順5）で、最初の逆引き行を phase 4（手順7）で書く（[usecases/identity.md](../usecases/identity.md)、段の呼び名の正本は [recovery/index.md](../recovery/index.md)）ので、**クレデンシャル集合が空の `User` は進行中の手続きの正当な中間状態である**。読み直しで検査すると、その窓が `SystemError(DataIntegrityError)` に変わる
 - **`kind: "email"` の解除経路は存在しない**（`removeCredential` が `kind: "sso"` のみを受ける）。メールクレデンシャルを失うとアドレス表示・パスワードリセット・パスワード変更のすべてが成立しなくなり、追加し直す経路も無いため
 - **SSO 専用アカウントにパスワードを設定する経路は無い。** メールの要素は一意性の予約としてのみ置かれており、ログイン手段へ昇格する遷移を本設計は持たない
 - `trashRetentionDays` は常に有効値（1以上の整数）。`TrashRetentionDays` の生成時バリデーションで保証
@@ -368,7 +369,7 @@ export const TokenScope = {
 
 すべてドメイン型を受け渡す。外部データのデコード（検証・変換）はアダプター境界の責務。リポジトリはテンプレートの `TransactionalRepository<TEntity, TId>` と同じ OCC 規約（insert / save + `ExpectedVersion` トークン、0 行更新 → Conflict）に従う。**全メソッドは同期契約であり `Promise` を返さない。例外は `PasswordHasher` と `MailSender` の2つだけで、これは列挙であって導出規則ではない**（domains/index.md「ポートの同期契約」）。
 
-**`UserRepository` は2つに割れる。** `User` 集約が「認証情報の所有者」と「ユーザー単位設定の所有者」の2つの関心事を抱えていたためで、物理境界が分かれた以上ポートも分かれる。
+**認証情報の所有者とユーザー単位設定の所有者は、別々のポートである。** 2つは物理境界が分かれているので、1つのリポジトリポートには畳まない。
 
 | ポート | 置き場 | 持つもの |
 |---|---|---|
@@ -413,7 +414,7 @@ export interface CredentialMappingRepository {
 
 - **濫用抑止には3つの規則を課す。** カウンタの単位はクレデンシャルであって発信元ではないので、被害者のメールアドレスを知る攻撃者は誤ったパスワードを投げ続けるだけで `nextAttemptAllowedAt` を先送りできる。素朴に組むと正規利用者が正しいパスワードを入れても「成功時のリセット」に到達できない恒久的な締め出しになるため、次の3つを規則として置く（**具体値**（天井の秒数・減衰の係数・初期のバックオフ幅）**は運用側で決める**）。
   1. **天井を置く。** `nextAttemptAllowedAt` の先送り幅には上限があり、一定時間で頭打ちになる。無限に伸びる指数バックオフは採らない
-  2. **時間減衰を置く。** 最後の失敗からの経過時間に応じて `failedAttempts` を減らす。成功だけがリセットの契機である設計にしない
+  2. **時間減衰を置く。** 最後の失敗からの経過時間に応じて `failedAttempts` を減らす。成功だけがリセットの契機である設計にしない。**減衰が効くのは読み取り時であり、下げた値を保存値へ書き戻さない** — 失敗側の書き戻しが単調更新だからで（「照合結果の報告」）、**保存値が 0 に戻るのは成功のときだけである**
   3. **試行が制限されている間の照合はカウンタを進めない。** `nextAttemptAllowedAt` が未到達の照合は `failedAttempts` に触らずに終わる。これが無いと攻撃者が先送りを無限に更新できるので、天井と減衰があっても意味を持たない
 - **3規則の置き場は分かれる。** 天井と減衰の算式はログインのユースケースが持ち（具体値は `container` の運用値から読む。[usecases/identity.md](../usecases/identity.md) の共通事項）、書き戻す文は上の `CredentialAttemptRecorder` が持つ。**規則 iii はユースケースが報告を呼ばないことで守られ、ストア側に「制限中なら無視する」分岐は無い。**
 - **脱出経路は2本ある。** (i) パスワードリセットの完走は `failedAttempts` に影響されない別経路であり、完走時に `failedAttempts` を 0 に、`nextAttemptAllowedAt` を過去へ戻す（`promoteVerifier`）。(ii) SSO は別クレデンシャルなのでカウンタが独立しており、**パスワードの制限が SSO ログインを巻き込まない**
@@ -427,7 +428,7 @@ export interface CredentialMappingRepository {
   | 操作 | 段 | 効果 | 冪等性・条件 |
   |---|---|---|---|
   | `reserveCredential` | 予約の獲得 | canonical に対する予約行を書き、`credentialId` を確定する | 既存の有効な行があれば `ConflictError`。同じ手続き ID の再送は同じ行に収束する |
-  | `activateReservation` | 予約の確定 | 予約行を有効な写像へ昇格し、`usableForLogin` を確定する | 同じ手続き ID の行にだけ効く |
+  | `activateReservation` | 予約の確定 | 予約行を有効な写像へ昇格し、写像先の `userId` を確定する | 同じ手続き ID の行にだけ効く |
   | `cancelReservation` | 予約の取り消し・終端した手続きの回収 | **呼び出し元が保存済みの座標で名指しした写像行**を取り除く。**`status` も手続き ID も条件に含めない**（敗北した予約行だけでなく、終端した手続きが残した有効な写像行も対象になり、**手続き ID は別の手続きが上書きしうる可変の値なので条件に使えない**）。**束縛は2つで、これが全数である** — 呼び出し元束縛の不透明値の一致と、**行のクレデンシャル識別子が名指しした座標のものと一致すること**である（後者を落とすと、同じ canonical が空いた後に別の手続きが取り直した行を消す）。**同じトランザクションでその `credentialId` 宛のリセットトークン行も全削除する**（写像を失ったトークン行を残さない。`deleteMapping` と同じ規則） | 「無ければ成功」の冪等操作で、**応答は「成功」1値。束縛の2条件は削除の CAS 述語そのものであり、不一致は「行に触れない」ことを既に意味するので、行が無い場合と区別しない**（区別すると呼び出し元へ他アカウントの行の存在が漏れ、失敗と読んだ後始末が恒久再試行に落ちる。`abandon-account` が不一致をエラーへ倒すのとは逆であり、その理由も含めて正本は [recovery/index.md](../recovery/index.md)） |
   | `beginCredentialChange` | 検証材料の差し替え開始 | 新しい検証材料を保留として書き、`changeState` を `"pending"` に、`changeOrigin` を起点の値にする。**同じトランザクションでそのクレデンシャル宛の未使用リセットトークンをすべて無効化する** | 旧検証材料での照合はこの瞬間から拒否される |
   | `promoteVerifier` | 検証材料の昇格 | 保留の検証材料を正本にし、`credentialVersion` を**呼び出し元が渡す値**へ揃え（正常系では `CredentialLocatorStore.advanceCredentialVersion` の戻り値。**`'advanced'` からの再開では phase 2 を再発行せず、`CredentialLocatorStore.findByCredentialId` で読み直した現在値** — `advanceCredentialVersion` は冪等でないので再発行は版を1つ余分に進める。正本は [recovery/index.md](../recovery/index.md)）、`changeState` / `changeOrigin` を `null` へ戻す。**同じトランザクションで `failedAttempts` を 0 に、`nextAttemptAllowedAt` を過去へ戻す**（濫用抑止からの脱出経路） | **条件は2つで、これが全数である** — `changeState` が `"advanced"` であることと、**行の手続き ID が呼び出し元の手続きの値と一致すること**。**後者は読み取り時点の確認では代用できない**（読みと書きのあいだにユーザー単位設定側への RPC が挟まるので、その窓で後勝ちに差し替えられた他の手続きの保留材料を昇格させてしまう）。一致しなければ0行で、呼び出し元は「自分の残渣はもう無い」と読む（正本は [recovery/index.md](../recovery/index.md)） |
@@ -435,11 +436,19 @@ export interface CredentialMappingRepository {
 
   **これらは `CredentialMappingRepository` のメソッドではない。** 手続きの各段が認証情報側へ発行する操作であり、`find*` の3本のようにドメイン型を返す読み取りとは性質が違う。**置き場は認証情報側の `UnitOfWorkContext` に生やす書き込み口（`CredentialMappingWriter`）であり、読みのポートとは分ける** — 「写像行への書き込み口は UoW コンテキストが全数である」という規約をこの表にもそのまま掛けるためである（列と CAS の書式は `spec/database/index.md` が持つ）。**6操作には次の3規則が掛かり、これが全数である。**
 
-  1. **各操作は単一の CAS 文であり、matched-row count を読み戻す。** 述語に入るのは `operation_id` / `change_state` / `status` / `saga_committed` / `caller_token` / `credential_id` のいずれかで、**汎用 OCC の `version` は使わない**（この表は `version` 列を持たない）
+  1. **各操作は単一の CAS 文である。** 述語に入るのは `operation_id` / `change_state` / `status` / `saga_committed` / `caller_token` / `credential_id` のいずれかで、**汎用 OCC の `version` は使わない**（この表は `version` 列を持たない）。**matched-row count を読み戻すのは、答えが呼び出し元へ届く4操作だけである** — `activateReservation` / `beginCredentialChange` / `promoteVerifier` は戻り値の `boolean` として、`reserveCredential` は 0 行を `ConflictError` へ翻訳するために読み戻す。**`cancelReservation` / `deleteMapping` は読み戻さない** — 束縛の条件は削除の CAS 述語そのものなので、読み戻して得られる「当たらなかった」は「行が無い」と「束縛が合わない」のどちらかであり、この2つを区別しないと決めたのが規則2 の `void` 側である。区別しないと決めた答えは、読み戻しても捨てるほかない
   2. **戻り値の意味は2つに揃える** — `boolean` は「CAS が行に当たったか」であり（`activateReservation` / `beginCredentialChange` / `promoteVerifier`）、`void` は「当たったかを返さないと決めた」である（`reserveCredential` / `cancelReservation` / `deleteMapping`。`reserveCredential` は敗北を `ConflictError` で返すので戻り値を持たない）
   3. **同じトランザクションへ巻き込む副作用は操作の一部であって呼び出し元の責務ではない**（`cancelReservation` / `deleteMapping` のリセットトークン行の全削除、`beginCredentialChange` の未使用トークンの全無効化、`promoteVerifier` の濫用抑止カウンタのリセット）
 
-  **`usableForLogin` は列を持たず導出する。** `reserveCredential` / `activateReservation` が受け取る値は逆引き（`CredentialLocatorStore.record`）へ運ぶためのものであり、写像行の側の権威は `kind = 'sso'` であることと検証材料の有無である（`credential_locators.usable_for_login` の定義と同じ規則）。第2の権威になる列を足さない。
+  **`usableForLogin` は列を持たず導出する。** 権威は `coordinate.kind` が `'sso'` であることと `passwordVerifier` の有無であり（`credential_locators.usable_for_login` の定義と同じ規則）、**この2つを持つ操作は値を引数に取らない。**
+
+  ```ts
+  ReserveCredentialParams = { coordinate, operationId, candidateUserId, callerToken,
+                              sealedCanonical, passwordVerifier, reservedUntil, coordinatorRole };
+  ActivateReservationParams = { coordinate, operationId, userId };
+  ```
+
+  逆引き（`CredentialLocatorStore.record`）へ写す値は、呼び出し元が同じ2つの材料から導く。第2の権威になる列も引数も足さない。
 
   **中間状態のあいだは旧新どちらのパスワードでもログインできない**（fail closed）。前進不能が確定した場合の終端は一様である（記録を残して運用へエスカレーションする）。**終端の具体的な手順の正本は [recovery/index.md](../recovery/index.md) である** — 要点は3つで、**(i) `changeState` が `'pending'`（ユーザー単位設定側への反映が未了）なら手続きを巻き戻す**（`pendingVerifier` / `changeState` / `changeOrigin` を `null` へ戻し、旧検証材料を正本のまま残す）、**(ii) `'advanced'`（反映済み）なら巻き戻さない**（ユーザー単位設定側が版を進めているので、認証情報側だけを戻すと到達性検査の版照合が外れて新しい締め出しを作る）、**(iii) 巻き戻しは `changeOrigin` で分岐しない**（戻す先は「依頼が無かった状態」であり起点によらず同じである。起点で分かれるのは巻き戻した後に利用者が自力で完走できるかだけで、`'reset'` は旧パスワードを知らないぶん**リセットの再依頼**で回復する）。
 
@@ -462,6 +471,7 @@ export interface CredentialAttemptRecorder {
 
 - **成功側は引数を持たない。** `failedAttempts` を 0 に戻すこととロックアウトの解除を文の側に固定し、「リセットしない成功」を呼び出し元が書けないようにする
 - **失敗側の値は呼び出し元が算出して渡す。** 規則 i（天井）と規則 ii（時間減衰）は運用値に基づく方針であってストアの保存形ではないので、ストアには置かない
+- **失敗側の書き戻しは単調更新であって上書きではない。** ストアは `failedAttempts` に「行自身の前進と報告値の大きいほう」を、`nextAttemptAllowedAt` に「保存値と報告値の大きいほう」を書き、時刻を持たない報告は保存値を動かさない。重なった照合はどれも同じ読みから算出するので、報告値をそのまま書くと同時に走った試行の数によらずカウンタが1しか進まず、並列度を上げるだけでロックアウトへ到達しない当て推量が続けられる。**帰結として保存値が下がるのは成功側だけであり、規則 ii の減衰は保存値ではなく呼び出し元の読みを通して待ち時間に効く**
 - **規則 iii（制限中の照合はカウンタを進めない）は「呼ばない」ことで守る。** ストア側に「制限中なら無視する」分岐を置くと、規則を知らない呼び出し元がそれを通せてしまい、責任の所在が二重になる
 - **CAS 述語は座標（`kind` / 全長 HMAC / `credentialId`）だけで、手続き ID も `status` も含めない。** 行が無ければ no-op である（ログインは既に `INVALID_CREDENTIALS` を返しており、数える相手がいない）
 

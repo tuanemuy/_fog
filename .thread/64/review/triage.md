@@ -1,0 +1,59 @@
+# 指摘台帳 — PR #78 / Issue #64
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `presentation/currentUser.ts:getCurrentUserId/セキュリティ` | R1 | fix | 保証を真にする側へ。ADR-004 が縛るのはゲート規則で呼び出し元の翻訳は緩めない（要確認1→(a)） | 0 |
+| `adapters/cloudflare/userDataDurableObject.ts:initializeAccount/冪等性` | R1 | fix | `ADP-operations-001`「違う payload の再送は ConflictError」が唯一の入口で迂回されている | 0 |
+| `spec/inventory/adapter.md:36/台帳行の欠落` | R1 | fix | 本 PR の主目的の直撃。ADR-010 が台帳行の新設を既に要求済み | 0 |
+| `spec/rotation/index.md:39/spec断定と実装の衝突` | R1 | fix-editorial | 鍵コミットメントは #67 がスコープ済み。単一世代でも真な断定へ直す | 0 |
+| `docs/backend_implementation_example.md:36,50,59/削除済みAPIへの参照` | R1 | fix-editorial | File Layout が削除済みファイルを列挙し新設群を欠く | 0 |
+| `docs/test.md:17,19,50/削除済みAPIへの参照` | R1 | fix-editorial | 削除した D1 deferred-batch UoW の意味論が残り自己矛盾 | 0 |
+| `domain/identity/entity.ts:47-54,73-86/不変条件` | R1 | fix | ADR-008 が落としたのは add/removeCredential でファクトリの検査ではない | 0 |
+| `domain/identity/entity.ts:49/エラーコードの意味` | R1 | fix | 生成時用の別コードを起こす。`LastCredentialRemoval` は #12 用に空ける | 0 |
+| `adapters/cloudflare/stores/userSettingsRepository.ts:44-66/集約の永続化` | R1 | fix-editorial | 書かないこと自体は spec どおり。JSDoc に限界を独立文で（要確認3→(b)） | 0 |
+| `domain/identity/ports/credentialMappingRepository.ts/dead contract field` | R1 | fix | DO をまたぐ以上この引数は構造的に運べない。削除する | 0 |
+| `domain/identity/ports/credentialMappingRepository.ts:106-120/未実装ポート` | R1 | fix-editorial | ADR-009 が決めた限界が独立文になっていないだけ | 0 |
+| `domain/identity/entity.ts:14-25/型の二重定義` | R1 | fix | `CredentialKind` の import 統一。ユニオン化は採らない（要確認4→(b)） | 0 |
+| `application/identity/loginWithPassword.ts/VO再構築` | R1 | fix | 保存済み行の失敗は reader で `SystemError(DataIntegrityError)`。TC-010 と揃う | 0 |
+| `domain/common/transactionalRepository.ts:57-64/同期契約` | R1 | fix | 実装0件になり同期化のコストが実質ゼロ。CLAUDE.md の明文が型で偽のまま残るのは許容しない | 0 |
+| `domain/identity/errorCode.ts:8/死んだエラーコード` | R1 | fix-editorial | 削除は台帳へ波及。「現在の発行者は0件」を1行 JSDoc で明示 | 0 |
+| `domain/identity/__tests__/valueObject.test.ts/テスト欠落` | R1 | fix | trim 挙動は2つの DO で値が割れるかを決めるので固定が要る | 0 |
+| `application/identity/loginWithPassword.ts:failureOutcome/セキュリティ` | R1 | fix | 失敗側 SQL を単調更新にして分担を保ったまま並列窓を閉じる（要確認2→(a)） | 0 |
+| `application/identity/__tests__//テストカバレッジ` | R1 | fix | plan L83 の回帰条項。TC-014/015 は今すぐ書ける | 0 |
+| `application/identity/getCurrentUser.ts/パフォーマンス` | R1 | fix-editorial | RPC 統合は ADR-015 が明示的に否定した形。JSDoc の往復数記載で閉じる | 0 |
+| `application/identity/loginWithPassword.ts:verifiableRow/エラー一様性` | R1 | fix | 上の VO 再構築と同根。reader 側で倒す | 0 |
+| `application/identity/registerWithPassword.ts/ドキュメント` | R1 | fix-editorial | phase 3 敗北の残渣が「初期化済み孤児 DO」であることは #74 の設計材料 | 0 |
+| `domain/identity/ports/credentialMappingRepository.ts/契約` | R1 | fix | 上の dead contract field と同一。JSDoc の記述も偽 | 0 |
+| `wrangler.{staging,production}.toml.tpl/デプロイ` | R1 | fix | この秘密が無いと登録が全滅する。番号付き手順が閉じた列挙である以上漏れは事故 | 0 |
+| `application/di/serverCloudflare.ts:86/死んだ設定` | R1 | fix-editorial | 撤去は pulumi / render-wrangler へ波及。残す理由を1文で書く | 0 |
+| `adapters/d1/repositories/helpers.ts:105/ドキュメント` | R1 | fix-editorial | 参照実装として名指ししたテストを本 PR が削除。指し先を差し替える | 0 |
+| `adapters/cloudflare/stores/*/エラー翻訳` | R1 | fix-editorial | 到達経路が無いことをレビュアー自身が確認済み。限界を1文で置く | 0 |
+| `adapters/cloudflare/identityGateway.ts:22/定数` | R1 | fix | 採番側と照合側が別モジュールで下限ちょうど一致。構築時に検査する | 0 |
+| `adapters/cloudflare/crypto/locatorDerivation.ts:58/暗号` | R1 | fix | 剰余バイアス。JSDoc 1文 + テストの `bucketCount = 7` を意図と揃える | 0 |
+| `presentation/session.ts:55-59/到達不能分岐` | R1 | fix-editorial | 枝は将来のための防御。ADR-016 と対称に限界を書く | 0 |
+| `presentation/__tests__/currentUser.test.ts:171/テストの形骸化` | R1 | fix | テスト名が JSDoc と逆を主張している | 0 |
+| `adapters/webcrypto/hmacSessionCodec.ts:parsePayload/テスト欠落` | R1 | fix | ロールアウト時の全セッション失効を固定する意味がある | 0 |
+| `presentation/session.ts:startSession/状態のモデル化` | R1 | fix-editorial | `status !== "active"` で拒否すると照合成功後に存在が漏れる。#74 と一体なので限界を1文 | 0 |
+| `CurrentUserPanel/index.tsx:loginMethodLabels/不正状態の型排除` | R1 | fix | 空文字描画は直す。`SystemError` に倒す案は中間状態を壊すので採らない（要確認5→(a)） | 0 |
+| `CurrentUserPanel/index.tsx:29/DTO追従` | R1 | fix | `CredentialView` を import し `switch` + `never` で `kind` を閉じる | 0 |
+| `application/identity/getCurrentUser.ts/往復数の記載` | R1 | fix-editorial | 「Two Durable Objects, in order.」が同一 DO 3本を隠している | 0 |
+| `apps/web/.dev.vars.example:31/記述の曖昧さ` | R1 | fix-editorial | 帰属の正本で指示語が外れている。2件を名指しに変える | 0 |
+| `spec/inventory/adapter.md:40-44, spec/domains/identity.md:371/経緯の残存` | R1 | fix-editorial | `UserRepository` が消え、対照物を持たない純粋な経緯になった | 0 |
+| `identity/__tests__/*.integration.test.ts/台帳↔テストの対応` | R1 | fix | 台帳から実装へ辿る手段が名前一致に頼っている。本 PR の主題そのもの | 0 |
+| `spec/inventory/test.md:135/TCのPASS条件` | R1 | fix | `canonical === null` 側がどのテストも通っていない。1本足す | 0 |
+| `CLAUDE.md「Reference runtime」/記述の矛盾` | R1 | wont-fix | 指摘は正しいが **CLAUDE.md は書き換えない**（Phase 7 の規約）。完了報告で提案に留める（要確認6） | 0 |
+
+## 行内の部分不採用（Key を持たせて次ラウンドの再指摘を継承させる）
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `domain/identity/entity.ts:addCredential,removeCredential/未実装` | R1 | wont-fix | ADR-008 の既決。呼び出し元が #12 / #74 にあり、#12 の TC-unlinkSsoCredential-008 が追跡済み | 0 |
+| `application/identity/getCurrentUser.ts/RPC統合` | R1 | wont-fix | ADR-015 が「出力 DTO と同じ形の応答に DTO へ載ってはいけない値を混ぜない」と決着済み | 0 |
+| `application/di/serverCloudflare.ts:DB/撤去` | R1 | wont-fix | D1 アダプター全体の撤去は本 Issue 範囲外（progress.md 6）。pulumi / render-wrangler へ波及する | 0 |
+| `application/identity/__tests__/TC-getCurrentUser-002,004/復元` | R1 | wont-fix | SSO 経路が本 Issue に無く再現不能。#12 へコメントで追跡 | 0 |
+
+---
+
+R1: 新規 41 / fix 23 / fix-editorial 17 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: domain 6 / application 5 / adapter 4 / presentation 4 / spec 4
+（別途、行内の部分不採用 4 件を上表に Key つきで記録）

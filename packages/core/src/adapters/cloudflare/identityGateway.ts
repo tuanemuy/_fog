@@ -17,9 +17,11 @@ import {
   derivedLocatorStub,
   userDataStub,
 } from "./doStubs";
+import { CALLER_TOKEN_MIN_LENGTH } from "./stores/credentialMappingStore";
 
 /** 128 bits, hex-encoded — the width the directory side's guard requires. */
 const CALLER_TOKEN_BYTES = 16;
+const CALLER_TOKEN_HEX_LENGTH = CALLER_TOKEN_BYTES * 2;
 
 function toHex(bytes: Uint8Array): string {
   let hex = "";
@@ -47,11 +49,24 @@ function toHex(bytes: Uint8Array): string {
  * object raised comes back inside the value envelope and is rebuilt into
  * the shared contract, while a failure of the stub call itself is
  * translated separately.
+ *
+ * Minting the caller-binding value here and checking it in the directory
+ * puts the width in two modules, so the floor is imported and checked at
+ * construction rather than left to agree by coincidence. The check sits in
+ * the factory, not at module scope: a throw at module scope would break the
+ * Worker's boot instead of surfacing on the path that needs the value.
  */
 export function createIdentityGateway(
   bindings: DurableObjectBindings,
   keyring: MappingKeyring,
 ): IdentityGateway {
+  if (CALLER_TOKEN_HEX_LENGTH < CALLER_TOKEN_MIN_LENGTH) {
+    throw new SystemError(
+      SystemErrorCode.ConfigurationError,
+      "Identity gateway: the minted caller token is narrower than the directory side's floor",
+    );
+  }
+
   function locatorOf(coordinate: CredentialCoordinateInput): DerivedLocator {
     const derived = decodeMapping(coordinate.kind, coordinate.mapping);
     if (derived === null) {

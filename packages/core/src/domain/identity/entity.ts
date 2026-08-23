@@ -1,6 +1,7 @@
 import { Version } from "@repo/core/domain/common/version";
 import { BusinessRuleError, RehydrationError } from "@repo/core/domain/error";
 import { IdentityErrorCode } from "./errorCode";
+import type { CredentialKind } from "./ports/credentialMappingRepository";
 import { CredentialId, TrashRetentionDays, UserId } from "./valueObject";
 
 /**
@@ -13,13 +14,21 @@ import { CredentialId, TrashRetentionDays, UserId } from "./valueObject";
  */
 export type CredentialRef = Readonly<{
   credentialId: CredentialId;
-  kind: "email" | "sso";
-  /** Provider name for `kind: "sso"`, the empty string for `kind: "email"`. */
+  kind: CredentialKind;
+  /**
+   * Provider name for `kind: "sso"`, the empty string for `kind: "email"`.
+   *
+   * Limit: that pairing is a convention, checked neither by the type nor at
+   * runtime — `reconstruct` passes the stored value through untouched.
+   */
   label: string;
   /**
-   * Whether this element is a login method on its own. `kind: "sso"` is
-   * always true; `kind: "email"` only while the directory side holds a
-   * verifier. The authority is that side — this is a copy of its answer.
+   * Whether this element is a login method on its own. `kind: "email"` is
+   * true only while the directory side holds a verifier. The authority is
+   * that side — this is a copy of its answer.
+   *
+   * Limit: "`kind: "sso"` is always true" is a convention of that side,
+   * checked neither by the type nor at runtime here.
    */
   usableForLogin: boolean;
 }>;
@@ -44,11 +53,19 @@ export type User = Readonly<{
   updatedAt: Date;
 }>;
 
-function assertNonEmpty(credentials: readonly CredentialRef[]): void {
-  if (credentials.length === 0) {
+// The count is the number of distinct `credentialId`s whose element is
+// `usableForLogin`, not the number of elements: an SSO-only account holds an
+// email element that reserves the address without being a login method.
+function assertHasLoginMethod(credentials: readonly CredentialRef[]): void {
+  const loginMethods = new Set(
+    credentials
+      .filter((credential) => credential.usableForLogin)
+      .map((credential) => credential.credentialId),
+  );
+  if (loginMethods.size === 0) {
     throw new BusinessRuleError(
-      IdentityErrorCode.LastCredentialRemoval,
-      "A user holds at least one credential",
+      IdentityErrorCode.LoginMethodRequired,
+      "A user holds at least one credential usable for login",
     );
   }
 }
@@ -57,6 +74,7 @@ function registerWithPassword(
   params: { id: string; credential: CredentialRef },
   now: Date,
 ): User {
+  assertHasLoginMethod([params.credential]);
   return {
     id: UserId.create(params.id),
     credentials: [params.credential],
@@ -74,7 +92,7 @@ function registerWithSso(
   params: { id: string; credentials: readonly CredentialRef[] },
   now: Date,
 ): User {
-  assertNonEmpty(params.credentials);
+  assertHasLoginMethod(params.credentials);
   return {
     id: UserId.create(params.id),
     credentials: [...params.credentials],
@@ -138,13 +156,13 @@ export const User = {
    * wrapped in `RehydrationError`, which adapters translate to
    * `SystemError(DataIntegrityError)`.
    *
-   * **Limit: the "at least one credential" invariant is not checked here,
-   * and that is deliberate.** The registration saga writes the settings row
-   * in its second phase and the first locator row in its fourth, so a user
-   * with an empty credential set is a legitimate intermediate state of a
-   * saga that is still running. Enforcing the invariant on read would turn
-   * that window into a system error. The factories above enforce it on the
-   * paths that create a user.
+   * **Limit: the "at least one login method" invariant is not checked
+   * here, and that is deliberate.** The registration saga writes the
+   * settings row in its second phase and the first locator row in its
+   * fourth, so a user with an empty credential set is a legitimate
+   * intermediate state of a saga that is still running. Enforcing the
+   * invariant on read would turn that window into a system error. The
+   * factories above enforce it on the paths that create a user.
    */
   reconstruct: (input: ReconstructInput): User => {
     try {
@@ -170,7 +188,7 @@ export const User = {
   },
 };
 
-function credentialKind(raw: string): "email" | "sso" {
+function credentialKind(raw: string): CredentialKind {
   if (raw !== "email" && raw !== "sso") {
     throw new Error(`Unknown credential kind: ${raw}`);
   }

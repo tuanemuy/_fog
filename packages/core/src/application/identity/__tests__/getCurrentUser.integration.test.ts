@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { IdentityDirectoryDurableObject } from "@repo/core/adapters/cloudflare/identityDirectoryDurableObject";
+import { fromBase64, toBase64 } from "@repo/core/adapters/webcrypto/encoding";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { isSystemError } from "@repo/core/application/errors";
 import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
@@ -12,9 +13,11 @@ import { getCurrentUser } from "../getCurrentUser";
 import {
   capture,
   createTestContainer,
+  inDirectoryStorage,
   inUserDataStorage,
   nextEmail,
   PASSWORD,
+  type RegisteredAccount,
   registerAccount,
   userDataStub,
 } from "./helpers";
@@ -43,6 +46,36 @@ function countingDecryptions(container: RequestContainer): {
       },
     },
   };
+}
+
+/**
+ * Flips one byte of the stored ciphertext so it no longer opens under its
+ * key.
+ *
+ * Byte-level rather than a rewrite of the base64 tail: the trailing
+ * character carries bits the decoder discards, so editing it can leave the
+ * same byte sequence behind. The `credential_id` predicate matters because
+ * the bucket is shared with every other suite that routes into it.
+ */
+async function corruptSealedCanonical(
+  account: RegisteredAccount,
+): Promise<void> {
+  await inDirectoryStorage(account.email, (storage) => {
+    const row = storage.sql
+      .exec<{ encrypted_canonical: string }>(
+        "SELECT encrypted_canonical FROM credential_mappings WHERE credential_id = ?",
+        account.credentialId,
+      )
+      .toArray()[0];
+    if (!row) throw new Error("the registered mapping row disappeared");
+    const bytes = fromBase64(row.encrypted_canonical);
+    bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+    storage.sql.exec(
+      "UPDATE credential_mappings SET encrypted_canonical = ? WHERE credential_id = ?",
+      toBase64(bytes),
+      account.credentialId,
+    );
+  });
 }
 
 describe("getCurrentUser (integration)", () => {
@@ -153,6 +186,25 @@ describe("getCurrentUser (integration)", () => {
       );
     },
   );
+
+  // Renamed rather than dropped: the gate reads `_meta` alone, so the
+  // object still passes it and the fault lands where the settings row is
+  // actually read.
+  it("surfaces a settings read that faults as SystemError (TC-getCurrentUser-009)", async () => {
+    const container = createTestContainer();
+    const { userId } = await registerAccount(container);
+    await inUserDataStorage(userId, (storage) => {
+      storage.sql.exec(
+        "ALTER TABLE user_settings RENAME TO user_settings_hidden",
+      );
+    });
+
+    const error = await capture(() =>
+      getCurrentUser({ container, input: { userId } }),
+    );
+
+    expect(isSystemError(error)).toBe(true);
+  });
 });
 
 // The address's only copy lives on the Identity Directory side, encrypted
@@ -205,7 +257,7 @@ describe("the email decryption path (TC-getCurrentUser-011)", () => {
   // Every registration path writes an email credential and nothing removes
   // it while the account lives, so its absence is drift rather than a
   // state the screen should try to render.
-  it("reports drift rather than rendering an account whose address cannot be read", async () => {
+  it("reports drift rather than rendering an account whose address cannot be read (TC-getCurrentUser-012)", async () => {
     const container = createTestContainer();
     const { userId } = await registerAccount(container, nextEmail());
     await inUserDataStorage(userId, (storage) => {
@@ -214,6 +266,35 @@ describe("the email decryption path (TC-getCurrentUser-011)", () => {
 
     const error = await capture(() =>
       getCurrentUser({ container, input: { userId } }),
+    );
+
+    expect(isSystemError(error)).toBe(true);
+    expect(isSystemError(error) && error.code).toBe("DATA_INTEGRITY_ERROR");
+  });
+
+  // The other half of the same drift: the reverse index still resolves and
+  // the directory row is there, but its ciphertext no longer opens, so the
+  // answer is the same refusal rather than an empty address.
+  it("reports drift when the stored address no longer decrypts (TC-getCurrentUser-012)", async () => {
+    const container = createTestContainer();
+    const account = await registerAccount(container);
+    await corruptSealedCanonical(account);
+
+    const locator = await container.identityGateway.findCredentialLocator(
+      account.userId,
+      account.credentialId,
+    );
+    if (locator === null) throw new Error("the owner's locator disappeared");
+    await expect(
+      container.identityGateway.readCanonicalForUser(account.userId, {
+        credentialId: locator.credentialId,
+        kind: locator.kind,
+        mapping: locator.mapping,
+      }),
+    ).resolves.toBeNull();
+
+    const error = await capture(() =>
+      getCurrentUser({ container, input: { userId: account.userId } }),
     );
 
     expect(isSystemError(error)).toBe(true);

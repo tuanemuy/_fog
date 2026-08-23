@@ -159,7 +159,6 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
           callerToken,
           sealedCanonical,
           passwordVerifier: input.passwordVerifier,
-          usableForLogin: input.usableForLogin,
           reservedUntil: new Date(input.reservedUntilMs),
           coordinatorRole,
         });
@@ -180,7 +179,6 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
           coordinate,
           operationId,
           userId,
-          usableForLogin: input.usableForLogin,
         }),
       );
       return { activated };

@@ -5,10 +5,14 @@ export const IdentityErrorCode = {
   PasswordTooWeak: "IDENTITY_PASSWORD_TOO_WEAK",
   InvalidPasswordHash: "IDENTITY_INVALID_PASSWORD_HASH",
   UnsupportedSsoProvider: "IDENTITY_UNSUPPORTED_SSO_PROVIDER",
+  /** No issuer today; the SSO subject validation that raised it returns with `linkSsoCredential`. */
   InvalidSsoProviderSubject: "IDENTITY_INVALID_SSO_PROVIDER_SUBJECT",
   InvalidAiClientConnectionId: "IDENTITY_INVALID_AI_CLIENT_CONNECTION_ID",
   InvalidClientName: "IDENTITY_INVALID_CLIENT_NAME",
   InvalidTrashRetentionDays: "IDENTITY_INVALID_TRASH_RETENTION_DAYS",
+  /** A factory was handed a credential set holding no login method. */
+  LoginMethodRequired: "IDENTITY_LOGIN_METHOD_REQUIRED",
+  /** Removing a credential would leave no login method behind. */
   LastCredentialRemoval: "IDENTITY_LAST_CREDENTIAL_REMOVAL",
 } as const;
 

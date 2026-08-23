@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { toBase64Url } from "../encoding";
 import {
   createHmacSessionCodec,
   DEFAULT_SESSION_TTL_MS,
@@ -12,6 +13,24 @@ const USER_ID = "01950000-0000-7000-8000-000000000001";
 const EPOCH = 3;
 
 const codec = createHmacSessionCodec({ secret: SECRET });
+
+async function mintToken(payload: object): Promise<string> {
+  const encoder = new TextEncoder();
+  const encoded = toBase64Url(encoder.encode(JSON.stringify(payload)));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(SECRET),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(encoded),
+  );
+  return `${encoded}.${toBase64Url(new Uint8Array(signature))}`;
+}
 
 describe("createHmacSessionCodec", () => {
   it("verifies a token it issued", async () => {
@@ -62,6 +81,21 @@ describe("createHmacSessionCodec", () => {
     const token = await other.issue(USER_ID, EPOCH, NOW);
 
     await expect(codec.verify(token, NOW)).resolves.toBeNull();
+  });
+
+  // The signature is genuine here, so this walks the one path the tampering
+  // tests cannot reach: what the deploy that added the generation does to
+  // the sessions minted before it. Refusing rather than defaulting means
+  // every one of them lands on `/login`.
+  it("rejects a correctly signed token minted before the generation joined the payload", async () => {
+    const exp = NOW.getTime() + 60_000;
+
+    await expect(
+      codec.verify(await mintToken({ uid: USER_ID, exp }), NOW),
+    ).resolves.toBeNull();
+    await expect(
+      codec.verify(await mintToken({ uid: USER_ID, exp, epoch: EPOCH }), NOW),
+    ).resolves.toEqual({ userId: USER_ID, sessionEpoch: EPOCH });
   });
 
   it("rejects an expired token and accepts it up to the last millisecond", async () => {

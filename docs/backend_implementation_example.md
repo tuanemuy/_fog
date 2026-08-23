@@ -29,11 +29,10 @@ packages/core/src/
 │   ├── di/
 │   │   ├── types.ts                   SharedDeps, RequestContainer, AppConfig
 │   │   ├── containerStore.ts          installContainerStore, getContainer
-│   │   ├── secrets.ts                 requireSessionSecret
+│   │   ├── secrets.ts                 requireSessionSecret, requireDirectoryRoutingKeyring
 │   │   └── serverCloudflare.ts        createRequestContainer, createQueueContainer, readRequestServerConfig
 │   ├── execution/
-│   │   ├── unitOfWork.ts              the canonical (synchronous) UoW contract + one context per DO class
-│   │   └── legacyUnitOfWork.ts        transitional asynchronous contract for the D1 `users` path
+│   │   └── unitOfWork.ts              the canonical (synchronous) UoW contract + one context per DO class
 │   ├── ports/                         clock.ts, idGenerator.ts, logger.ts, sessionCodec.ts
 │   ├── errors.ts                      NotFound / Conflict / Validation / Unauthorized / Forbidden / System
 │   ├── types.ts                       UsecaseContainer, ServiceArgs<T>
@@ -47,7 +46,9 @@ packages/core/src/
     │   ├── userDataDurableObject.ts   one user's data
     │   ├── identityDirectoryDurableObject.ts  one credential bucket
     │   ├── unitOfWork.ts              the DO providers, wrapping storage.transactionSync
-    │   ├── stores/                    jobWriter.ts, outboxWriter.ts, operationsStore.ts
+    │   ├── stores/                    accountStore.ts, credentialLocatorStore.ts,
+    │   │                              credentialMappingStore.ts, userSettingsRepository.ts,
+    │   │                              jobWriter.ts, outboxWriter.ts, operationsStore.ts
     │   ├── schema/                    plan.ts + one migration plan per DO class
     │   ├── migrationGate.ts           the fail-closed schema gate
     │   ├── rowRunner.ts               claim / release / finalize / prune, shared by both runners
@@ -55,8 +56,10 @@ packages/core/src/
     │   ├── outboxRelay.ts             the relay pass (claim → publish → finalize)
     │   ├── alarmSchedule.ts           rearm(): the earliest wake-up over both tables
     │   ├── doStubs.ts                 stub selection + callDurableObject (envelope unwrapping)
+    │   ├── identityGateway.ts         the usecases' entry to both DO classes: locator derivation + RPC
+    │   ├── crypto/                    keyring.ts, locatorDerivation.ts, canonicalCipher.ts
     │   └── queueMessage.ts, resetMailMaterials.ts, payloadDigest.ts, rpcErrors.ts
-    ├── d1/                            transitional `users` path: client, schema, repositories, unitOfWork
+    ├── d1/                            driver-error classification + the schema its integration tests pin
     ├── console/mailSender.ts
     └── webcrypto/                     pbkdf2PasswordHasher, hmacSessionCodec
 

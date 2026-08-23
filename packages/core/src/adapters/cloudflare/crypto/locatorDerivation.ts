@@ -54,6 +54,10 @@ export function ssoCanonical(
  * front** so the rule is stated once and cannot drift between the writer
  * and the reader. Changing this function re-buckets every existing
  * credential, so it is a change of generation, not a change of code.
+ *
+ * **`bucketCount` has to be a power of two**: the modulo is taken over
+ * `2^32`, which no other count divides evenly, so the leading buckets
+ * would take a larger share than the rest.
  */
 export function bucketIndexOf(hmac: string, bucketCount: number): number {
   return Number.parseInt(hmac.slice(0, 8), 16) % bucketCount;

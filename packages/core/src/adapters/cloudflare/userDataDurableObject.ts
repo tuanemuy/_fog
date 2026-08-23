@@ -22,6 +22,7 @@ import {
   type StateWorkerEnv,
 } from "./durableObjectBase";
 import { isInitialized } from "./migrationGate";
+import { canonicalPayloadDigest } from "./payloadDigest";
 import { USER_DATA_MIGRATION_PLAN } from "./schema/userData";
 import { UserDataUnitOfWorkProvider } from "./unitOfWork";
 
@@ -74,9 +75,12 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
    * nothing downstream can repair.
    *
    * **A re-send converges without writing.** An already-initialised object
-   * whose `operations` row carries this procedure answers success — the
-   * saga is resuming. One that does not is a different procedure
-   * addressing somebody's account, and it is refused.
+   * whose `operations` row carries this procedure *and the same payload
+   * digest* answers success — the saga is resuming. A missing row is a
+   * different procedure addressing somebody's account; a row whose digest
+   * differs is the same id re-sent with other material. Both are refused,
+   * and the digest half is what keeps `target_locators` describing the
+   * material the object actually holds.
    */
   async initializeAccount(
     input: InitializeAccountInput,
@@ -90,13 +94,27 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
       );
       const operationId = requireText(input.operationId, "operationId");
       const callerToken = requireText(input.callerToken, "callerToken");
+      // Derived from the input rather than taken from it: the digest is
+      // what makes a re-send with different material a conflict, so it
+      // must be a function of the material and of nothing else.
+      const payload = {
+        userId: user.id,
+        credentialId: credential.credentialId,
+      };
 
       if (isInitialized(this.ctx.storage.sql)) {
         await this.enterRpc();
-        if (!this.holdsOperation(operationId)) {
+        const recorded = this.recordedPayloadDigest(operationId);
+        if (recorded === null) {
           throw new ConflictError(
             "ACCOUNT_ALREADY_INITIALIZED",
             "This account has already been initialised",
+          );
+        }
+        if (recorded !== canonicalPayloadDigest(payload)) {
+          throw new ConflictError(
+            "OPERATION_PAYLOAD_MISMATCH",
+            `Operation ${operationId} was already recorded with a different payload`,
           );
         }
         return;
@@ -108,10 +126,7 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
         ctx.recordOperation({
           operationId,
           kind: "signup",
-          // Derived from the input rather than taken from it: the digest
-          // is what makes a re-send with different material a conflict, so
-          // it must be a function of the material and of nothing else.
-          payload: { userId: user.id, credentialId: credential.credentialId },
+          payload,
           phase: "initialized",
           targetLocators: input.locators.map((locator) => ({ ...locator })),
         });
@@ -193,14 +208,14 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     });
   }
 
-  private holdsOperation(operationId: string): boolean {
+  private recordedPayloadDigest(operationId: string): string | null {
     return (
       this.ctx.storage.sql
-        .exec<{ operation_id: string }>(
-          "SELECT operation_id FROM operations WHERE operation_id = ?",
+        .exec<{ payload_digest: string }>(
+          "SELECT payload_digest FROM operations WHERE operation_id = ?",
           operationId,
         )
-        .toArray().length > 0
+        .toArray()[0]?.payload_digest ?? null
     );
   }
 }

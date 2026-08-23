@@ -1,6 +1,15 @@
-import { isConflictError, isSystemError } from "@repo/core/application/errors";
+import type { RequestContainer } from "@repo/core/application/di/types";
+import {
+  isConflictError,
+  isSystemError,
+  SystemError,
+  SystemErrorCode,
+} from "@repo/core/application/errors";
+import type { IdGenerator } from "@repo/core/application/ports/idGenerator";
+import type { PasswordHasher } from "@repo/core/domain/identity/ports/passwordHasher";
 import { Email, PlainPassword } from "@repo/core/domain/identity/valueObject";
 import { describe, expect, it } from "vitest";
+import { FakePasswordHasher } from "../../__tests__/fakes";
 import { registerWithPassword } from "../registerWithPassword";
 import type { CredentialCoordinateInput } from "../rpc";
 import {
@@ -61,6 +70,55 @@ const countRows = (storage: DurableObjectStorage, table: string): number =>
   storage.sql
     .exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)
     .toArray()[0]?.n ?? 0;
+
+// A bucket is shared with every other address that routes to it, so its
+// tables may or may not exist yet; a User Data DO that was never
+// initialised has none at all. Asking `sqlite_master` first is what lets
+// "nothing was written" be asserted without assuming either.
+const hasTable = (storage: DurableObjectStorage, table: string): boolean =>
+  (storage.sql
+    .exec<{ n: number }>(
+      "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?",
+      table,
+    )
+    .toArray()[0]?.n ?? 0) > 0;
+
+/**
+ * Records every id the usecase mints, so a saga that never reported its
+ * `userId` can still be addressed. The three per registration are drawn
+ * synchronously at the head of `registerWithPassword`, in the order
+ * `userId`, `credentialId`, `operationId`.
+ */
+function recordingIdGenerator(delegate: IdGenerator): {
+  generator: IdGenerator;
+  issued: string[];
+} {
+  const issued: string[] = [];
+  return {
+    generator: {
+      next: () => {
+        const id = delegate.next();
+        issued.push(id);
+        return id;
+      },
+      validate: (id) => delegate.validate(id),
+    },
+    issued,
+  };
+}
+
+const throwingHash = (): PasswordHasher => {
+  const delegate = new FakePasswordHasher();
+  return {
+    hash: async () => {
+      throw new SystemError(
+        SystemErrorCode.CryptoError,
+        "WebCrypto refused to derive",
+      );
+    },
+    verify: (plain, hash) => delegate.verify(plain, hash),
+  };
+};
 
 describe("registerWithPassword — the four phases", () => {
   it("lands the account on the user's object and the mapping on the bucket (TC-registerWithPassword-001)", async () => {
@@ -189,6 +247,95 @@ describe("registerWithPassword — the four phases", () => {
       expect(mapping?.user_id).toBe(userId);
     });
   });
+
+  // Both callers reach the reservation before either has written
+  // anything, so the collision is decided by the CAS on `operation_id`
+  // rather than by a lookup that answered from a moment already past.
+  it("collapses a concurrent registration race onto EMAIL_ALREADY_REGISTERED (TC-registerWithPassword-014)", async () => {
+    const base = createTestContainer();
+    const { generator, issued } = recordingIdGenerator(base.idGenerator);
+    const container: RequestContainer = { ...base, idGenerator: generator };
+    const email = nextEmail();
+    const input = { email, password: PASSWORD };
+
+    const results = await Promise.allSettled([
+      registerWithPassword({ container, input }),
+      registerWithPassword({ container, input }),
+    ]);
+
+    // Exactly one winner: "nobody registered" would satisfy every
+    // assertion below on its own, and that is the regression this test
+    // exists to catch.
+    expect(results.map((result) => result.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+
+    const failure = results.find((result) => result.status === "rejected");
+    expect(isConflictError(failure?.reason)).toBe(true);
+    expect(isConflictError(failure?.reason) && failure?.reason.code).toBe(
+      "EMAIL_ALREADY_REGISTERED",
+    );
+
+    const winner = results.find((result) => result.status === "fulfilled");
+    const winnerUserId = winner?.value.userId;
+    const candidates = [issued[0], issued[3]];
+    expect(candidates).toContain(winnerUserId);
+    const loserUserId = candidates.find((id) => id !== winnerUserId);
+
+    // The loser gave up at the reservation, so its object was never
+    // brought into existence — not merely left without rows.
+    expect(
+      await inUserDataStorage(loserUserId ?? "", (storage) =>
+        hasTable(storage, "account"),
+      ),
+    ).toBe(false);
+
+    const winnerCredentialId = await inUserDataStorage(
+      winnerUserId ?? "",
+      (storage) =>
+        storage.sql
+          .exec<{ credential_id: string }>(
+            "SELECT credential_id FROM credential_locators",
+          )
+          .toArray()[0]?.credential_id ?? "",
+    );
+    await inDirectoryStorage(email, (storage) => {
+      const mapping = readMapping(storage, winnerCredentialId);
+      expect(mapping?.status).toBe("active");
+      expect(mapping?.user_id).toBe(winnerUserId);
+    });
+  });
+
+  // The verifier is derived before the saga starts, so a failure here is
+  // the one failure that precedes every write on both sides.
+  it("surfaces a hashing failure as SystemError without creating anything (TC-registerWithPassword-015)", async () => {
+    const base = createTestContainer({ passwordHasher: throwingHash() });
+    const { generator, issued } = recordingIdGenerator(base.idGenerator);
+    const container: RequestContainer = { ...base, idGenerator: generator };
+    const email = nextEmail();
+
+    const error = await capture(() =>
+      registerWithPassword({ container, input: { email, password: PASSWORD } }),
+    );
+
+    expect(isSystemError(error)).toBe(true);
+    expect(isSystemError(error) && error.code).toBe("CRYPTO_ERROR");
+
+    const [userId = "", credentialId = ""] = issued;
+    expect(
+      await inDirectoryStorage(email, (storage) =>
+        hasTable(storage, "credential_mappings")
+          ? readMapping(storage, credentialId)
+          : undefined,
+      ),
+    ).toBeUndefined();
+    expect(
+      await inUserDataStorage(userId, (storage) =>
+        hasTable(storage, "account"),
+      ),
+    ).toBe(false);
+  });
 });
 
 /**
@@ -227,7 +374,6 @@ async function runPhasesUpToActivation(
     passwordVerifier: await container.passwordHasher.hash(
       PlainPassword.create(PASSWORD),
     ),
-    usableForLogin: true,
     reservedUntilMs:
       container.clock.now().getTime() +
       container.identityTuning.reservationTtlMs,
@@ -255,7 +401,7 @@ async function runPhasesUpToActivation(
 // committed half of itself would leave either an object nothing can
 // reclaim, or a completed account a clean-up is entitled to abandon.
 describe("the registration saga's `operations` row", () => {
-  it("commits phase 2's business rows and the operations row together", async () => {
+  it("commits phase 2's business rows and the operations row together (TC-registerWithPassword-018)", async () => {
     const container = createTestContainer();
     const email = nextEmail();
 
@@ -280,7 +426,7 @@ describe("the registration saga's `operations` row", () => {
     });
   });
 
-  it("commits phase 4's reverse index and the phase advance together, or neither", async () => {
+  it("commits phase 4's reverse index and the phase advance together, or neither (TC-registerWithPassword-018)", async () => {
     const container = createTestContainer();
     const email = nextEmail();
     const { userId, credentialId, operationId, coordinate } =
@@ -289,7 +435,6 @@ describe("the registration saga's `operations` row", () => {
       coordinate,
       operationId,
       userId,
-      usableForLogin: true,
     });
 
     const locatorInput = {
@@ -328,8 +473,9 @@ describe("the registration saga's `operations` row", () => {
   });
 });
 
-// A re-sent procedure converges without writing; a different one is a
-// second procedure addressing somebody else's account and is refused.
+// A re-sent procedure converges without writing; a different one — by id
+// or by material — is a second procedure addressing somebody else's
+// account and is refused.
 describe("initializeAccount on an object that already exists", () => {
   it("takes a re-send of the same procedure as success", async () => {
     const container = createTestContainer();
@@ -355,6 +501,45 @@ describe("initializeAccount on an object that already exists", () => {
     await inUserDataStorage(userId, (storage) => {
       expect(countRows(storage, "account")).toBe(1);
       expect(countRows(storage, "operations")).toBe(1);
+    });
+  });
+
+  // `target_locators` is the only material a terminated saga's clean-up
+  // works from. Accepting a re-send that carried a different credential
+  // would leave that column describing material the object does not hold,
+  // and the clean-up would reclaim coordinates nobody issued while
+  // leaving the live ones behind.
+  it("refuses a re-send of the same procedure carrying different material", async () => {
+    const container = createTestContainer();
+    const email = nextEmail();
+    const { userId, operationId, coordinate } = await runPhasesUpToActivation(
+      container,
+      email,
+    );
+
+    const error = await capture(() =>
+      container.identityGateway.initializeAccount({
+        userId,
+        operationId,
+        callerToken: container.identityGateway.newCallerToken(),
+        credential: {
+          credentialId: container.idGenerator.next(),
+          kind: "email",
+          label: "",
+          usableForLogin: true,
+        },
+        locators: [coordinate],
+      }),
+    );
+
+    expect(isConflictError(error)).toBe(true);
+    expect(isConflictError(error) && error.code).toBe(
+      "OPERATION_PAYLOAD_MISMATCH",
+    );
+
+    await inUserDataStorage(userId, (storage) => {
+      expect(countRows(storage, "operations")).toBe(1);
+      expect(readOperation(storage)?.phase).toBe("initialized");
     });
   });
 

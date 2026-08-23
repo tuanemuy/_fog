@@ -1,3 +1,4 @@
+import type { CredentialView } from "@repo/core/application/identity/view";
 import { cache } from "react";
 import { LogoutButton } from "@/components/settings/LogoutButton";
 import { requireUserId } from "@/presentation/currentUser";
@@ -14,30 +15,44 @@ const loadCurrentUser = cache(
 
 const PASSWORD_LOGIN_LABEL = "メールアドレスとパスワード";
 
+const NO_LOGIN_METHOD_LABEL = "ログイン方法が設定されていません";
+
 const ROW = "flex items-center justify-between gap-md py-row";
+
+function loginMethodLabel(credential: CredentialView): string {
+  switch (credential.kind) {
+    case "email":
+      return PASSWORD_LOGIN_LABEL;
+    case "sso":
+      return credential.label;
+    default: {
+      const unhandled: never = credential.kind;
+      return unhandled;
+    }
+  }
+}
 
 /**
  * The login methods this account actually holds, in the order the DTO
- * lists them.
+ * lists them, or `null` when it holds none.
  *
  * **`usableForLogin` decides it, not `kind`.** An SSO-only account carries
  * an email credential too — it reserves the address across auth methods
  * without being a way in — so filtering by kind alone would claim a
  * password login that does not exist. The authority is the domain; this
  * projection is the second of two barriers, never the first.
+ *
+ * The empty case is reachable: `User.reconstruct` admits a credential set
+ * with no way in as a legitimate mid-saga state, so the caller renders a
+ * sentence for it rather than an empty value.
  */
 function loginMethodLabels(
-  credentials: readonly {
-    kind: "email" | "sso";
-    label: string;
-    usableForLogin: boolean;
-  }[],
-): readonly string[] {
-  return credentials
+  credentials: readonly CredentialView[],
+): readonly [string, ...string[]] | null {
+  const [first, ...rest] = credentials
     .filter((credential) => credential.usableForLogin)
-    .map((credential) =>
-      credential.kind === "email" ? PASSWORD_LOGIN_LABEL : credential.label,
-    );
+    .map(loginMethodLabel);
+  return first === undefined ? null : [first, ...rest];
 }
 
 export async function CurrentUserPanel() {
@@ -45,6 +60,7 @@ export async function CurrentUserPanel() {
   const user = await guardStreamedRender(async () =>
     loadCurrentUser(await requireUserId()),
   );
+  const loginMethods = loginMethodLabels(user.credentials);
 
   return (
     <section>
@@ -60,7 +76,9 @@ export async function CurrentUserPanel() {
       <div className={`${ROW} border-t border-neutral-100`}>
         <span className="text-sm font-medium">認証方式</span>
         <span className="min-w-0 truncate text-sm text-neutral-700">
-          {loginMethodLabels(user.credentials).join("、")}
+          {loginMethods === null
+            ? NO_LOGIN_METHOD_LABEL
+            : loginMethods.join("、")}
         </span>
       </div>
       <div className="border-t border-neutral-100 pt-lg">

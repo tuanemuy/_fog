@@ -51,7 +51,15 @@ export interface CredentialLocatorStore {
   /** Every credential this Durable Object holds. There is no `userId` predicate. */
   list(): readonly CredentialLocator[];
 
-  /** By credential identity, ignoring generation. `null` when absent. */
+  /**
+   * By credential identity, ignoring generation. `null` when absent.
+   *
+   * **The newest generation, when the credential holds several.** They all
+   * agree on `credentialVersion` — that is what {@link record}'s monotonic
+   * rule buys — so the only thing this choice decides is the routing
+   * material the caller is handed, and a caller reaching the directory row
+   * has to reach the current one.
+   */
   findByCredentialId(credentialId: CredentialId): CredentialLocator | null;
 
   /**

@@ -225,6 +225,7 @@ describe("failureOutcome (TC-loginWithPassword-016)", () => {
   it("advances the counter and leaves the next attempt immediate below the threshold", () => {
     expect(failureOutcome(mappingView(), NOW_MS, TUNING)).toEqual({
       outcome: "failure",
+      observedFailedAttempts: 0,
       failedAttempts: 1,
       nextAttemptAllowedAtMs: NOW_MS,
     });
@@ -241,6 +242,7 @@ describe("failureOutcome (TC-loginWithPassword-016)", () => {
 
     expect(failureOutcome(mapping, NOW_MS, TUNING)).toEqual({
       outcome: "failure",
+      observedFailedAttempts: TUNING.loginLockoutThreshold - 1,
       failedAttempts: TUNING.loginLockoutThreshold,
       nextAttemptAllowedAtMs: NOW_MS,
     });
@@ -285,7 +287,9 @@ describe("failureOutcome (TC-loginWithPassword-016)", () => {
   });
 
   // The two rules compose: the failure is counted against the decayed
-  // value, not against whatever the row still stores.
+  // value, not against whatever the row still stores — while the stored
+  // value travels along untouched, because the store needs it to tell an
+  // uncontended report from one an overlapping attempt has moved under.
   it("counts against the decayed value rather than the stored one", () => {
     const mapping = mappingView({
       failedAttempts: TUNING.loginLockoutThreshold + 2,
@@ -294,6 +298,7 @@ describe("failureOutcome (TC-loginWithPassword-016)", () => {
 
     expect(failureOutcome(mapping, NOW_MS, TUNING)).toEqual({
       outcome: "failure",
+      observedFailedAttempts: TUNING.loginLockoutThreshold + 2,
       failedAttempts: TUNING.loginLockoutThreshold,
       nextAttemptAllowedAtMs: NOW_MS,
     });

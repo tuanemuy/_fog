@@ -96,10 +96,12 @@ export const OCC_GUARD_CHECK_NAME = "occ_guard_positive";
 // preceding statement. When that is > 0 the SELECT yields no rows
 // and the INSERT is a no-op; when it is 0 the SELECT yields a single
 // `n = 0` row, the CHECK constraint (`n > 0`) fails, the batch aborts,
-// and the OCC handler in `PendingBatch` translates the driver error
-// into a `ConflictError("OPTIMISTIC_LOCK_FAILURE")`. Because the
-// success path never inserts, the table stays empty between batches
-// without an explicit DELETE.
+// and the OCC handler in `PendingBatch` would translate the driver
+// error into a `ConflictError("OPTIMISTIC_LOCK_FAILURE")` — `would`,
+// because `pendingBatch.ts` has no caller left; what still exercises
+// this table is `__tests__/occGuard.integration.test.ts`, which drives
+// `db.batch()` directly. Because the success path never inserts, the
+// table stays empty between batches without an explicit DELETE.
 export const occGuard = sqliteTable(
   "_occ_guard",
   {

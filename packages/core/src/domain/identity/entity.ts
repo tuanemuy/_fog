@@ -53,9 +53,13 @@ export type User = Readonly<{
   updatedAt: Date;
 }>;
 
-// The count is the number of distinct `credentialId`s whose element is
-// `usableForLogin`, not the number of elements: an SSO-only account holds an
+// Only elements that are `usableForLogin` count: an SSO-only account holds an
 // email element that reserves the address without being a login method.
+//
+// Limit: the fold to distinct `credentialId`s is not observable here — against
+// `size === 0` it answers exactly as counting elements would. It starts to
+// matter where the question is `count > 1`, on the removal path, which has no
+// shipped caller yet.
 function assertHasLoginMethod(credentials: readonly CredentialRef[]): void {
   const loginMethods = new Set(
     credentials

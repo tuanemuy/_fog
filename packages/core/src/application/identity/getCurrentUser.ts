@@ -12,9 +12,18 @@ export type GetCurrentUserOutput = CurrentUserView;
 /**
  * Reads the signed-in user for the settings screen.
  *
- * `userId` comes from the verified session, never from the request body,
- * so a miss means the account was deleted while a session outlived it —
- * hence `NotFoundError` rather than an authorization failure.
+ * `userId` comes from the verified session, never from the request body.
+ * A `userId` nobody registered addresses an uninitialised Durable Object,
+ * and the migration gate refuses that with `SystemError(NOT_INITIALIZED)`
+ * before a single row is read — so `NotFoundError` is reached only by an
+ * initialised object holding no settings row, meaning the account was
+ * deleted while a session outlived it, rather than an authorization
+ * failure.
+ *
+ * Holding a session is also what keeps the empty credential set that
+ * `User.reconstruct` accepts as a legitimate intermediate state out of
+ * this path: only a caller with a session gets here, and a session is
+ * issued only after the registration saga's phase 4.
  *
  * **Four round trips render the screen, and three of them address the
  * same object.** `readAccountState` (session verification),

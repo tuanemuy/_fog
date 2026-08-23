@@ -57,3 +57,36 @@
 R1: 新規 41 / fix 23 / fix-editorial 17 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: domain 6 / application 5 / adapter 4 / presentation 4 / spec 4
 （別途、行内の部分不採用 4 件を上表に Key つきで記録）
+
+## R2 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `stores/credentialMappingStore.ts:478/OCC・単調更新` | R2 | fix | R1 の単調更新が規則 (ii)（減衰）を保存側に届かせない回帰。観測値 CAS へ差し替え（要確認1→(A)） | 0 |
+| `docs/test.md:33,37/全数申告` | R2 | fix-editorial | 「fake は三つで全部」が偽。4つ目と `users.password_hash` の指し先を現在形へ | 0 |
+| `spec/testcases/identity/getCurrentUser.md:13/TC-getCurrentUser-007` | R2 | fix-editorial | ADR-016 が実装を正と決着済み。乖離をテストのコメントで持つのは CLAUDE.md 違反 | 0 |
+| `spec/inventory/adapter.md:69/ADP-identity-034` | R2 | fix-editorial | 台帳の断定が実装と逆。実装に合わせる | 0 |
+| `domain/identity/entity.ts:assertHasLoginMethod/検証の形骸化` | R2 | fix | `size === 0` は要素数判定と同値でテストも `Set` 非依存 | 0 |
+| `domain/identity/valueObject.ts:PlainPassword/JSDocの陳腐化` | R2 | fix-editorial | 本 PR で偽になった根拠を今も根拠として挙げている | 0 |
+| `ports/credentialLocatorStore.ts:findByCredentialId/契約の欠落` | R2 | fix | bucket 選択を決める load-bearing な規則が spec だけにある | 0 |
+| `ports/credentialMappingRepository.ts:CredentialAttemptRecorder/契約の欠落` | R2 | fix-editorial | 書き戻し規則の正本をポート JSDoc に置く | 0 |
+| `ports/accountStore.ts:書き込み4メソッド/行欠損時の契約` | R2 | fix | 契約が無言で実装が非対称。`advanceSessionEpoch` も落とす側に（要確認3） | 0 |
+| `domain/identity/entity.ts:reconstruct/getCurrentUserとの不整合` | R2 | fix-editorial | 両立の根拠が1文も無い | 0 |
+| `userDataDurableObject.ts:initializeAccount/saga冪等性` | R2 | fix | digest に `locators` を含めて JSDoc の主張を真にする。`callerToken` は平文永続化になるため含めない（要確認2） | 0 |
+| `application/identity/getCurrentUser.ts/エラー契約` | R2 | fix-editorial | エラー表を2行に割り JSDoc の射程も直す | 0 |
+| `crypto/keyring.ts:123/暗号の正しさ` | R2 | fix | 2の冪の構築時検査が無い。ADR-006 の前提が未達 | 0 |
+| `crypto/keyring.ts:168/エラー翻訳` | R2 | fix | 素の `Error` が `UNCLASSIFIED_ERROR` として出る。兄弟と揃える | 0 |
+| `stores/credentialMappingStore.ts:347-425/テスト` | R2 | fix | ADR-003 が射程とした CAS 述語の効き方すら固定されていない | 0 |
+| `CurrentUserPanel/index.tsx:loginMethodLabels/test-coverage` | R2 | fix | JSDoc の保証をコード自身しか支えていない | 0 |
+| `CurrentUserPanel/index.tsx:loginMethodLabel/state-modeling` | R2 | fix | 空集合には文言があり空ラベルには無い非対称 | 0 |
+| `crypto/locatorDerivation.ts:57/ADP-identity-030,032` | R2 | fix-editorial | 上の keyring 検査の台帳側 | 0 |
+| `docs/backend_implementation_example.md:59/d1の記述` | R2 | fix-editorial | 記述が実物と不一致。撤去は範囲外なので限界を1文（要確認5） | 0 |
+| `spec/domains/identity.md:417/濫用抑止 規則ii` | R2 | fix-editorial | 減衰の起点を実装（`nextAttemptAllowedAt`）へ寄せる（要確認4） | 0 |
+| `spec/rotation/index.md:42/委譲表現` | R2 | fix-editorial | spec は現在形の断定のみ | 0 |
+| `webcrypto/__tests__/pbkdf2PasswordHasher.test.ts:314/参照切れ` | R2 | fix-editorial | 削除済みファイルを名指し | 0 |
+| `fakes/fakePasswordHasher.ts/JSDocの誤り` | R2 | fix-editorial | `docs/test.md` と同一の2欠陥がソース側にも残っていた（U9 が発見） | 0 |
+| `adapters/d1/pendingBatch.ts/JSDocの時制` | R2 | fix-editorial | 呼び出し元0件の経路を現在形で生きているように書いている（U9 が発見） | 0 |
+
+R2: 新規 24 / fix 10 / fix-editorial 14 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: domain 3 / application 1 / adapter 4 / presentation 2 / spec 0
+（spec 観点の指摘は全て fix-editorial。ただし spec 側は他観点の決定の写しを多数受けたため次ラウンドも起動する）

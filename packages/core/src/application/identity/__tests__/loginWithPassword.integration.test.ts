@@ -502,6 +502,43 @@ describe("reporting how a verification went (TC-loginWithPassword-016)", () => {
     });
   });
 
+  // The other half of that: the row has to accept a report that lowers it,
+  // or abuse rule (ii) never reaches storage. A counter left standing at
+  // whatever an old burst pushed it to makes the *second* mistyped
+  // password after a quiet spell a full-ceiling lockout, which is an
+  // account-level denial of service anyone who knows the address can arm.
+  it("stores the decayed counter, so two failures after a quiet spell do not lock the owner out", async () => {
+    let nowMs = NOW.getTime();
+    const container = createTestContainer({
+      clock: { now: () => new Date(nowMs) },
+    });
+    const decayMs = container.identityTuning.loginAttemptDecayMs;
+    const account = await registerAccount(container);
+    await updateMapping(
+      account,
+      "failed_attempts = ?, next_attempt_allowed_at = ?",
+      20,
+      nowMs - decayMs * 20,
+    );
+
+    await capture(() => login(container, account.email, "wrong-password"));
+    expect(await readCounters(account)).toEqual({
+      failed_attempts: 1,
+      next_attempt_allowed_at: nowMs,
+    });
+
+    nowMs += 1_000;
+    await capture(() => login(container, account.email, "wrong-password"));
+    expect(await readCounters(account)).toEqual({
+      failed_attempts: 2,
+      next_attempt_allowed_at: nowMs,
+    });
+
+    await expect(login(container, account.email)).resolves.toEqual({
+      userId: account.userId,
+    });
+  });
+
   // A correct password against an unreachable credential must not clear a
   // lockout: success is reported only once the login has actually
   // succeeded.

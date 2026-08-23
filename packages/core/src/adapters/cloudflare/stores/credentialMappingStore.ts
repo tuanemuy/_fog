@@ -430,28 +430,14 @@ export function createCredentialMappingWriter(
  * The seventh write path: what one completed verification did to the abuse
  * counters.
  *
- * Success resets the counter and lifts the lockout in the statement
- * itself, so a caller cannot report a success that resets neither. A
- * verification refused because the lockout was still in force reports
+ * A verification refused because the lockout was still in force reports
  * nothing at all — advancing the counter there is what would let an
  * attacker keep pushing the lockout out.
  *
- * **The failure statement advances the row; it does not overwrite it.**
- * The caller reads the counters, pays for a key derivation and only then
- * reports, so attempts that overlap on one credential all compute from the
- * same read — writing their value verbatim would leave the counter one
- * higher however many attempts were in flight, and raising the parallelism
- * would be enough to keep guessing without ever reaching a lockout. Taking
- * the higher of the row's own advance and the reported value closes that
- * window without moving the ceiling or the decay into this statement: the
- * caller still decides the value, and the row decides that the value may
- * not pull it backwards. A report carrying no timestamp leaves the stored
- * one where it is, rather than lifting a lockout an overlapping attempt
- * has just written.
- *
- * **Limit: the stored counter therefore falls only on a success.** A value
- * the decay lowered is not written back, so the decay reaches the wait
- * through the caller's read of the row rather than through the row itself.
+ * The compare-and-set {@link CredentialAttemptRecorder} specifies for the
+ * failure side needs no read-back and no second statement: SQLite evaluates
+ * every `SET` expression against the row as it stood before the statement,
+ * so one `CASE` over `failed_attempts` decides both columns at once.
  */
 export function createCredentialAttemptRecorder(
   sql: SqlStorage,
@@ -475,14 +461,17 @@ export function createCredentialAttemptRecorder(
       const reportedAt = outcome.nextAttemptAllowedAt?.getTime() ?? null;
       sql.exec(
         `UPDATE credential_mappings
-         SET failed_attempts = max(failed_attempts + 1, ?),
-             next_attempt_allowed_at = max(
+         SET failed_attempts = CASE WHEN failed_attempts = ? THEN ? ELSE failed_attempts + 1 END,
+             next_attempt_allowed_at = CASE WHEN failed_attempts = ? THEN ? ELSE max(
                coalesce(next_attempt_allowed_at, ?),
                coalesce(?, next_attempt_allowed_at)
-             ),
+             ) END,
              updated_at = ?
          WHERE kind = ? AND hmac = ? AND credential_id = ?`,
+        outcome.observedFailedAttempts,
         outcome.failedAttempts,
+        outcome.observedFailedAttempts,
+        reportedAt,
         reportedAt,
         reportedAt,
         now,

@@ -20,6 +20,13 @@ function accountStatusOf(raw: string): AccountState["status"] {
   return raw;
 }
 
+function noAccountRow(): SystemError {
+  return new SystemError(
+    SystemErrorCode.DataIntegrityError,
+    "This Durable Object holds no account row",
+  );
+}
+
 /**
  * `account` — the account's state and the sole authority on session
  * expiry.
@@ -53,10 +60,18 @@ export function createAccountStore(sql: SqlStorage, now: number): AccountStore {
     // this** — `beginDeletion` advances the same counter inside its own
     // statement, and calling both would count one operation twice.
     advanceSessionEpoch: () => {
-      sql.exec(
-        "UPDATE account SET session_epoch = session_epoch + 1, updated_at = ?",
-        now,
-      );
+      const advanced = sql
+        .exec<{ session_epoch: number }>(
+          `UPDATE account SET session_epoch = session_epoch + 1, updated_at = ?
+           RETURNING session_epoch`,
+          now,
+        )
+        .toArray();
+      // A revocation that matched no row reads exactly like one that
+      // succeeded, and the sessions it was meant to end stay open.
+      if (advanced.length === 0) {
+        throw noAccountRow();
+      }
     },
 
     // The advanced value is read back from the same statement. Splitting
@@ -72,10 +87,7 @@ export function createAccountStore(sql: SqlStorage, now: number): AccountStore {
         )
         .toArray()[0];
       if (!advanced) {
-        throw new SystemError(
-          SystemErrorCode.DataIntegrityError,
-          "This Durable Object holds no account row",
-        );
+        throw noAccountRow();
       }
       return advanced.reset_version;
     },
@@ -85,17 +97,27 @@ export function createAccountStore(sql: SqlStorage, now: number): AccountStore {
     // binding check, because that check treats `NULL` as a mismatch before
     // it compares anything.
     initializeCallerBinding: (callerToken) => {
-      sql.exec(
-        "UPDATE account SET caller_token = ?, updated_at = ?",
-        callerToken,
-        now,
-      );
+      const written = sql
+        .exec<{ status: string }>(
+          `UPDATE account SET caller_token = ?, updated_at = ?
+           RETURNING status`,
+          callerToken,
+          now,
+        )
+        .toArray();
+      // A no-op here leaves `caller_token` NULL, so the callers that create
+      // the account row have to do it earlier in the same transaction. This
+      // read-back is the only thing holding that order.
+      if (written.length === 0) {
+        throw noAccountRow();
+      }
     },
 
     // Conditional on `status`, and the session generation advances in the
     // same statement. Matching no row means the account is already
-    // `deleting` or `deleted` — an idempotent success, never a
-    // `ConflictError`.
+    // `deleting` or `deleted`, or that there is no account row at all — an
+    // idempotent success, never a `ConflictError`. The one method here that
+    // does not read back.
     beginDeletion: () => {
       sql.exec(
         `UPDATE account SET status = 'deleting', session_epoch = session_epoch + 1, updated_at = ?

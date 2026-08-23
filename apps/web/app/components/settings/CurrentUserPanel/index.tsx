@@ -17,6 +17,14 @@ const PASSWORD_LOGIN_LABEL = "メールアドレスとパスワード";
 
 const NO_LOGIN_METHOD_LABEL = "ログイン方法が設定されていません";
 
+/**
+ * Stands in for an SSO provider name that arrived empty. `CredentialRef`
+ * pairs `label` with `kind` by convention only — neither the type nor
+ * `reconstruct` rejects an empty provider name — so the view closes the
+ * gap on its own rather than rendering a blank list element.
+ */
+const SSO_FALLBACK_LABEL = "外部サービス";
+
 const ROW = "flex items-center justify-between gap-md py-row";
 
 function loginMethodLabel(credential: CredentialView): string {
@@ -24,7 +32,7 @@ function loginMethodLabel(credential: CredentialView): string {
     case "email":
       return PASSWORD_LOGIN_LABEL;
     case "sso":
-      return credential.label;
+      return credential.label === "" ? SSO_FALLBACK_LABEL : credential.label;
     default: {
       const unhandled: never = credential.kind;
       return unhandled;
@@ -46,7 +54,7 @@ function loginMethodLabel(credential: CredentialView): string {
  * with no way in as a legitimate mid-saga state, so the caller renders a
  * sentence for it rather than an empty value.
  */
-function loginMethodLabels(
+export function loginMethodLabels(
   credentials: readonly CredentialView[],
 ): readonly [string, ...string[]] | null {
   const [first, ...rest] = credentials

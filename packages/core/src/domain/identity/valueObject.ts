@@ -94,10 +94,12 @@ export const Email = {
 /**
  * A password as typed by the user, before hashing.
  *
- * Never log, never put in an event payload, never persist: `users` has no
- * plaintext column, and the entity factories take a `PasswordHash`. Being a
- * branded `string` (the convention every identity VO follows) there is no
- * `toString` / `toJSON` to override, so this rule is held by tests and
+ * Never log, never put in an event payload, never persist: the only stored
+ * verification material is the digest in
+ * `credential_mappings.password_verifier`, and the only port that accepts this
+ * type is `PasswordHasher` — what comes back out of it is a `PasswordHash`.
+ * Being a branded `string` (the convention every identity VO follows) there is
+ * no `toString` / `toJSON` to override, so this rule is held by tests and
  * review rather than by the type.
  *
  * Not trimmed: leading / trailing whitespace is part of what the user typed

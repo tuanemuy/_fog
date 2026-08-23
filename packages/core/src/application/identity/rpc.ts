@@ -151,6 +151,12 @@ export type RecordAttemptOutcomeInput = Readonly<{
     | Readonly<{ outcome: "success" }>
     | Readonly<{
         outcome: "failure";
+        /**
+         * The counter as the caller read it. The store writes the two
+         * values below back only while the row still holds it — see
+         * `CredentialAttemptRecorder.recordAttemptOutcome`.
+         */
+        observedFailedAttempts: number;
         failedAttempts: number;
         nextAttemptAllowedAtMs: number | null;
       }>;

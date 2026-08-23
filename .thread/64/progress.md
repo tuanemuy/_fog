@@ -26,7 +26,7 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 | 実装 | 呼び出し元が付く先 |
 |---|---|
 | 写像側の書き込み6操作のうち4本（`cancelReservation` / `beginCredentialChange` / `promoteVerifier` / `deleteMapping`） | #12（リセット）/ #74（後始末） |
-| `AccountStore` 5メソッドのうち3本（`advanceResetVersion` / `initializeCallerBinding` / `beginDeletion`） | #12 / #74 / 退会 saga |
+| `AccountStore` 5メソッドのうち3本（`advanceSessionEpoch` / `advanceResetVersion` / `beginDeletion`） | #12（パスワード変更・リセットによる失効）/ #74 / 退会 saga |
 | `User.addCredential` / `removeCredential` と `LastCredentialRemoval` 不変条件 | #12 / #74（**本 Issue では未実装**） |
 | `credential_mappings.saga_committed` の書き手 | #74（掃除） |
 
@@ -39,7 +39,7 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 
 ## 4. ログインのタイミング等化に残差がある
 
-未登録側と誤パスワード側は同じダミー材料経路を通すが、**失敗の報告（`recordAttemptOutcome`）のぶん、誤パスワード側だけ DO 往復が1回多い。**
+実材料に照合できない経路（未登録を含む）はダミー材料で鍵導出1回ぶんを空打ちするので、誤パスワード側の実照合と鍵導出の回数は揃う。**揃わないのは失敗の報告（`recordAttemptOutcome`）で、そのぶん誤パスワード側だけ DO 往復が1回多い。**
 
 - **報告の線引き**: 成功は到達性検査通過後、失敗は**実材料への照合が外れたときだけ**。ダミー材料へ倒れた4経路（未登録 / 検証材料なし / `change_state` 非 NULL / 制限中）は一切報告しない。この線引き自体は「報告の有無から登録の有無が漏れない」ために必要
 - **適用した回避策**: 限界を `loginWithPassword` の JSDoc に明記した
@@ -52,8 +52,8 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 
 ## 6. 本 Issue で解消しなかった既存の乱れ
 
-- **`adapters/d1/pendingBatch.ts` と `repositories/helpers.ts` の `isOccGuardViolation` が呼び出し元0件になった。** `occGuard.integration.test.ts` が同じ仕掛けを pin しているので残置した。**D1 アダプター全体の撤去は本 Issue の範囲外**（ステップ15 が消したのはレガシー UoW と `UserRepository` まで）
-- **`registerOrLoginWithSso` は `findBySsoIdentity` の事前検証のまま。** `registerWithPassword` 側だけ「予約の獲得で判定する」形に変わっており、SSO 側は #12 のスコープなので揃えていない
+- **`adapters/d1/pendingBatch.ts` と `repositories/helpers.ts` の `isOccGuardViolation` が呼び出し元0件になった。** `occGuard.integration.test.ts` が同じ仕掛けを pin しているので残置した。**撤去は別 Issue とし、D1 アダプター全体の整理と同時に行う**（ステップ15 が消したのはレガシー UoW と `UserRepository` まで。ここだけ先に消すと pin だけが宙に浮く）
+- **SSO の登録・ログイン経路は本 Issue に無い。** `CredentialMappingRepository.findBySsoIdentity` は契約として置いただけで呼び出し元が0件であり、`registerWithPassword` 側だけが「予約の獲得で判定する」形になっている。両者が揃うのは SSO 経路を実装する #12 の時点である
 - **`IdentityTuning` に台帳 ID が無い**（ADR-018）。運用値は既存台帳でも「読む側の行が持つ」扱いなので規則どおりだが、次のスライスのチェックリストには載らない
 
 ## 7. 運用手順の穴（#38 へ）
@@ -62,3 +62,11 @@ steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm li
 
 - **現在の記録先**: `.thread/64/testing.md` の「確認環境」だけが持っている
 - **あるべき記録先**: #38 の runbook
+
+## 8. 登録 saga の再送収束が両側で非対称（#74 へ）
+
+`initializeAccount` の再送は `operations.payload_digest` の照合で収束する（ADR-020）が、**認証情報側（`reserveCredential` の `ON CONFLICT ... DO UPDATE`）は digest を見ずに材料を上書きする。** 同じ再送に対して User Data DO 側だけが不一致を検出し、Identity Directory 側は黙って通る。
+
+- **なぜ本 Issue で閉じないか**: 揃えるには `credential_mappings` へ digest 列を足す必要があり、schema + spec の変更になる
+- **記録先**: #74（後始末の再送機構を持ち込む側で、両側の収束条件を揃える）
+- **副次的な限界**: digest の材料に `locators` を含めたので、digest が**配列順に敏感**である。現状 saga は常に1要素なので実害は無く、ソート正規化は入れていない

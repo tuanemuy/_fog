@@ -301,7 +301,18 @@ ADR-003 は `credential_mappings` への書き込み口を予約系6操作に固
 - 良い点: 書き込み口の全数が「UoW コンテキストのメンバー」で数えられる状態が保たれる（読み1 + 書き6 + 報告1）。
 - 良い点: `DOM-identity-037` の「6操作」が動かない。7つめは別ポートなので、台帳行の粒度も割れない。
 - トレードオフ: 規則 i / ii / iii のどれもストア側では強制されない。**守っているかを検証できるのはステップ13 のユースケースのテストだけである**（`TC-loginWithPassword-015` / `016`）。
-- **並列試行の窓（読み取りから報告までのあいだに他の試行が同じ `failed_attempts` を読む）は、失敗側 SQL の単調更新で閉じる。** 呼び出し元が値を算出して渡す分担（成功側は引数なし・失敗側は算出値）はそのまま保つ — 閉じるのは「読んだ値を上書きする」という書き方であって、天井と減衰の所在ではない。
+- **並列試行の窓（読み取りから報告までのあいだに他の試行が同じ `failed_attempts` を読む）は、観測値に対する CAS で閉じる。** 失敗側は報告のもとになった `failed_attempts` を `:observed` として受け取り、それが行の現在値と一致するとき（＝読んでから誰も書いていない）だけ報告値を verbatim で書く。
+
+  ```sql
+  SET failed_attempts = CASE WHEN failed_attempts = :observed THEN :reported ELSE failed_attempts + 1 END,
+      next_attempt_allowed_at = CASE WHEN failed_attempts = :observed THEN :reported_at
+                                     ELSE max(coalesce(next_attempt_allowed_at, ?), coalesce(?, next_attempt_allowed_at)) END
+  ```
+
+  - 一致側（並列試行が割り込んでいない）は報告値をそのまま書く。**これが減衰（規則 ii）を保存側へ届かせる唯一の経路である**
+  - 不一致側（割り込みがあった）は `+1` に倒し、時刻は後勝ち（`max`）にする。読んだ値を上書きしない
+  - ポート入力に `observedFailedAttempts` が増えた。呼び出し元が値を算出して渡す分担（成功側は引数なし・失敗側は算出値）はそのまま保つ
+- **採らなかった形: 失敗側を単調更新（`failed_attempts = max(failed_attempts + 1, :reported)`）にする。** 1周目はこの形を記録したが、2周目のレビューで**規則 ii（減衰）を保存側に届かせない回帰**だと判明した。減衰は `failedAttempts` を**引く**規則なので、報告値が現在値以下になる場合こそ減衰が効いた場合であり、`max` はそれを必ず捨てる — 第2引数は可到達な全ケースで dead になる。結果として `failed_attempts` は静穏期間を挟んでも単調増加し、**十分に間を空けた2回目の打ち間違いで上限ロックアウトへ落ちる。** 並列試行の窓を閉じることと減衰を届けることは両立するので、これはトレードオフではなく却下である。
 - ステップ21 で台帳行の新設が要る（`ADP-identity-0xx` 相当と、対応する TC 行）。
 
 ---
@@ -435,7 +446,7 @@ ADR-011 は RPC 面（入出力型・エントリの全数）を決めたが、*
 - 良い点: 規則 i / ii / iii の具体形が1箇所にあり、ストア側には1つも埋まっていない（ADR-010 の分担が保たれる）
 - 良い点: 予約 TTL が「祈り」ではなく検査になった。バックオフ設定を伸ばすと自動的に下限が上がる
 - トレードオフ（明記）: **失敗の報告は DO への往復を1回増やすので、未登録アドレスより誤パスワードのほうが systematic に遅い。** 未登録側には報告する相手が無いので等化できない。差は「1往復 対 210,000 回の鍵導出」であり2桁離れているが、**ハッシャーを軽くするか報告を重くすると等化が崩れる** — この条件を `loginWithPassword` の JSDoc に書いた
-- 限界: 減衰の起点が `next_attempt_allowed_at` なので、**その列に一度も値が入っていない行（成功後・新規）は減衰しない。** 実害は無い（`failed_attempts` は同時に 0 である）が、列の意味が「次に試せる時刻」と「最後の失敗の目印」の2つを兼ねていることは意識が要る
+- 限界: **減衰は最終失敗時刻ではなく `nextAttemptAllowedAt` を起点に測る。** 最終失敗時刻を持つ列は無く、その新設（`credential_mappings` への列追加＝schema + spec の変更）も採らなかった。閾値未満でも `now` を書く上の決定によってこの列は失敗のたびに前進するので起点としては機能するが、帰結が2つある — (1) 一度も値が入っていない行（成功後・新規）には起点が無く減衰しない。実害は無い（`failed_attempts` は同時に 0 である）。(2) 天井が効いている行では起点が「最後の失敗時刻」ではなく「待機の明け時刻」なので、減衰の測り始めがそのロックアウトぶんだけ後ろへずれる。列が「次に試せる時刻」と「減衰の起点」の2つを兼ねていることは意識が要る
 
 ---
 
@@ -531,3 +542,57 @@ AC-8 の核は「`initialize-account` の本体が落ちたとき、DO が0バ�
 - 良い点: `spec/rotation/index.md` が現時点の実装に対して正しく、かつ2世代目が入っても節ごと差し替えれば済む形になった
 - トレードオフ: 単一世代前提の規則と、世代一般の規則が同じファイルの別の節に並ぶ
 - 限界: **鍵コミットメント照合の欠落は spec のどこにも残らない。** issue tracker で拾わないとこの1点だけ追跡先を失う
+
+## ADR-020: 登録 saga の再送収束を判定する `payload_digest` の材料
+
+### Context
+
+登録 saga の phase 2（`initialize-account`）は at-least-once で再送される。初期化済みの DO へ同じ `operationId` で再入したとき、「同じ要求の再送だから冪等に成功させる」のか「別の要求が同じ ID を踏んだから `OPERATION_PAYLOAD_MISMATCH` で落とす」のかを、`operations` 行に記録した `payload_digest` と再送で運ばれた payload の digest の一致で判定する。材料に何を入れるかが判断点で、RPC が受け取る値のうち `callerToken` を含めるかが問題になった。
+
+### Decision
+
+**材料は `userId` / `credentialId` / `locators` の3つとし、`callerToken` は含めない。**
+
+- 理由は digest の実装にある。`canonicalPayloadDigest` は**キー順を正規化した canonical JSON をハッシュせずそのまま列へ格納する**。材料に秘密を入れると、その秘密が `operations` 行に**平文で永続化される**
+- `callerToken` を落としても判定は緩まない。同じ `operationId` に対して座標（`userId` / `credentialId` / `locators`）が違う再送こそが検出したい衝突であり、`callerToken` だけが異なる再送は saga が生成しない
+
+### Consequences
+
+- 良い点: `operations` 行に秘密が入らない。digest が無ハッシュのままでも「秘密を永続化しない」規則を破らない
+- 限界: **両側の収束条件が非対称である。** 認証情報側（`reserveCredential` の `ON CONFLICT ... DO UPDATE`）は digest を見ずに材料を上書きするので、同じ再送でも User Data DO 側だけが不一致を検出する。揃えるには `credential_mappings` へ digest 列を足す＝schema + spec の変更になるため、本 Issue では閉じない（#74）
+- 限界: `locators` を材料に含めたことで digest が**配列順に敏感**になった。現状 saga は常に1要素なので実害は無く、ソート正規化は入れていない。要素が複数になる経路が付いた時点で正規化が要る
+
+## ADR-021: `AccountStore` の「行が無いとき」の契約
+
+### Context
+
+`account` は単一行テーブルで、初期化トランザクションが唯一の書き手である。したがって「行が無いのに書きに行く」は設計上到達しない。しかし5メソッドの振る舞いは実装ごとにバラバラで、0行更新が黙って成功する形が混ざっていた。黙って成功すると、失効の前進が実際には消えても呼び出し元には成功として返る。
+
+### Decision
+
+**`advanceSessionEpoch` と `initializeCallerBinding` を `RETURNING` の読み戻し + 0行なら `SystemError(DataIntegrityError)` に変えた。**
+
+- `beginDeletion` **だけは0行を冪等な成功のまま**残す（`plan.md` L75 がその形を要求している）
+- `find` は `null` — 未初期化そのものの表現であり、異常ではない
+- `advanceResetVersion` は元から落ちる（前進**後**の値を返す契約なので、0行では返す値が無い）
+- 判断の理由: 失効の前進（`sessionEpoch`）と、唯一の書き手による書き込み（`callerToken`）が黙って消えるのはセキュリティ上の失敗である。設計上到達しないなら落として構わない — 到達しない前提が破れたという信号のほうが、成功の偽装より価値がある
+
+### Consequences
+
+- 良い点: 5メソッドの「行が無いとき」がメソッドごとの実装事情ではなく契約として決まり、黙って消える書き込みが無くなった
+- 限界: **`beginDeletion` だけが非対称である。** 行の不在と「既に `deleting`」がどちらも冪等成功として返るので、呼び出し側はこの2つを区別できない
+
+## ADR-022: `bucketCount` の2の冪を構築時に検査する
+
+### Context
+
+bucket 番号は全長 HMAC を `2^32` で割った剰余を `bucketCount` で割り当てる形なので、`bucketCount` が2の冪でないと割り当てが偏る。しかも配置は鍵世代の属性であり、**後から直せない**（直すと既存の写像が引けなくなる）。keyring はデプロイ変数から起動時に組み立てられるので、誤った値を落とせる位置がある。
+
+### Decision
+
+**`createMappingKeyring` に「2の冪」検査（`bucketCount & (bucketCount - 1)` が 0）を足し、整数 / 1 以上の検査と並べて構築時に落とす。** keyring はブランド型なので、`createMappingKeyring` を通っていない値を保持する経路が無く、検査を迂回できない。
+
+### Consequences
+
+- 良い点: 誤った `bucketCount` は keyring 構築時（＝起動時）に落ちる。lookup の実行時に分布の偏りとして現れることはない
+- 限界: **検査は厳密ではない。** JavaScript のビット演算は被演算子を符号付き32bit へ落とすため、`2^31` を超える `bucketCount` はラップして誤った判定になりうる。現実的な bucket 数（現状 16）の範囲では問題にならないが、「2の冪であることを構築時に保証する」という断定が効くのは `2^31` 未満に限る

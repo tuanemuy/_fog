@@ -117,7 +117,7 @@ describe("User.registerWithSso", () => {
     ).toBe(IdentityErrorCode.LoginMethodRequired);
   });
 
-  it("counts distinct credential ids, not elements", () => {
+  it("leaves elements that are not usable for login uncounted, however many there are", () => {
     expect(
       codeOf(() =>
         User.registerWithSso(
@@ -125,7 +125,7 @@ describe("User.registerWithSso", () => {
             id: ID,
             credentials: [
               { ...emailCredential, usableForLogin: false },
-              { ...emailCredential, usableForLogin: false, label: "duplicate" },
+              { ...ssoCredential, usableForLogin: false },
             ],
           },
           NOW,

@@ -174,6 +174,23 @@ describe("CredentialLocatorStore — generation-independent identity", () => {
     });
   });
 
+  // Which generation answers is load-bearing: the caller reaches the
+  // directory row through the `mapping` this returns, and only the newest
+  // generation routes to the bucket the rotation moved the row into.
+  it("answers with the newest generation when the credential holds several", async () => {
+    await inStore(async (seam) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.credentialLocatorStore.record(locator(1));
+        ctx.credentialLocatorStore.record(locator(2));
+      });
+
+      const found = await seam.runUnitOfWork<CredentialLocator | null>((ctx) =>
+        ctx.credentialLocatorStore.findByCredentialId(CREDENTIAL_ID),
+      );
+      expect(found?.mapping).toBe(mapping(2));
+    });
+  });
+
   it("removes every generation, and treats an absent credential as success", async () => {
     await inStore(async (seam, storage) => {
       await seam.runUnitOfWork((ctx) => {

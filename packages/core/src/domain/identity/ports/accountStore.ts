@@ -27,6 +27,12 @@ export type AccountState = Readonly<{
  * Every method is synchronous. Driver failures become
  * `SystemError(DatabaseError)`; a row that cannot be read back as an
  * {@link AccountState} is `SystemError(DataIntegrityError)`.
+ *
+ * **What "no account row" means is fixed per method**, because a write that
+ * matched nothing is not one answer here: {@link find} reports it as `null`,
+ * {@link beginDeletion} takes it as an idempotent success, and the other
+ * three raise `SystemError(DataIntegrityError)` rather than return as if
+ * they had written.
  */
 export interface AccountStore {
   /** `null` before the account is initialised. */
@@ -44,6 +50,10 @@ export interface AccountStore {
    * A single statement with no `version` predicate, and `version` does
    * not move; `updated_at` does.
    *
+   * **Matching no row is `SystemError(DataIntegrityError)`.** A revocation
+   * that quietly wrote nothing is indistinguishable from one that
+   * succeeded, and the sessions it was meant to end stay open.
+   *
    * **Withdrawal must not call this.** {@link beginDeletion} advances
    * the same counter in its own statement, so pairing them double-counts.
    */
@@ -57,6 +67,9 @@ export interface AccountStore {
    * "read what it became" lets two concurrent callers disagree about
    * which generation their own advance produced, and that number is the
    * blast radius of the AI-client revocation that follows.
+   *
+   * **Matching no row is `SystemError(DataIntegrityError)`** — there is no
+   * generation to report.
    *
    * Not advanced by an ordinary password change or by linking /
    * unlinking SSO. `sessionEpoch` cannot stand in for it — one password
@@ -75,6 +88,13 @@ export interface AccountStore {
    * account, deleting a mapping, recording a locator — fails its binding
    * check, because that check treats `NULL` as a mismatch before it
    * compares anything.
+   *
+   * **Matching no row is `SystemError(DataIntegrityError)`.** Returning as
+   * a no-op would leave `caller_token` `NULL` and every later operation
+   * from the directory side failing that check, with nothing anywhere
+   * naming the reason. The caller therefore has to create the account row
+   * — `UserSettingsRepository.insert` — earlier in the same transaction,
+   * and this is what holds that order.
    */
   initializeCallerBinding(callerToken: string): void;
 
@@ -84,7 +104,10 @@ export interface AccountStore {
    * same statement**.
    *
    * Matching no row means the account is already `'deleting'` or
-   * `'deleted'` — an idempotent success, not a `ConflictError`.
+   * `'deleted'`, or that there is no account row at all — an idempotent
+   * success, not a `ConflictError`. **The one method here that reads an
+   * absent row as success**: it is what a saga giving up calls, and it has
+   * to stay callable on an account whose creation never got far enough.
    *
    * **Its callers are two and that is all of them**: the start of a
    * withdrawal, and a registration saga terminating and giving up on the

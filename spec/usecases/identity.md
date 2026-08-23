@@ -47,7 +47,7 @@
    1. `User.registerWithPassword({ id, credential }, now)` で `User` を得る（`credential` は採番済みの `credentialId` と `kind: "email"`、`usableForLogin: true` の要約）
    2. `UserSettingsRepository.insert(user)` で永続化する
    3. **同じトランザクションで `AccountStore.initializeCallerBinding` により呼び出し元束縛の不透明値（`account.caller_token`）を書く** — 値は手順1 で採番し、以後この DO へ発行する操作（放棄・写像の削除・逆引きの記録）の束縛材料になる（domains/identity.md「AccountStore」）。**書かないと、それらの操作が照合規則によりすべて拒否側へ倒れる**
-   4. **同じトランザクションで `recordOperation` により手続きを記録する**（`kind: "signup"`）。**この記録が「この DO はこの手続きが作った」ことの唯一の権威であり**、終端後の回収が発行する `abandon-account` のガードもここを読む（[recovery/index.md](../recovery/index.md)）
+   4. **同じトランザクションで `recordOperation` により手続きを記録する**（`kind: "signup"`）。**この記録が「この DO はこの手続きが作った」ことの唯一の権威であり**、終端後の回収が発行する `abandon-account` のガードもここを読む（[recovery/index.md](../recovery/index.md)）。**digest を取る payload は `userId` / `credentialId` / `locators` の3つで全数であり、`callerToken` を含めない** — digest の導出は同期コールバックの中で閉じなければならず暗号ハッシュ（非同期 API）を掛けられないので、`payload_digest` 列が持つのは canonical 化した payload そのものである。載せた秘密はそのまま平文で永続化される。**同じ `operationId` の再送は、この3つが一致することで書き込みなしに成功へ収束する**
 6. 認証情報側の予約を確定させ、パスワードの検証材料を記録する（`activateReservation`）
 7. **ユーザー単位設定側**で保有クレデンシャルの逆引きを記録する（`CredentialLocatorStore.record`。`usableForLogin` / `label` は認証情報側が判定した値を写す）。**この記録が済むまでログインは通らない** — ログインの到達性検査がこのストアを読むためである。**同じトランザクションで `updateOperation` により手続きの記録を完了にする** — この2つを分けると「ログインできるのに手続きは未完了」という安定した中間状態が生まれ、**完走したアカウントを終端後の回収が放棄できてしまう**（[recovery/index.md](../recovery/index.md) 段 S2）
 8. `userId` を返す
@@ -143,7 +143,7 @@ IdP との認証フロー（リダイレクト・トークン交換・メール�
 1. `Email.create(input.email)` / `PlainPassword.create(input.password)` で値オブジェクトを構築する。生成失敗は認証情報全体の誤りとして `ValidationError("INVALID_CREDENTIALS")` に変換する（形式エラーを個別に返すと登録有無の推測材料になるため）
 2. **認証情報側**で `CredentialMappingRepository.findByEmail(email)` の契約に従って対象クレデンシャルを解決する（canonical から座標を導き、その bucket の行を引く）。**応答には検証材料が載る** — 照合は Durable Object の外で行うためであり、**検証材料を返す読みはこの1本だけである**（domains/identity.md「契約を満たす実装の形」）
 3. 次の5つはいずれも**実材料での照合に到達しない**ので `ValidationError("INVALID_CREDENTIALS")` に倒す — (i) 行が無い、(ii) 行が予約のままで `userId` が未確定、(iii) パスワードの検証材料を持たない（SSO 専用アカウントのメールクレデンシャル）、(iv) `changeState` が `null` でない（変更手続きの中間状態。旧新どちらの材料も通さない）、(v) `nextAttemptAllowedAt` が未到達（ロックアウト中）。**ここで応答を早めない** — ダミーの検証材料で同じ計算量を通し、登録有無を計算時間から推測できないようにする。**この5つでは照合結果を報告しない** — (v) を報告しないことが濫用抑止の規則 iii そのものであり、残る4つはそもそも数える相手の照合が起きていない
-4. `container.passwordHasher.verify(plainPassword, verifier)` で照合する（タイミングセーフな照合はアダプター実装の責務。**計算は Durable Object の外で行う** — 単一スレッドの DO を長く占有させないため）。不一致は**失敗を報告してから** `ValidationError("INVALID_CREDENTIALS")`。報告する値（前進後の `failedAttempts` と `nextAttemptAllowedAt`）は規則 i（天井）と規則 ii（減衰）から本ユースケースが算出する
+4. `container.passwordHasher.verify(plainPassword, verifier)` で照合する（タイミングセーフな照合はアダプター実装の責務。**計算は Durable Object の外で行う** — 単一スレッドの DO を長く占有させないため）。不一致は**失敗を報告してから** `ValidationError("INVALID_CREDENTIALS")`。報告する値（前進後の `failedAttempts` と `nextAttemptAllowedAt`）は規則 i（天井）と規則 ii（減衰）から本ユースケースが算出し、**算出の材料にした減衰前の `failedAttempts` を `observedFailedAttempts` として同行させる** — ストア側の書き戻しがこの観測値に対する CAS だからである（[domains/identity.md](../domains/identity.md)「照合結果の報告」）
 5. **到達可能性を検査する**: `CredentialLocatorStore.findByCredentialId(credentialId)` で対象ユーザー側に行があることと、その `credentialVersion` が認証情報側の値と一致することを確認する。**照合は `credentialId` だけを見て写像材料の世代を含めない**（domains/identity.md）。行が無い・`credentialVersion` が食い違う場合は `ValidationError("INVALID_CREDENTIALS")`（片方だけが残った中間状態でログインを通さない）
 6. **到達性検査を通ってから**成功を報告し（`failedAttempts` を 0 に戻し、ロックアウトを解除する）、`userId` を返す。**正しいパスワードでも到達不能なクレデンシャルではロックアウトを解除しない**
 
@@ -684,7 +684,7 @@ SSO 連携を解除する（pages P-03 リセット完了画面 / P-13 設定画
 ### 処理フロー
 
 1. `UserId.create(input.userId)` で値オブジェクトを構築する
-2. `UserSettingsRepository.find()` でクレデンシャル要約と設定を取得する（読み取りのみ。UoW 不要）。不在なら `NotFoundError("USER_NOT_FOUND")`
+2. `UserSettingsRepository.find()` でクレデンシャル要約と設定を取得する（読み取りのみ。UoW 不要）。不在なら `NotFoundError("USER_NOT_FOUND")`。**未初期化の DO はこの読みに到達しない** — migration ゲートが1行も読まずに `SystemError(NOT_INITIALIZED)` で戻すので、`NotFoundError` の枝に落ちるのは「初期化済みの DO に設定行が無い」場合だけである
 3. **認証情報側**からメールアドレスの原本を1件だけ復号して取得する（本人の自己参照であり、一覧のために複数件をまとめて復号する経路は開かない）。**bucket を選ぶ座標は逆引き（`CredentialLocatorStore.findByCredentialId`）から取る** — 手順2 が返すクレデンシャル要約は出力 DTO の4フィールドそのものであって写像材料を持たないからである。**復号は所有する `userId` で束縛し、一致しなければ何も返さない**
 4. view に射影して返す。**解除操作を出してよいのは `kind: "sso"` の要素だけである**（`kind: "email"` の解除経路は存在しない。権威はドメイン側にあり、UI の出し分けは二重の防波堤である）。**パスワード変更フォームの表示判定は `usableForLogin` が真の `kind: "email"` の要素があるかで行う** — SSO 専用アカウントにもメールの要素は置かれるので、`kind` だけでは決まらない
 
@@ -692,6 +692,7 @@ SSO 連携を解除する（pages P-03 リセット完了画面 / P-13 設定画
 
 | 条件 | エラー |
 |---|---|
-| ユーザー不在（セッションはあるがユーザーが消えている等） | `NotFoundError("USER_NOT_FOUND")` |
+| `userId` が未初期化の User Data DO を指す（そもそも作られていない） | `SystemError(NOT_INITIALIZED)`（migration ゲートが1行も読まずに戻す。認証ミドルウェアはこれを未認証へ畳むので、利用者にはログイン画面が出る） |
+| 初期化済みの DO に設定行が無い | `NotFoundError("USER_NOT_FOUND")`（初期化は設定行とアカウント行を同じ `transactionSync` で書くので、この状態を作る経路は無い。不在は状態ではなくドリフトである） |
 | メールのクレデンシャルが1件も無い / その逆引きが無い / 原本を復号できない | `SystemError(DataIntegrityError)`（**登録経路はどちらも1件書き、アカウントが生きているあいだ消す経路が無いので、不在は状態ではなくドリフトである**） |
 | DB 例外 | `SystemError` |

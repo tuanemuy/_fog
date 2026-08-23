@@ -139,6 +139,11 @@ export function effectiveFailedAttempts(
  * A failure at or below the threshold still writes a timestamp — `now`,
  * which allows the next attempt immediately — because that timestamp is
  * what the decay above measures from.
+ *
+ * The undecayed counter travels along as `observedFailedAttempts`: the
+ * store writes these values back only while the row still holds it, which
+ * is what separates a report that has the row to itself from one an
+ * overlapping attempt has already moved under.
  */
 export function failureOutcome(
   mapping: CredentialMappingView,
@@ -156,6 +161,7 @@ export function failureOutcome(
         );
   return {
     outcome: "failure",
+    observedFailedAttempts: mapping.failedAttempts,
     failedAttempts,
     nextAttemptAllowedAtMs: nowMs + waitMs,
   };

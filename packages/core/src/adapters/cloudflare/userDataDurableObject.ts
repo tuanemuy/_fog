@@ -3,6 +3,7 @@ import { ConflictError, ValidationError } from "@repo/core/application/errors";
 import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
 import type {
   AccountStateView,
+  CredentialCoordinateInput,
   CredentialLocatorView,
   CredentialRefInput,
   InitializeAccountInput,
@@ -80,7 +81,14 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
    * different procedure addressing somebody's account; a row whose digest
    * differs is the same id re-sent with other material. Both are refused,
    * and the digest half is what keeps `target_locators` describing the
-   * material the object actually holds.
+   * material the object actually holds, because the coordinates written
+   * to that column are the same ones the digest is taken over.
+   *
+   * **Limit: `callerToken` is outside the digest** — the column stores the
+   * canonical payload unhashed, so a secret placed in it would be
+   * persisted in the clear — and the directory side converges on
+   * `operation_id` alone, so making the two sides refuse the same re-sends
+   * belongs to the recovery machinery (#74).
    */
   async initializeAccount(
     input: InitializeAccountInput,
@@ -94,12 +102,14 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
       );
       const operationId = requireText(input.operationId, "operationId");
       const callerToken = requireText(input.callerToken, "callerToken");
+      const locators = input.locators.map(toCoordinate);
       // Derived from the input rather than taken from it: the digest is
       // what makes a re-send with different material a conflict, so it
       // must be a function of the material and of nothing else.
       const payload = {
         userId: user.id,
         credentialId: credential.credentialId,
+        locators,
       };
 
       if (isInitialized(this.ctx.storage.sql)) {
@@ -128,7 +138,7 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
           kind: "signup",
           payload,
           phase: "initialized",
-          targetLocators: input.locators.map((locator) => ({ ...locator })),
+          targetLocators: locators.map((locator) => ({ ...locator })),
         });
       });
     });
@@ -243,6 +253,18 @@ function toCredentialRef(input: CredentialRefInput): CredentialRef {
     kind: credentialKindOf(input.kind),
     label: input.label,
     usableForLogin: input.usableForLogin,
+  };
+}
+
+function toCoordinate(input: CredentialCoordinateInput): {
+  credentialId: string;
+  kind: CredentialKind;
+  mapping: string;
+} {
+  return {
+    credentialId: CredentialId.create(input.credentialId),
+    kind: credentialKindOf(input.kind),
+    mapping: requireText(input.mapping, "locator mapping"),
   };
 }
 

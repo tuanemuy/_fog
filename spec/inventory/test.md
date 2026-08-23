@@ -127,7 +127,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-getCurrentUser-004 | SSO 主体情報の非露出 | spec/testcases/identity/getCurrentUser.md#L10 | 出力 DTO に provider/providerSubject が含まれなければ PASS |
 | TC-getCurrentUser-005 | 保持日数の既定値 | spec/testcases/identity/getCurrentUser.md#L11 | 登録直後は trashRetentionDays:30 が返れば PASS |
 | TC-getCurrentUser-006 | 保持日数変更の反映 | spec/testcases/identity/getCurrentUser.md#L12 | 変更後の値（例:1）が返れば PASS |
-| TC-getCurrentUser-007 | セッション有効・ユーザー不在 | spec/testcases/identity/getCurrentUser.md#L13 | NotFoundError("USER_NOT_FOUND") なら PASS |
+| TC-getCurrentUser-007 | セッション有効・未初期化 DO | spec/testcases/identity/getCurrentUser.md#L13 | SystemError(NOT_INITIALIZED) なら PASS |
 | TC-getCurrentUser-008 | userId 空文字 | spec/testcases/identity/getCurrentUser.md#L14 | UserId 生成バリデーションで BusinessRuleError なら PASS |
 | TC-getCurrentUser-009 | UserSettingsRepository.find DB 例外 | spec/testcases/identity/getCurrentUser.md#L15 | SystemError なら PASS |
 | TC-getCurrentUser-010 | 解除操作の出し分け | spec/testcases/identity/getCurrentUser.md#L16 | 一覧に kind:"email" も出るが解除操作は kind:"sso" にだけ出れば PASS |

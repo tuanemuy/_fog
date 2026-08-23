@@ -543,6 +543,47 @@ describe("initializeAccount on an object that already exists", () => {
     });
   });
 
+  // The coordinates are inside the digest too, so a re-send naming other
+  // ones is refused instead of converging onto the recorded set and
+  // leaving `target_locators` describing coordinates the saga abandoned.
+  it("refuses a re-send of the same procedure carrying different locators", async () => {
+    const container = createTestContainer();
+    const email = nextEmail();
+    const { userId, credentialId, operationId, coordinate } =
+      await runPhasesUpToActivation(container, email);
+    const other = await container.identityGateway.deriveEmailCoordinate(
+      Email.create(nextEmail()),
+      credentialId,
+    );
+
+    const error = await capture(() =>
+      container.identityGateway.initializeAccount({
+        userId,
+        operationId,
+        callerToken: container.identityGateway.newCallerToken(),
+        credential: {
+          credentialId,
+          kind: "email",
+          label: "",
+          usableForLogin: true,
+        },
+        locators: [other],
+      }),
+    );
+
+    expect(isConflictError(error)).toBe(true);
+    expect(isConflictError(error) && error.code).toBe(
+      "OPERATION_PAYLOAD_MISMATCH",
+    );
+
+    await inUserDataStorage(userId, (storage) => {
+      expect(countRows(storage, "operations")).toBe(1);
+      expect(
+        JSON.parse(readOperation(storage)?.target_locators ?? "null"),
+      ).toEqual([{ ...coordinate }]);
+    });
+  });
+
   it("refuses a different procedure addressing the same object", async () => {
     const container = createTestContainer();
     const email = nextEmail();

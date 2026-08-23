@@ -268,6 +268,7 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
           ? ({ outcome: "success" } as const)
           : ({
               outcome: "failure",
+              observedFailedAttempts: input.outcome.observedFailedAttempts,
               failedAttempts: input.outcome.failedAttempts,
               nextAttemptAllowedAt:
                 input.outcome.nextAttemptAllowedAtMs === null

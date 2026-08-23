@@ -65,6 +65,16 @@ async function inAccount(
   });
 }
 
+async function codeOf(operation: Promise<unknown>): Promise<string> {
+  try {
+    await operation;
+  } catch (error) {
+    if (isSystemError(error)) return error.code;
+    throw error;
+  }
+  throw new Error("expected the operation to throw");
+}
+
 // `account` is single-row, so no method takes an id and no statement
 // carries an id predicate: the `userId` was spent selecting the object.
 describe("AccountStore.find", () => {
@@ -136,18 +146,28 @@ describe("the counters, and the `version` column none of them touches", () => {
   it("reports a Durable Object with no account row rather than inventing a generation", async () => {
     await inAccount(
       async (seam) => {
-        let caught: unknown;
-        try {
-          await seam.runUnitOfWork<number>((ctx) =>
-            ctx.accountStore.advanceResetVersion(),
-          );
-        } catch (error) {
-          caught = error;
-        }
-        expect(isSystemError(caught)).toBe(true);
-        expect(isSystemError(caught) && caught.code).toBe(
-          "DATA_INTEGRITY_ERROR",
-        );
+        await expect(
+          codeOf(
+            seam.runUnitOfWork<number>((ctx) =>
+              ctx.accountStore.advanceResetVersion(),
+            ),
+          ),
+        ).resolves.toBe("DATA_INTEGRITY_ERROR");
+      },
+      { seeded: false },
+    );
+  });
+
+  // A revocation that matched no row reads exactly like one that
+  // succeeded, and the sessions it was meant to end stay open.
+  it("refuses to report a session generation it did not advance", async () => {
+    await inAccount(
+      async (seam) => {
+        await expect(
+          codeOf(
+            seam.runUnitOfWork((ctx) => ctx.accountStore.advanceSessionEpoch()),
+          ),
+        ).resolves.toBe("DATA_INTEGRITY_ERROR");
       },
       { seeded: false },
     );
@@ -168,6 +188,25 @@ describe("AccountStore.initializeCallerBinding", () => {
 
       expect(accountRow(storage)?.caller_token).toBe(CALLER_TOKEN);
     });
+  });
+
+  // Writing nothing would leave `caller_token` NULL and every later
+  // operation from the directory side failing its binding check. The
+  // callers create the account row earlier in the same transaction, and
+  // this is what holds that order.
+  it("refuses a Durable Object that holds no row to bind", async () => {
+    await inAccount(
+      async (seam) => {
+        await expect(
+          codeOf(
+            seam.runUnitOfWork((ctx) =>
+              ctx.accountStore.initializeCallerBinding(CALLER_TOKEN),
+            ),
+          ),
+        ).resolves.toBe("DATA_INTEGRITY_ERROR");
+      },
+      { seeded: false },
+    );
   });
 });
 
@@ -198,5 +237,21 @@ describe("AccountStore.beginDeletion", () => {
       expect(row?.status).toBe("deleting");
       expect(row?.session_epoch).toBe(1);
     });
+  });
+
+  // The only method here that reads an absent row as success: a saga
+  // giving up calls it, and it has to stay callable on an account whose
+  // creation never got far enough to write the row.
+  it("succeeds on a Durable Object that holds no account row", async () => {
+    await inAccount(
+      async (seam, storage) => {
+        await expect(
+          seam.runUnitOfWork((ctx) => ctx.accountStore.beginDeletion()),
+        ).resolves.toBeUndefined();
+
+        expect(accountRow(storage)).toBeUndefined();
+      },
+      { seeded: false },
+    );
   });
 });

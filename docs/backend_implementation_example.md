@@ -60,6 +60,7 @@ packages/core/src/
     │   ├── crypto/                    keyring.ts, locatorDerivation.ts, canonicalCipher.ts
     │   └── queueMessage.ts, resetMailMaterials.ts, payloadDigest.ts, rpcErrors.ts
     ├── d1/                            driver-error classification + the schema its integration tests pin
+    │                                  + pendingBatch.ts, the deferred-batch buffer, which has no caller
     ├── console/mailSender.ts
     └── webcrypto/                     pbkdf2PasswordHasher, hmacSessionCodec
 

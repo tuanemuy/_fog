@@ -108,11 +108,6 @@ export function createCredentialLocatorStore(
         .toArray()
         .map(toLocator),
 
-    // The newest generation when several are held: they agree on
-    // `credentialVersion` — that is what `record`'s monotonic rule buys —
-    // so the only field the choice decides is the routing material, and a
-    // caller that needs to reach the directory row should reach the
-    // current one.
     findByCredentialId: (credentialId) => {
       const row = sql
         .exec<LocatorRow>(

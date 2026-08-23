@@ -148,12 +148,6 @@ describe("getCurrentUser (integration)", () => {
     expect(view.trashRetentionDays).toBe(1);
   });
 
-  // The spec's expectation here is `NotFoundError("USER_NOT_FOUND")`, and
-  // the answer is a system error instead — because a `userId` nobody
-  // registered addresses an **uninitialised** Durable Object, and the one
-  // path allowed to materialise one is `initialize-account`. The gate
-  // refuses before any row is read. The `NotFoundError` branch stays for
-  // an initialised object holding no settings row.
   it("refuses a session that outlived its account rather than materialising an empty object (TC-getCurrentUser-007)", async () => {
     const container = createTestContainer();
 

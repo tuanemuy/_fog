@@ -1,3 +1,5 @@
+import { SystemError, SystemErrorCode } from "@repo/core/application/errors";
+
 /**
  * Which end of a rotation an entry sits on.
  *
@@ -123,6 +125,13 @@ export function createMappingKeyring(
     if (!Number.isInteger(entry.bucketCount) || entry.bucketCount < 1) {
       throw new Error("Bucket count must be an integer >= 1");
     }
+    // `bucketIndexOf` takes the modulo over `2^32`, which no count other
+    // than a power of two divides evenly — and the placement is an
+    // attribute of the generation, so a biased count cannot be corrected
+    // afterwards.
+    if ((entry.bucketCount & (entry.bucketCount - 1)) !== 0) {
+      throw new Error("Bucket count must be a power of two");
+    }
   }
   return { entries: inProbeOrder(entries) } as MappingKeyring;
 }
@@ -164,12 +173,19 @@ export const INITIAL_DIRECTORY_BUCKET_COUNT = 16;
  * request-side container that could hold it.
  *
  * The message names the variable and never a value.
+ *
+ * A `SystemError` rather than the bare `Error` the other keyring factories
+ * throw: this one runs inside the Durable Object, so the failure leaves
+ * through the RPC value envelope, which files anything that is not a
+ * `CodedError` under `UNCLASSIFIED_ERROR` with the constructor name for a
+ * message — and the variable that is missing would not survive the trip.
  */
 export function requireEmailEncryptionKeyring(
   secret: string | undefined,
 ): EncryptionKeyring {
   if (secret === undefined || secret.length < MIN_KEYRING_SECRET_LENGTH) {
-    throw new Error(
+    throw new SystemError(
+      SystemErrorCode.ConfigurationError,
       `IDENTITY_MAIL_ENCRYPTION_KEY is required on the Identity Directory and must be at least ${MIN_KEYRING_SECRET_LENGTH} characters`,
     );
   }

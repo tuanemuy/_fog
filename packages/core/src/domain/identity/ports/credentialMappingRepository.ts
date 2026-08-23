@@ -401,6 +401,13 @@ export type CredentialAttemptOutcome =
   | Readonly<{ outcome: "success" }>
   | Readonly<{
       outcome: "failure";
+      /**
+       * The row's `failedAttempts` as the caller read it, before the decay
+       * was applied to it. A witness for the compare-and-set in
+       * {@link CredentialAttemptRecorder.recordAttemptOutcome}, never a
+       * value to store.
+       */
+      observedFailedAttempts: number;
       failedAttempts: number;
       nextAttemptAllowedAt: Date | null;
     }>;
@@ -426,6 +433,31 @@ export interface CredentialAttemptRecorder {
    * Matched by the coordinate alone — no procedure id, no status. A row
    * that is not there is a no-op: login already answered
    * `INVALID_CREDENTIALS` and there is nothing to count against.
+   *
+   * Success resets `failedAttempts` to 0 and clears `nextAttemptAllowedAt`
+   * in the statement itself, so a caller cannot report a success that
+   * resets neither.
+   *
+   * **The failure side is a compare-and-set against the counter the caller
+   * read, and storing the reported values unconditionally does not satisfy
+   * this contract.** The caller reads the counters, pays for a key
+   * derivation and only then reports, so attempts that overlap on one
+   * credential all compute from the same read. The stored `failedAttempts`
+   * decides which of two things the report means:
+   *
+   * - It still equals `observedFailedAttempts` — nothing landed inside the
+   *   window, so `failedAttempts` and `nextAttemptAllowedAt` are stored
+   *   verbatim. This is the only way the decay reaches storage: the caller
+   *   computed from a lowered value, and a row that refused to move
+   *   backwards would leave success as the sole road to zero, so two
+   *   mistyped passwords after a quiet spell would lock the owner out.
+   * - It does not — another attempt reported inside the window, so the row
+   *   advances by one instead and keeps the later of its own
+   *   `nextAttemptAllowedAt` and the reported one. Collapsing overlapping
+   *   reports into a single advance is what would let an attacker raise
+   *   the parallelism and keep guessing without ever reaching a lockout,
+   *   and taking the earlier timestamp would lift a lockout an overlapping
+   *   attempt has just written.
    */
   recordAttemptOutcome(
     coordinate: CredentialCoordinate,

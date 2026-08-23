@@ -1,6 +1,6 @@
 # ユースケース: search
 
-メモ・ドキュメント横断の全文検索のユースケース。上流: [domains/search.md](../domains/search.md)（`spec/adr/005` は superseded）、シナリオ S-SE-01〜03 / S-AI-02。
+メモ・ドキュメント横断の全文検索のユースケース。上流: [domains/search.md](../domains/search.md)、シナリオ S-SE-01〜03 / S-AI-02。
 
 ビジネスロジック（キーワード検証・検索の規則）はすべて search ドメインの値オブジェクトと `SearchIndexPort` の契約に置く。ユースケースは値オブジェクトの構築とポート呼び出しのオーケストレーションのみを行う。
 

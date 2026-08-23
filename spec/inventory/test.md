@@ -6,7 +6,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 
 `spec/testcases/async/` と `spec/testcases/rotation/` と `spec/testcases/recovery/` は**ユースケースではなくカテゴリーに対応するディレクトリ**であり、対応先はそれぞれ `spec/async/index.md`（DO ローカル Outbox の配送機構）と `spec/rotation/index.md`（鍵ローテーション）と `spec/recovery/index.md`（cross-DO saga の終端と自動回収）である。
 
-**ID の欠番規約**: 削除したケースの連番は欠番のまま残し、後続を繰り上げない。**本台帳は見出しを持たない単一の表である** — 新設は同じ slug の行群の末尾に append し（新しい slug は表全体の末尾に append する）、新しい表を設けない。連番が飛んでいるのは意図した欠番であり、詰めると #10 / #13 が参照する ID が別のケースを指すようになる（`spec/inventory/domain.md` の `DOM-*` にも同じ規約が掛かる）。したがって**連番と現在の行順は一致しないことがある** — 位置の権威は `#L{n}` である。
+**ID の欠番規約**: 削除したケースの連番は欠番のまま残し、後続を繰り上げない。**本台帳は見出しを持たない単一の表である** — 新設は同じ slug の行群の末尾に append し（新しい slug は表全体の末尾に append する）、新しい表を設けない。連番が飛んでいるのは意図した欠番であり、詰めると外部から参照済みの ID が別のケースを指すようになる（`spec/inventory/domain.md` の `DOM-*` にも同じ規約が掛かる）。したがって**連番と現在の行順は一致しないことがある** — 位置の権威は `#L{n}` である。
 
 | ID | 要素 | 定義場所 | 実装されるべき振る舞いの要点 |
 |----|------|---------|------------------------------|
@@ -878,7 +878,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-outboxDelivery-012 | alarm() から throw しない | spec/testcases/async/outboxDelivery.md#L20 | per-row catch で失敗が吸収され、残りの outbox 行と jobs パスが実行され Alarm が張り直されれば PASS |
 | TC-outboxDelivery-013 | 上限超過での quarantine | spec/testcases/async/outboxDelivery.md#L21 | quarantined + terminal_reason になり、terminal_reason に PII と秘密が入らず、以後の起床で再 claim されず（実行可能集合は status IN ('pending','publishing')）他の行の配送が止まらなければ PASS |
 | TC-outboxDelivery-014 | quarantined 行への送信材料 RPC | spec/testcases/async/outboxDelivery.md#L22 | 呼び出しガードの 2. により nothing-to-send を返せば PASS |
-| TC-outboxDelivery-015 | quarantine の一覧 | spec/testcases/async/outboxDelivery.md#L23 | list-quarantined-events で隔離行が一覧でき、上限件数で打ち切られて超過分が completed_at 昇順（outbox_completed_idx で解ける順序）で続きを引け（実値は #38 なので期待値に書かない）、返る列が6つで owner_token / payload / aggregate_id を含まず、jobs.kind にも event.type にも入らなければ PASS |
+| TC-outboxDelivery-015 | quarantine の一覧 | spec/testcases/async/outboxDelivery.md#L23 | list-quarantined-events で隔離行が一覧でき、上限件数で打ち切られて超過分が completed_at 昇順（outbox_completed_idx で解ける順序）で続きを引け（実値は運用設計が定めるので期待値に書かない）、返る列が6つで owner_token / payload / aggregate_id を含まず、jobs.kind にも event.type にも入らなければ PASS |
 | TC-outboxDelivery-016 | quarantine の再駆動 | spec/testcases/async/outboxDelivery.md#L24 | 隔離行だけが残り deleteAlarm() 済みの DO で、requeue-quarantined-event が status='pending' / next_run_at=現在時刻 / attempt=0 / completed_at=NULL を書き、terminal_reason を残し owner_token を採番し直し、そのあと4本の min の合成で setAlarm が張り直されて次の起床で relay の対象になれば PASS |
 | TC-outboxDelivery-017 | published の prune と quarantined の保持 | spec/testcases/async/outboxDelivery.md#L25 | 保持期間を過ぎた published だけが上限件数まで削除され、quarantined が残れば PASS |
 | TC-outboxDelivery-018 | prune 後の DLQ 再駆動 | spec/testcases/async/outboxDelivery.md#L26 | 呼び出しガードの 1. を満たさず nothing-to-send になり、運用値の制約2本（左辺はどちらも Queue の最大 retry 期間 + DLQ の保持期間で、上限の相手だけが published 行の保持期間とリセットトークンの TTL に分かれる）で恒久的な空振りが防がれていれば PASS |
@@ -900,7 +900,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-keyRotation-006 | 通常行の移送順序 s3（先行記録）→s4（import）→s5（削除） | spec/testcases/rotation/keyRotation.md#L14 | hmac / generation だけが新しく、credentialId / callerToken 非再採番・credentialVersion 不変・新世代 locator の先行 upsert・旧世代 locator 残置なら PASS |
 | TC-keyRotation-007 | s5 のトークン同時削除と s6 の checkpoint | spec/testcases/rotation/keyRotation.md#L15 | 移送元削除と同じ transactionSync で当該 credentialId のトークン行が全削除され、チャンク末尾に snapshot 置換の checkpoint（previousCount = 見送り含む残行数）が書かれれば PASS |
 | TC-keyRotation-008 | s1 の行ローカル見送り | spec/testcases/rotation/keyRotation.md#L16 | reserved / changeState 非 NULL の行が読み出し時点で見送られ複製も作られなければ PASS |
-| TC-keyRotation-009 | s3 の locator 実在検査による見送り | spec/testcases/rotation/keyRotation.md#L17 | locator 0件または非 active アカウントで s3 が見送りを返し、複製を作らずに移送元が残れば PASS（削除進行中の印なしで #34 R8 B-001 が閉じる） |
+| TC-keyRotation-009 | s3 の locator 実在検査による見送り | spec/testcases/rotation/keyRotation.md#L17 | locator 0件または非 active アカウントで s3 が見送りを返し、複製を作らずに移送元が残れば PASS（削除進行中の印なしで、削除対象のスナップショットと移送の競合が閉じる） |
 | TC-keyRotation-010 | SSO 解除との競合 | spec/testcases/rotation/keyRotation.md#L18 | 逆引き削除直後の移送が複製を残さず、deleteMapping の全世代発行で孤児の写像がどの世代にも残らなければ PASS |
 | TC-keyRotation-011 | 移送先に着地した中間状態の保護 | spec/testcases/rotation/keyRotation.md#L19 | 移送先の changeState pending がそのまま正本になり（破棄という操作が無い）、再実行では述語1が上書きを0行で拒否し、saga が移送先で完走すれば PASS |
 | TC-keyRotation-012 | 正本判定 (c) — 移送元が新しい | spec/testcases/rotation/keyRotation.md#L20 | 述語1の CAS で移送先が上書きされ移送元が消えれば PASS（「行があれば書かない」実装は落ちる） |

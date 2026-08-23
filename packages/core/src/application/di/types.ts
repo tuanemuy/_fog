@@ -7,7 +7,8 @@
  * binding type leaking in would put a runtime dependency on all of them.
  */
 import type { PasswordHasher } from "@repo/core/domain/identity/ports/passwordHasher";
-import type { LegacyUnitOfWorkProvider } from "../execution/legacyUnitOfWork";
+import type { IdentityGateway } from "../identity/gateway";
+import type { IdentityTuning } from "../identity/tuning";
 import type { Clock } from "../ports/clock";
 import type { IdGenerator } from "../ports/idGenerator";
 import type { Logger } from "../ports/logger";
@@ -34,24 +35,23 @@ export type SharedDeps = Readonly<{
 }>;
 
 /**
- * Request-path container. Provided to usecases that mutate aggregates
- * (which must run inside `unitOfWorkProvider.run`) and to the
- * presentation layer for SSR head/meta via `config`.
+ * Request-path container, handed to usecases and — for SSR head/meta via
+ * `config` — to the presentation layer.
  *
- * `unitOfWorkProvider` is the **transitional** D1 provider
- * (`LegacyUnitOfWorkProvider`), which the identity usecases still run
- * on; it disappears with the D1 `users` path in #64. Domain events do
- * not travel through it — `outbox_events` lives in the emitting Durable
- * Object and its only write path is the canonical context's
- * `enqueueEvent`.
+ * **No unit of work.** The transaction scope is a Durable Object, and the
+ * request path cannot open one: it calls in, and the object runs the unit
+ * of work on the far side. `identityGateway` is that call, and it is the
+ * only route from a usecase to stored identity state. Repositories stay
+ * off the container for the same reason they always did — the UoW context
+ * is their single point of issue, and that context exists inside the
+ * object.
  *
- * Repositories stay off the container: the UoW context is their single
- * point of issue, which is what keeps every aggregate access inside a
- * unit of work. `passwordHasher` is a deliberate exception to that rule
- * — it is a domain port but not a repository, it touches no storage, and
- * spec/usecases/identity.md requires hashing to happen *before* the unit
- * of work opens so a CPU-bound derivation never sits inside a
- * transaction.
+ * `passwordHasher` is a deliberate exception — a domain port that is not a
+ * repository, touches no storage, and must run *before* any transaction
+ * opens so a CPU-bound derivation never sits inside one.
+ *
+ * `identityTuning` carries the operating values the identity usecases
+ * read; a usecase reads such a value from here and never from a literal.
  *
  * `sessionCodec` is for the presentation layer only — usecases are handed
  * `UsecaseContainer`, which omits it. The session secret itself is not on
@@ -60,7 +60,8 @@ export type SharedDeps = Readonly<{
 export type RequestContainer = SharedDeps &
   Readonly<{
     config: AppConfig;
-    unitOfWorkProvider: LegacyUnitOfWorkProvider;
+    identityGateway: IdentityGateway;
+    identityTuning: IdentityTuning;
     passwordHasher: PasswordHasher;
     sessionCodec: SessionCodec;
   }>;

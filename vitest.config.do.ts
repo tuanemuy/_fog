@@ -56,9 +56,12 @@ export default defineConfig({
           },
         },
         bindings: {
-          // The provider-idempotency derivation key is a state-Worker
-          // secret; the tests need a value, not the real one.
+          // Both are state-Worker secrets; the tests need a value, not
+          // the real one. The encryption key is held to the keyring's
+          // declared floor, because the keyring refuses a shorter one.
           PROVIDER_IDEMPOTENCY_KEY: "test-provider-idempotency-key",
+          IDENTITY_MAIL_ENCRYPTION_KEY:
+            "test-identity-mail-encryption-key-0123456789",
         },
       },
     }),
@@ -67,6 +70,11 @@ export default defineConfig({
     name: "durable-objects",
     include: [
       "packages/core/src/adapters/cloudflare/**/*.integration.test.ts",
+      // The identity usecases run against the Durable Objects, so their
+      // integration suites belong to this pool and not to the D1 one. A
+      // directory neither config names runs in no pool at all and reports
+      // nothing.
+      "packages/core/src/application/**/*.integration.test.ts",
       "apps/web/app/worker/cloudflare/**/*.integration.test.ts",
     ],
     exclude: ["**/node_modules/**", "**/dist/**", "**/.direnv/**"],

@@ -5,6 +5,7 @@ import {
   Actor,
   AiClientConnectionId,
   ClientName,
+  CredentialId,
   Email,
   PasswordHash,
   PlainPassword,
@@ -43,6 +44,38 @@ describe("UserId", () => {
   });
 });
 
+describe("CredentialId", () => {
+  it("accepts a non-empty id", () => {
+    expect(CredentialId.create("01950000-0000-7000-8000-0000000000c1")).toBe(
+      "01950000-0000-7000-8000-0000000000c1",
+    );
+  });
+
+  // The same credential is named from two Durable Objects (the user's own
+  // and its Identity Directory bucket), so trimming has to be part of the
+  // value rather than of a caller: an untrimmed copy would compare unequal
+  // to a trimmed one and the reachability check at login would miss.
+  it("trims surrounding whitespace", () => {
+    expect(CredentialId.create("  cred-1\t\n")).toBe("cred-1");
+  });
+
+  it.each([
+    ["empty string", ""],
+    ["whitespace only", "   \t\n "],
+  ])("rejects %s with BusinessRuleError", (_label, raw) => {
+    expect(codeOf(() => CredentialId.create(raw))).toBe(
+      IdentityErrorCode.InvalidCredentialId,
+    );
+  });
+
+  it("keeps the brand: a raw string is not assignable", () => {
+    const credentialId: CredentialId = CredentialId.create("cred-1");
+    // @ts-expect-error a plain string is not a CredentialId
+    const forged: CredentialId = "cred-1";
+    expect(credentialId).toBe(forged);
+  });
+});
+
 describe("Email", () => {
   it("normalises by trimming and lowercasing (TC-registerWithPassword-002)", () => {
     expect(Email.create("  User@Example.COM  ")).toBe("user@example.com");
@@ -67,6 +100,123 @@ describe("Email", () => {
       );
     },
   );
+
+  it.each([
+    ["accented local part", "üser@example.com"],
+    ["CJK local part", "ユーザー@example.com"],
+  ])("rejects a non-ASCII local part: %s", (_label, raw) => {
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  it("converts a non-ASCII domain to punycode", () => {
+    expect(Email.create("user@exämple.com")).toBe("user@xn--exmple-cua.com");
+  });
+
+  it("folds full-width domain characters to their ASCII form", () => {
+    expect(Email.create("user@ｅｘａｍｐｌｅ.com")).toBe("user@example.com");
+  });
+
+  // The domain part is the only half that is Unicode-normalised, so the two
+  // spellings of "ä" have to land on one credential; the local part is left
+  // alone on purpose and is not covered by this.
+  it("canonicalises NFC and NFD domains to the same value", () => {
+    const nfc = Email.create("user@ex\u00e4mple.com");
+    const nfd = Email.create("user@exa\u0308mple.com");
+    expect(nfc).toBe("user@xn--exmple-cua.com");
+    expect(nfd).toBe(nfc);
+  });
+
+  // The FQDN spelling names the same mailbox, so it has to land on the same
+  // credential; leaving the dot in would split one person across two
+  // accounts and lock them out after the spelling changes.
+  it("folds a trailing root dot onto the same value", () => {
+    expect(Email.create("user@example.com.")).toBe(
+      Email.create("user@example.com"),
+    );
+  });
+
+  // UTS46 maps all four IDNA label separators onto `.`, and the strip runs
+  // after that conversion, so every spelling of the root folds. NFKC alone
+  // would only reach the full-width stop.
+  it.each([
+    ["full-width stop U+FF0E", "user@example.com．"],
+    ["ideographic stop U+3002", "user@example.com。"],
+    ["halfwidth ideographic stop U+FF61", "user@example.com｡"],
+  ])("folds a trailing root dot spelled as %s", (_label, raw) => {
+    expect(Email.create(raw)).toBe(Email.create("user@example.com"));
+  });
+
+  // Stripping is one dot, not all of them: an empty label is not a domain,
+  // and folding it would merge two distinct addresses.
+  it.each([
+    ["two trailing dots", "user@example.com.."],
+    ["mixed trailing separators", "user@example.com。."],
+    ["root only", "user@."],
+    ["ideographic root only", "user@。"],
+  ])("rejects an empty domain label: %s", (_label, raw) => {
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  // The ASCII path skips the punycode conversion, so the strip has to sit
+  // outside it rather than inside.
+  it("folds a trailing root dot on a non-ASCII domain", () => {
+    expect(Email.create("user@exä.com.")).toBe("user@xn--ex-wia.com");
+    expect(Email.create("user@exä.com.")).toBe(Email.create("user@exä.com"));
+    expect(Email.create("user@exä.com。")).toBe("user@xn--ex-wia.com");
+  });
+
+  // Canonicalisation is the key the credential mapping is keyed by, so it
+  // has to be its own fixed point: feeding an output back in must not move
+  // it onto a second credential.
+  it.each([
+    "user@example.com",
+    "  User@Example.COM  ",
+    "user@example.com.",
+    "user@example.com。",
+    "user@example.com｡",
+    "user@exä.com。",
+    "user@ｅｘａｍｐｌｅ.com",
+    "user@exämple.com",
+  ])("is its own fixed point for %s", (raw) => {
+    const once = Email.create(raw);
+    expect(Email.create(once)).toBe(once);
+  });
+
+  // A domain part that carries a port, path or userinfo would be swallowed
+  // by the IDNA parser and collapse two distinct addresses onto one value.
+  it.each([
+    ["path", "user@exä.com/x"],
+    ["port", "user@exä.com:8080"],
+  ])("rejects a non-ASCII domain carrying a %s", (_label, raw) => {
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  // Punycode lengthens the address, so an input inside the 320 limit can
+  // leave it once converted.
+  it("rejects an address that exceeds 320 characters only after conversion", () => {
+    const domain = `${"\u00e4".repeat(50)}.com`;
+    const raw = `${"a".repeat(320 - 1 - domain.length)}@${domain}`;
+    expect([...raw]).toHaveLength(320);
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
+
+  // The limit is read before normalisation as well, so a decomposed domain
+  // that would only fit once NFKC has composed it is still rejected.
+  it("rejects an address longer than 320 characters before normalisation", () => {
+    const raw = `${"a".repeat(220)}@${"a\u0308".repeat(50)}.com`;
+    expect([...raw]).toHaveLength(325);
+    expect(codeOf(() => Email.create(raw))).toBe(
+      IdentityErrorCode.InvalidEmail,
+    );
+  });
 });
 
 describe("PlainPassword", () => {

@@ -14,12 +14,20 @@ import type { Clock } from "@repo/core/application/ports/clock";
 import type { IdGenerator } from "@repo/core/application/ports/idGenerator";
 import { type DomainEvent, EventId } from "@repo/core/domain/common/event";
 import type { PasswordResetRequestedEvent } from "@repo/core/domain/identity/passwordResetRequested";
+import { createAccountStore } from "./stores/accountStore";
+import { createCredentialLocatorStore } from "./stores/credentialLocatorStore";
+import {
+  createCredentialAttemptRecorder,
+  createCredentialMappingReader,
+  createCredentialMappingWriter,
+} from "./stores/credentialMappingStore";
 import { writeEnqueuedJob } from "./stores/jobWriter";
 import {
   writeRecordedOperation,
   writeUpdatedOperation,
 } from "./stores/operationsStore";
 import { writeEnqueuedEvents } from "./stores/outboxWriter";
+import { createUserSettingsRepository } from "./stores/userSettingsRepository";
 
 /**
  * The Durable Object implementation of the canonical unit of work.
@@ -106,10 +114,17 @@ abstract class DurableObjectUnitOfWorkProvider<TCtx>
 export class UserDataUnitOfWorkProvider extends DurableObjectUnitOfWorkProvider<UserDataUnitOfWorkContext> {
   protected override createContext(): UserDataUnitOfWorkContext {
     const sql = this.storage.sql;
+    // One reading of the clock per unit of work, shared by every store on
+    // the context: rows written in one transaction that disagree about
+    // when they were written would make `updated_at` useless as a way of
+    // telling which write produced them.
+    const now = this.clock.now().getTime();
     return {
       ...this.commonContext<UserDataJobKind>(),
-      recordOperation: (input) =>
-        writeRecordedOperation(sql, input, this.clock.now().getTime()),
+      userSettingsRepository: createUserSettingsRepository(sql, now),
+      accountStore: createAccountStore(sql, now),
+      credentialLocatorStore: createCredentialLocatorStore(sql, now),
+      recordOperation: (input) => writeRecordedOperation(sql, input, now),
       updateOperation: (input) => writeUpdatedOperation(sql, input),
     };
   }
@@ -117,9 +132,16 @@ export class UserDataUnitOfWorkProvider extends DurableObjectUnitOfWorkProvider<
 
 export class IdentityDirectoryUnitOfWorkProvider extends DurableObjectUnitOfWorkProvider<IdentityDirectoryUnitOfWorkContext> {
   protected override createContext(): IdentityDirectoryUnitOfWorkContext {
-    return this.commonContext<
-      IdentityDirectoryJobKind,
-      PasswordResetRequestedEvent
-    >();
+    const sql = this.storage.sql;
+    const now = this.clock.now().getTime();
+    return {
+      ...this.commonContext<
+        IdentityDirectoryJobKind,
+        PasswordResetRequestedEvent
+      >(),
+      credentialMappingReader: createCredentialMappingReader(sql),
+      credentialMappingWriter: createCredentialMappingWriter(sql, now),
+      credentialAttemptRecorder: createCredentialAttemptRecorder(sql, now),
+    };
   }
 }

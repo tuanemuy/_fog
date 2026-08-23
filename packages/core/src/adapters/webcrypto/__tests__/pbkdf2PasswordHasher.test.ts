@@ -311,7 +311,7 @@ describe("DEFAULT_PBKDF2_ITERATIONS", () => {
   //   tests above;
   // - an application-side constant drifting once the adapter's
   //   `: typeof …` annotation is gone: `burns against a hash the production
-  //   hasher derives from` in `identity.integration.test.ts`.
+  //   hasher derives from` in `loginWithPassword.integration.test.ts`.
   // Dropping that annotation on its own is caught by nothing — both sides
   // still infer the same literal, so the type check and both suites stay
   // green.

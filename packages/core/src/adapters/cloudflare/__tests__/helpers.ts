@@ -116,9 +116,17 @@ export function inIdentityDirectory<R>(
   );
 }
 
-/** Runs a unit of work through the production seam on the DO base class. */
+/** Runs a unit of work through the production seams on the DO base class. */
 export type UnitOfWorkSeam<TCtx> = {
   runUnitOfWork<T>(
+    fn: (ctx: TCtx) => T extends Promise<unknown> ? never : T,
+  ): Promise<T>;
+  /**
+   * The seam that may bring an object into existence. Reached directly
+   * because the only production caller is `initialize-account`, and the
+   * property under test is what happens when its body fails.
+   */
+  runInitializingUnitOfWork<T>(
     fn: (ctx: TCtx) => T extends Promise<unknown> ? never : T,
   ): Promise<T>;
 };

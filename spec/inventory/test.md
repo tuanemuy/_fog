@@ -127,11 +127,12 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-getCurrentUser-004 | SSO 主体情報の非露出 | spec/testcases/identity/getCurrentUser.md#L10 | 出力 DTO に provider/providerSubject が含まれなければ PASS |
 | TC-getCurrentUser-005 | 保持日数の既定値 | spec/testcases/identity/getCurrentUser.md#L11 | 登録直後は trashRetentionDays:30 が返れば PASS |
 | TC-getCurrentUser-006 | 保持日数変更の反映 | spec/testcases/identity/getCurrentUser.md#L12 | 変更後の値（例:1）が返れば PASS |
-| TC-getCurrentUser-007 | セッション有効・ユーザー不在 | spec/testcases/identity/getCurrentUser.md#L13 | NotFoundError("USER_NOT_FOUND") なら PASS |
+| TC-getCurrentUser-007 | セッション有効・未初期化 DO | spec/testcases/identity/getCurrentUser.md#L13 | SystemError(NOT_INITIALIZED) なら PASS |
 | TC-getCurrentUser-008 | userId 空文字 | spec/testcases/identity/getCurrentUser.md#L14 | UserId 生成バリデーションで BusinessRuleError なら PASS |
 | TC-getCurrentUser-009 | UserSettingsRepository.find DB 例外 | spec/testcases/identity/getCurrentUser.md#L15 | SystemError なら PASS |
 | TC-getCurrentUser-010 | 解除操作の出し分け | spec/testcases/identity/getCurrentUser.md#L16 | 一覧に kind:"email" も出るが解除操作は kind:"sso" にだけ出れば PASS |
 | TC-getCurrentUser-011 | email の復号経路 | spec/testcases/identity/getCurrentUser.md#L17 | 認証済み本人の自己参照として1件だけ復号され、一括復号の経路が開かなければ PASS |
+| TC-getCurrentUser-012 | 逆引き喪失・復号不能のドリフト | spec/testcases/identity/getCurrentUser.md#L18 | SystemError(DataIntegrityError) になり、空の email や欠けた要素を描画しなければ PASS |
 | TC-linkSsoCredential-001 | 連携追加の正常系 | spec/testcases/identity/linkSsoCredential.md#L7 | kind:"sso" の要素が加わり version+1、CredentialLocatorStore.record で逆引きが記録され credentialId が返れば PASS |
 | TC-linkSsoCredential-002 | 連携後の SSO ログイン | spec/testcases/identity/linkSsoCredential.md#L8 | 逆引きの記録により到達性検査を通ってログインできれば PASS |
 | TC-linkSsoCredential-003 | 既存パスワードへの非干渉 | spec/testcases/identity/linkSsoCredential.md#L9 | 既存クレデンシャルの credentialVersion に触れず従来どおりログインできれば PASS |
@@ -174,7 +175,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-loginWithPassword-013 | credentialVersion 不一致 | spec/testcases/identity/loginWithPassword.md#L19 | 照合で拒否され ValidationError("INVALID_CREDENTIALS") なら PASS |
 | TC-loginWithPassword-014 | changeState 中間状態 | spec/testcases/identity/loginWithPassword.md#L20 | null でない間はダミー材料が返り旧新どちらも通らなければ PASS |
 | TC-loginWithPassword-015 | nextAttemptAllowedAt 未到達 | spec/testcases/identity/loginWithPassword.md#L21 | ダミー経路へ倒れ成功と失敗を区別できなければ PASS |
-| TC-loginWithPassword-016 | 照合結果の報告 | spec/testcases/identity/loginWithPassword.md#L22 | 成功で failedAttempts が 0 にリセットされ失敗で前進すれば PASS |
+| TC-loginWithPassword-016 | 照合結果の報告 | spec/testcases/identity/loginWithPassword.md#L22 | 成功で failedAttempts が 0 にリセットされ失敗で前進すれば PASS。**重なった失敗がそれぞれ数えられれば PASS**（同じ読みから算出した報告値をそのまま書く実装は、同時に走った試行の数によらずカウンタが1しか進まない） |
 | TC-loginWithPassword-017 | 鍵ローテーション中の両世代並存 | spec/testcases/identity/loginWithPassword.md#L23 | 到達性検査が credentialId だけを見るためログインできれば PASS |
 | TC-logout-001 | ログアウトの正常系 | spec/testcases/identity/logout.md#L9 | void 正常終了し、ドメイン状態変更・永続化が一切ないなら PASS |
 | TC-logout-002 | セッション破棄は presentation 責務 | spec/testcases/identity/logout.md#L10 | presentation 層がセッションを破棄すれば PASS |
@@ -202,13 +203,14 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-registerWithPassword-008 | パスワード128文字境界 | spec/testcases/identity/registerWithPassword.md#L14 | 正常登録されれば PASS |
 | TC-registerWithPassword-009 | パスワード129文字 | spec/testcases/identity/registerWithPassword.md#L15 | BusinessRuleError(PasswordTooWeak) なら PASS |
 | TC-registerWithPassword-010 | パスワード空文字 | spec/testcases/identity/registerWithPassword.md#L16 | BusinessRuleError(PasswordTooWeak) なら PASS |
-| TC-registerWithPassword-011 | 同一メールの重複登録 | spec/testcases/identity/registerWithPassword.md#L17 | 事前検証で ConflictError("EMAIL_ALREADY_REGISTERED")・非作成なら PASS |
+| TC-registerWithPassword-011 | 同一メールの重複登録 | spec/testcases/identity/registerWithPassword.md#L17 | 予約の獲得で ConflictError("EMAIL_ALREADY_REGISTERED")・非作成なら PASS（事前の読み取りを置かない） |
 | TC-registerWithPassword-012 | SSO 登録アカウントとのメール重複 | spec/testcases/identity/registerWithPassword.md#L18 | ConflictError("EMAIL_ALREADY_REGISTERED")・自動リンクなしなら PASS |
 | TC-registerWithPassword-013 | 正規化後一致の重複検出 | spec/testcases/identity/registerWithPassword.md#L19 | 大文字/小文字表記違いでも重複検出されれば PASS |
 | TC-registerWithPassword-014 | 同時登録レース | spec/testcases/identity/registerWithPassword.md#L20 | 予約獲得に敗北し ConflictError("EMAIL_ALREADY_REGISTERED") なら PASS |
 | TC-registerWithPassword-015 | hash 失敗 | spec/testcases/identity/registerWithPassword.md#L21 | SystemError・ユーザー非作成なら PASS |
 | TC-registerWithPassword-016 | UserSettingsRepository.insert DB 例外 | spec/testcases/identity/registerWithPassword.md#L22 | SystemError でユーザー単位設定側がロールバックされ、別境界の予約は巻き戻らず「そのメールで登録もログインもできない」だけが観測されれば PASS |
 | TC-registerWithPassword-017 | 中間状態と終端後の再登録 | spec/testcases/identity/registerWithPassword.md#L23 | 中間状態では登録もログインもできず、終端後は後始末が候補を放棄して同じメールで登録をやり直せ、後始末の完走が done に落ちて operator の受け口に現れなければ PASS |
+| TC-registerWithPassword-018 | 手順5 / 手順7 の同一トランザクション性 | spec/testcases/identity/registerWithPassword.md#L24 | 手順5 の失敗で DO が0バイトのまま残り、手順7 で逆引きの記録と手続きの完了のどちらか片方だけの状態が観測できなければ PASS |
 | TC-requestPasswordReset-001 | 依頼の正常系（送る側） | spec/testcases/identity/requestPasswordReset.md#L9 | 同じ transactionSync で窓行が1行・イベント行がちょうど1行書かれ、トークンが発行され sweep-reset-tokens が投入され、配送後に sendPasswordResetMail(to, resetToken, providerIdempotencyKey) が呼ばれて void 正常終了なら PASS |
 | TC-requestPasswordReset-002 | 未登録メールの送らない側 | spec/testcases/identity/requestPasswordReset.md#L10 | 窓行・イベント行・ジョブの投入・起床・応答が登録済みの場合と一致し、tokenId に不透明値が入って行の形が一字も違わず、送信材料 RPC が nothing-to-send を返せば PASS |
 | TC-requestPasswordReset-003 | SSO 専用アカウントの送らない側 | spec/testcases/identity/requestPasswordReset.md#L11 | 判定が passwordVerifier の有無で行われ、窓行・イベント行・投入・起床・応答が他ケースと一致すれば PASS |

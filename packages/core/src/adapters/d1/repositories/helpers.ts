@@ -102,7 +102,8 @@ export async function mapDbError<T>(
     // that lets a value object's error escape unwrapped surfaces an integrity
     // failure as a client-visible 422. Nothing here can detect that, so each
     // repository owes a corrupt-row conformance test;
-    // `userRepository.integration.test.ts` is the reference.
+    // `application/identity/__tests__/loginWithPassword.integration.test.ts`
+    // (TC-loginWithPassword-010) is the reference.
     if (isCodedError(error)) throw error;
     const sqliteCode = findSqliteCode(error);
     if (sqliteCode?.startsWith("SQLITE_CONSTRAINT")) {

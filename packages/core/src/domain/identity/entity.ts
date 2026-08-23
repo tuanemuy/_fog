@@ -1,58 +1,87 @@
 import { Version } from "@repo/core/domain/common/version";
 import { BusinessRuleError, RehydrationError } from "@repo/core/domain/error";
 import { IdentityErrorCode } from "./errorCode";
-import {
-  Email,
-  PasswordHash,
-  SsoProvider,
-  TrashRetentionDays,
-  UserId,
-} from "./valueObject";
+import type { CredentialKind } from "./ports/credentialMappingRepository";
+import { CredentialId, TrashRetentionDays, UserId } from "./valueObject";
 
-type UserBase = Readonly<{
+/**
+ * The non-PII summary of one held credential.
+ *
+ * The three values that may be rendered on the settings screen are
+ * `credentialId` / `kind` / `label`; `usableForLogin` is a capability flag
+ * rather than an identifier. Neither the address nor the SSO subject is
+ * here — both live on the Identity Directory side, encrypted.
+ */
+export type CredentialRef = Readonly<{
+  credentialId: CredentialId;
+  kind: CredentialKind;
+  /**
+   * Provider name for `kind: "sso"`, the empty string for `kind: "email"`.
+   *
+   * Limit: that pairing is a convention, checked neither by the type nor at
+   * runtime — `reconstruct` passes the stored value through untouched.
+   */
+  label: string;
+  /**
+   * Whether this element is a login method on its own. `kind: "email"` is
+   * true only while the directory side holds a verifier. The authority is
+   * that side — this is a copy of its answer.
+   *
+   * Limit: "`kind: "sso"` is always true" is a convention of that side,
+   * checked neither by the type nor at runtime here.
+   */
+  usableForLogin: boolean;
+}>;
+
+/**
+ * The per-user settings half of the account.
+ *
+ * **No discriminated union over an auth method.** One user holds several
+ * credentials at once, so authentication material is a set, and the set is
+ * a projection of `CredentialLocatorStore` rather than a column of its own.
+ *
+ * **Neither the address nor any verifier is a field.** The canonical email
+ * is held encrypted by the Identity Directory and decrypted one row at a
+ * time for the owner's own settings screen.
+ */
+export type User = Readonly<{
   id: UserId;
-  email: Email;
+  credentials: readonly CredentialRef[];
   trashRetentionDays: TrashRetentionDays;
   version: Version;
   createdAt: Date;
   updatedAt: Date;
 }>;
 
-export type PasswordUser = UserBase &
-  Readonly<{
-    authMethod: "password";
-    passwordHash: PasswordHash;
-  }>;
-
-export type SsoUser = UserBase &
-  Readonly<{
-    authMethod: "sso";
-    provider: SsoProvider;
-    providerSubject: string;
-  }>;
-
-export type User = PasswordUser | SsoUser;
-
-function createProviderSubject(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
+// Only elements that are `usableForLogin` count: an SSO-only account holds an
+// email element that reserves the address without being a login method.
+//
+// Limit: the fold to distinct `credentialId`s is not observable here — against
+// `size === 0` it answers exactly as counting elements would. It starts to
+// matter where the question is `count > 1`, on the removal path, which has no
+// shipped caller yet.
+function assertHasLoginMethod(credentials: readonly CredentialRef[]): void {
+  const loginMethods = new Set(
+    credentials
+      .filter((credential) => credential.usableForLogin)
+      .map((credential) => credential.credentialId),
+  );
+  if (loginMethods.size === 0) {
     throw new BusinessRuleError(
-      IdentityErrorCode.InvalidSsoProviderSubject,
-      "SSO provider subject cannot be empty",
+      IdentityErrorCode.LoginMethodRequired,
+      "A user holds at least one credential usable for login",
     );
   }
-  return trimmed;
 }
 
 function registerWithPassword(
-  params: { id: string; email: string; passwordHash: PasswordHash },
+  params: { id: string; credential: CredentialRef },
   now: Date,
-): PasswordUser {
+): User {
+  assertHasLoginMethod([params.credential]);
   return {
-    authMethod: "password",
     id: UserId.create(params.id),
-    email: Email.create(params.email),
-    passwordHash: params.passwordHash,
+    credentials: [params.credential],
     trashRetentionDays: TrashRetentionDays.default(),
     version: Version.initial(),
     createdAt: now,
@@ -60,41 +89,20 @@ function registerWithPassword(
   };
 }
 
+// Two elements on the normal path: the SSO subject, and an email element
+// that reserves the address across auth methods without being a login
+// method itself (`usableForLogin: false`).
 function registerWithSso(
-  params: {
-    id: string;
-    email: string;
-    provider: SsoProvider;
-    providerSubject: string;
-  },
+  params: { id: string; credentials: readonly CredentialRef[] },
   now: Date,
-): SsoUser {
+): User {
+  assertHasLoginMethod(params.credentials);
   return {
-    authMethod: "sso",
     id: UserId.create(params.id),
-    email: Email.create(params.email),
-    provider: params.provider,
-    providerSubject: createProviderSubject(params.providerSubject),
+    credentials: [...params.credentials],
     trashRetentionDays: TrashRetentionDays.default(),
     version: Version.initial(),
     createdAt: now,
-    updatedAt: now,
-  };
-}
-
-// Takes `PasswordUser`, not `User`: an SSO account has no password to
-// change, and the discriminated union makes that a compile error rather
-// than a runtime guard. Verifying the current password (or a reset token)
-// happens in the usecase via `PasswordHasher`.
-function changePassword(
-  user: PasswordUser,
-  newPasswordHash: PasswordHash,
-  now: Date,
-): PasswordUser {
-  return {
-    ...user,
-    passwordHash: newPasswordHash,
-    version: Version.next(user.version),
     updatedAt: now,
   };
 }
@@ -120,21 +128,16 @@ function changeTrashRetentionDays(
   };
 }
 
-function assertUnset(value: string | null, column: string): void {
-  if (value !== null) {
-    throw new Error(`Column ${column} must be null for this auth method`);
-  }
-}
-
 // Loose-typed because adapters feed untrusted persistence rows; each field
 // is re-validated through its value object inside `reconstruct`.
 type ReconstructInput = Readonly<{
   id: string;
-  email: string;
-  authMethod: string;
-  passwordHash: string | null;
-  ssoProvider: string | null;
-  ssoProviderSubject: string | null;
+  credentials: readonly Readonly<{
+    credentialId: string;
+    kind: string;
+    label: string;
+    usableForLogin: boolean;
+  }>[];
   trashRetentionDays: number;
   version: number;
   createdAt: Date;
@@ -142,59 +145,44 @@ type ReconstructInput = Readonly<{
 }>;
 
 export const User = {
-  isPasswordUser: (user: User): user is PasswordUser =>
-    user.authMethod === "password",
-  isSsoUser: (user: User): user is SsoUser => user.authMethod === "sso",
-
   registerWithPassword,
 
   registerWithSso,
 
-  changePassword,
-
   changeTrashRetentionDays,
 
-  // Value objects throw `BusinessRuleError` to mean "fresh input is
-  // invalid". The same failure on a stored row means something else —
-  // persisted data has drifted from the schema — so wrap everything here
-  // in `RehydrationError`, which adapters translate to
-  // `SystemError(DataIntegrityError)`. Rows violating the `users` sum-type
-  // CHECK are unreachable in practice; both directions of that drift land
-  // on the same path — a missing column because its value object rejects
-  // the empty string, a column belonging to the *other* variant because
-  // `assertUnset` rejects it. Without the latter check such a row would
-  // rehydrate silently with the foreign columns dropped.
+  /**
+   * Rebuilds a stored `User`.
+   *
+   * Value objects throw `BusinessRuleError` to mean "fresh input is
+   * invalid". The same failure on a stored row means something else —
+   * persisted data has drifted from the schema — so everything here is
+   * wrapped in `RehydrationError`, which adapters translate to
+   * `SystemError(DataIntegrityError)`.
+   *
+   * **Limit: the "at least one login method" invariant is not checked
+   * here, and that is deliberate.** The registration saga writes the
+   * settings row in its second phase and the first locator row in its
+   * fourth, so a user with an empty credential set is a legitimate
+   * intermediate state of a saga that is still running. Enforcing the
+   * invariant on read would turn that window into a system error. The
+   * factories above enforce it on the paths that create a user.
+   */
   reconstruct: (input: ReconstructInput): User => {
     try {
-      const base = {
+      return {
         id: UserId.create(input.id),
-        email: Email.create(input.email),
+        credentials: input.credentials.map((credential) => ({
+          credentialId: CredentialId.create(credential.credentialId),
+          kind: credentialKind(credential.kind),
+          label: credential.label,
+          usableForLogin: credential.usableForLogin,
+        })),
         trashRetentionDays: TrashRetentionDays.create(input.trashRetentionDays),
         version: Version.create(input.version),
         createdAt: input.createdAt,
         updatedAt: input.updatedAt,
       };
-      if (input.authMethod === "password") {
-        assertUnset(input.ssoProvider, "ssoProvider");
-        assertUnset(input.ssoProviderSubject, "ssoProviderSubject");
-        return {
-          ...base,
-          authMethod: "password",
-          passwordHash: PasswordHash.create(input.passwordHash ?? ""),
-        } satisfies PasswordUser;
-      }
-      if (input.authMethod === "sso") {
-        assertUnset(input.passwordHash, "passwordHash");
-        return {
-          ...base,
-          authMethod: "sso",
-          provider: SsoProvider.create(input.ssoProvider ?? ""),
-          providerSubject: createProviderSubject(
-            input.ssoProviderSubject ?? "",
-          ),
-        } satisfies SsoUser;
-      }
-      throw new Error(`Unknown auth method: ${input.authMethod}`);
     } catch (error) {
       throw new RehydrationError(
         `Failed to rehydrate User (id=${input.id})`,
@@ -203,3 +191,13 @@ export const User = {
     }
   },
 };
+
+// Inside `reconstruct` only: the bare `Error` is wrapped in
+// `RehydrationError` there, and a caller reaching this from anywhere else
+// would carry an unclassified error out to the transport boundary.
+function credentialKind(raw: string): CredentialKind {
+  if (raw !== "email" && raw !== "sso") {
+    throw new Error(`Unknown credential kind: ${raw}`);
+  }
+  return raw;
+}

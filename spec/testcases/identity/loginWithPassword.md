@@ -19,5 +19,5 @@
 | ユーザー単位設定側の `credentialVersion` が認証情報側の値と一致しない | 正しいメールとパスワードでログインする | `credentialVersion` の照合で拒否され `ValidationError("INVALID_CREDENTIALS")` | |
 | `changeState` が `null` でない（`'pending'` / `'advanced'`） | 旧パスワード / 新パスワードのそれぞれでログインする | クレデンシャル行が存在してもダミーの検証材料が返り、照合が成立しない。どちらも `ValidationError("INVALID_CREDENTIALS")` | |
 | `nextAttemptAllowedAt` が未到達（ロックアウト中） | 正しいパスワード / 誤ったパスワードのそれぞれでログインする | どちらもダミー経路へ倒れ、成功と失敗を区別できない（未認証経路なので拒否の事実そのものを明かさない） | |
-| ログインの照合が完了した | 照合結果の報告を確認する | 成功なら `failedAttempts` が 0 にリセットされ、失敗なら `failedAttempts` が前進する（`nextAttemptAllowedAt` はこのカウンタから決まる） | |
+| ログインの照合が完了した（同じ `failedAttempts` を読んだ2つの失敗が重なる場合を含む） | 照合結果の報告を確認する | 成功なら `failedAttempts` が 0 にリセットされ、失敗なら `failedAttempts` が前進する（`nextAttemptAllowedAt` はこのカウンタから決まる）。**重なった失敗はそれぞれ数えられる** — 報告値の算出元が保存値と一致しない行は行自身の値から1つ進み、`nextAttemptAllowedAt` は保存値と報告値の遅いほうになる | |
 | 鍵ローテーション中で、`credential_locators` に同じ `credentialId` の行が両世代ぶん存在する | 正しいメールとパスワードでログインする | ログインできる。到達性検査が見るのは `credentialId` であり、世代は判定に影響しない | |

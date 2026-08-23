@@ -1,6 +1,9 @@
+import { trippingIdentityGateway } from "@repo/core/application/__tests__/fakes";
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { isSystemError } from "@repo/core/application/errors";
+import type { IdentityGateway } from "@repo/core/application/identity/gateway";
+import { createIdentityTuning } from "@repo/core/application/identity/tuning";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
 import { content } from "@repo/core/config";
@@ -15,6 +18,7 @@ import {
 const USER_ID = "01950000-0000-7000-8000-000000000001";
 const NOW = new Date("2026-01-01T00:00:00.000Z");
 const TOKEN = "issued.session.token";
+const SESSION_EPOCH = 4;
 
 describe("endSession", () => {
   it("writes the expiry cookie through the header sink (TC-logout-002)", () => {
@@ -72,17 +76,24 @@ describe("endSession", () => {
 });
 
 describe("startSession", () => {
-  let issued: ReadonlyArray<readonly [string, Date]>;
+  let issued: ReadonlyArray<readonly [string, number, Date]>;
 
-  beforeEach(() => {
+  function installContainer(
+    readAccountState: IdentityGateway["readAccountState"],
+  ): void {
     issued = [];
     const container = {
       config: { ...content, appUrl: "http://localhost:3000" },
-      unitOfWorkProvider: {
-        run: async () => {
-          throw new Error("startSession must not open a unit of work");
+      // The account state is the one thing `startSession` reads: the
+      // token has to carry the generation it was issued under, or the
+      // revocation check on every later request has nothing to compare.
+      identityGateway: trippingIdentityGateway(
+        (name) => {
+          throw new Error(`startSession must not reach ${name}`);
         },
-      },
+        { readAccountState },
+      ),
+      identityTuning: createIdentityTuning(),
       passwordHasher: {
         hash: async () => {
           throw new Error("startSession must not hash");
@@ -92,8 +103,8 @@ describe("startSession", () => {
         },
       },
       sessionCodec: {
-        issue: async (userId: string, now: Date) => {
-          issued = [...issued, [userId, now]];
+        issue: async (userId: string, sessionEpoch: number, now: Date) => {
+          issued = [...issued, [userId, sessionEpoch, now]];
           return TOKEN;
         },
         verify: async () => {
@@ -106,12 +117,20 @@ describe("startSession", () => {
     } satisfies RequestContainer;
 
     installContainerStore({ getStore: () => container });
+  }
+
+  beforeEach(() => {
+    installContainer(async () => ({
+      status: "active",
+      sessionEpoch: SESSION_EPOCH,
+      resetVersion: 0,
+    }));
   });
 
-  it("issues exactly one token, stamped with the container clock", async () => {
+  it("issues exactly one token, stamped with the container clock and the account's session generation", async () => {
     await startSession(USER_ID, () => undefined);
 
-    expect(issued).toEqual([[USER_ID, NOW]]);
+    expect(issued).toEqual([[USER_ID, SESSION_EPOCH, NOW]]);
   });
 
   it("writes the issued token as the session cookie", async () => {
@@ -130,6 +149,29 @@ describe("startSession", () => {
     expect(written[0]).toContain("HttpOnly");
     expect(written[0]).toContain("SameSite=Lax");
     expect(written[0]).toContain(`Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}`);
+  });
+
+  // The issuing half of the asymmetry: a caller that reached here without
+  // an account has no generation to stamp, and a silent zero would mint a
+  // token no later revocation could refuse. `getCurrentUserId` takes the
+  // same state as "nobody" instead — `currentUser.test.ts` holds that leg.
+  it("refuses to issue a token when the account read comes back empty", async () => {
+    installContainer(async () => null);
+    const written: string[] = [];
+
+    let caught: unknown;
+    try {
+      await startSession(USER_ID, (value) => {
+        written.push(value);
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(isSystemError(caught)).toBe(true);
+    expect(isSystemError(caught) && caught.code).toBe("DATA_INTEGRITY_ERROR");
+    expect(issued).toEqual([]);
+    expect(written).toEqual([]);
   });
 
   // Shares `writeSessionCookie` with `endSession`, so this also guards

@@ -25,7 +25,12 @@ import {
   runPrunePass,
   type TerminalStageSelector,
 } from "./jobRunner";
-import { readSchemaVersion, runMigrationGate } from "./migrationGate";
+import {
+  applyInitialSchema,
+  isInitialized,
+  readSchemaVersion,
+  runMigrationGate,
+} from "./migrationGate";
 import { runRelayPass } from "./outboxRelay";
 import type { OutboxQueueMessage } from "./queueMessage";
 import { failureLabel, newOwnerToken, updateMatchedRow } from "./rowRunner";
@@ -46,6 +51,7 @@ const DO_ENTRY_FAILED = "Durable Object entry failed";
 export type StateWorkerEnv = Readonly<{
   EVENTS_QUEUE: Queue<OutboxQueueMessage>;
   PROVIDER_IDEMPOTENCY_KEY?: string;
+  IDENTITY_MAIL_ENCRYPTION_KEY?: string;
 }>;
 
 export type DurableObjectRuntimeConfig = Readonly<{
@@ -183,6 +189,40 @@ export abstract class AsyncWorkDurableObject<
     await this.enterRpc();
     const provider = this.createUnitOfWorkProvider();
     const result = provider.run(fn);
+    if (provider.takeRearmRequest()) await rearm(this.ctx.storage);
+    return result;
+  }
+
+  /**
+   * The one seam that may bring a Durable Object into existence: it
+   * applies the initialisation branch **inside the same `transactionSync`
+   * as the business write** that justifies the object existing at all.
+   *
+   * Splitting the two is what this exists to prevent. An object whose
+   * schema committed but whose first business write did not is an *empty*
+   * Durable Object — every table, no account row — and an empty one cannot
+   * be reached from the directory's user listing, so it can be neither
+   * found nor reclaimed. Committing them together means a failure leaves
+   * the object at zero bytes, which is a state that recovers by being
+   * retried.
+   *
+   * On an object that is already initialised this falls through to the
+   * ordinary path, gate included, so a re-sent procedure is migrated and
+   * run exactly like any other entry.
+   */
+  protected async runInitializingUnitOfWork<T>(
+    fn: (ctx: TCtx) => T extends Promise<unknown> ? never : T,
+  ): Promise<T> {
+    if (isInitialized(this.ctx.storage.sql)) return this.runUnitOfWork(fn);
+
+    const selfLocator = this.requireSelfLocator();
+    const plan = this.migrationPlan;
+    this.tuning();
+    const provider = this.createUnitOfWorkProvider();
+    const result = provider.run(((ctx: TCtx) => {
+      applyInitialSchema(this.ctx.storage.sql, plan, selfLocator);
+      return fn(ctx);
+    }) as typeof fn);
     if (provider.takeRearmRequest()) await rearm(this.ctx.storage);
     return result;
   }

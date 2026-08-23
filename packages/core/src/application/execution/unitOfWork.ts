@@ -4,6 +4,14 @@ import type {
 } from "@repo/core/application/delivery/types";
 import type { DomainEvent, EventDraft } from "@repo/core/domain/common/event";
 import type { PasswordResetRequestedEvent } from "@repo/core/domain/identity/passwordResetRequested";
+import type { AccountStore } from "@repo/core/domain/identity/ports/accountStore";
+import type { CredentialLocatorStore } from "@repo/core/domain/identity/ports/credentialLocatorStore";
+import type {
+  CredentialAttemptRecorder,
+  CredentialMappingReader,
+  CredentialMappingWriter,
+} from "@repo/core/domain/identity/ports/credentialMappingRepository";
+import type { UserSettingsRepository } from "@repo/core/domain/identity/ports/userSettingsRepository";
 
 /**
  * The canonical unit-of-work contract.
@@ -121,29 +129,49 @@ export interface CommonUnitOfWorkContext<
 }
 
 /**
- * User Data DO context — the complete roster today. Aggregate
- * repositories and the remaining non-aggregate stores are added by the
- * slices that own them (#10 / #64).
+ * User Data DO context — the complete roster today: one aggregate
+ * repository, two non-aggregate stores, the `operations` registration
+ * points and the two common ones. The memo side is added by the slice
+ * that owns it (#10).
+ *
+ * `accountStore` is on the context but is **not** one of the nine
+ * non-aggregate stores: `account` carries an OCC `version` and sits on the
+ * aggregate-root side of that split. Not being folded into
+ * `UserSettingsRepository` and being non-aggregate are different things.
  *
  * Its event roster is empty and stays empty: `TEvent` is left at `never`,
  * so `enqueueEvent` here accepts nothing but `[]`.
  */
 export interface UserDataUnitOfWorkContext
   extends CommonUnitOfWorkContext<UserDataJobKind> {
+  userSettingsRepository: UserSettingsRepository;
+  accountStore: AccountStore;
+  credentialLocatorStore: CredentialLocatorStore;
   recordOperation(input: RecordOperationInput): void;
   updateOperation(input: UpdateOperationInput): void;
 }
 
 /**
- * Identity Directory DO context — the complete roster today. The v1
- * schema of this DO class carries no business table at all (the window
- * and token tables are #12, `credential_mappings` is #64).
+ * Identity Directory DO context — the complete roster today. The window
+ * and token tables are #12 and `rotation_checkpoints` is #67, so
+ * `credential_mappings` is the whole of the business side.
+ *
+ * **The three members below are the complete set of ways that table is
+ * read and written.** `credentialMappingWriter` holds the six procedure
+ * stages the domain fixed, `credentialAttemptRecorder` the seventh write
+ * (how a verification went), and `credentialMappingReader` the locator-keyed
+ * reads. A path that writes a mapping row without going through one of the
+ * two writers does not exist.
  */
 export interface IdentityDirectoryUnitOfWorkContext
   extends CommonUnitOfWorkContext<
     IdentityDirectoryJobKind,
     PasswordResetRequestedEvent
-  > {}
+  > {
+  credentialMappingReader: CredentialMappingReader;
+  credentialMappingWriter: CredentialMappingWriter;
+  credentialAttemptRecorder: CredentialAttemptRecorder;
+}
 
 export type UserDataUnitOfWorkProvider =
   UnitOfWorkProvider<UserDataUnitOfWorkContext>;

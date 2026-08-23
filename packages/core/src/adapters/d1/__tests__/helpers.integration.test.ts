@@ -13,7 +13,7 @@ import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { mapDbError } from "../repositories/helpers";
 import { users } from "../schema";
-import { createTestContainer } from "./helpers";
+import { createTestDatabase } from "./helpers";
 
 // Pins the SQLITE_CONSTRAINT_* → ConflictError classification end-to-end
 // against a real D1 binding. The detection inside `mapDbError` walks the
@@ -41,15 +41,15 @@ describe("mapDbError SQLITE_CONSTRAINT_* classification (integration)", () => {
   });
 
   it("maps SQLITE_CONSTRAINT_PRIMARYKEY to ConflictError(UNIQUE_VIOLATION)", async () => {
-    const container = createTestContainer();
+    const db = createTestDatabase();
     const id = "user-pk-collision";
 
-    await container.db.insert(users).values(row(id, "first@example.com"));
+    await db.insert(users).values(row(id, "first@example.com"));
 
     let caught: unknown;
     try {
       await mapDbError("collision", () =>
-        container.db.insert(users).values(row(id, "second@example.com")),
+        db.insert(users).values(row(id, "second@example.com")),
       );
     } catch (error) {
       caught = error;
@@ -62,15 +62,15 @@ describe("mapDbError SQLITE_CONSTRAINT_* classification (integration)", () => {
   });
 
   it("maps a users_email_uq violation to ConflictError(UNIQUE_VIOLATION)", async () => {
-    const container = createTestContainer();
+    const db = createTestDatabase();
     const email = "duplicate@example.com";
 
-    await container.db.insert(users).values(row("user-email-a", email));
+    await db.insert(users).values(row("user-email-a", email));
 
     let caught: unknown;
     try {
       await mapDbError("collision", () =>
-        container.db.insert(users).values(row("user-email-b", email)),
+        db.insert(users).values(row("user-email-b", email)),
       );
     } catch (error) {
       caught = error;
@@ -83,7 +83,7 @@ describe("mapDbError SQLITE_CONSTRAINT_* classification (integration)", () => {
   });
 
   it("maps a CHECK violation to ConflictError(CONSTRAINT_VIOLATION)", async () => {
-    const container = createTestContainer();
+    const db = createTestDatabase();
 
     // `_occ_guard` enforces `n > 0`. Inserting n=0 outside the deferred-
     // batch UoW path bypasses `isOccGuardViolation`'s special case and
@@ -91,7 +91,7 @@ describe("mapDbError SQLITE_CONSTRAINT_* classification (integration)", () => {
     let caught: unknown;
     try {
       await mapDbError("check violation", () =>
-        container.db.run(sql`INSERT INTO _occ_guard (n) VALUES (0)`),
+        db.run(sql`INSERT INTO _occ_guard (n) VALUES (0)`),
       );
     } catch (error) {
       caught = error;
@@ -104,12 +104,12 @@ describe("mapDbError SQLITE_CONSTRAINT_* classification (integration)", () => {
   });
 
   it("falls through to SystemError(DATABASE_ERROR) for non-constraint failures", async () => {
-    const container = createTestContainer();
+    const db = createTestDatabase();
 
     let caught: unknown;
     try {
       await mapDbError("missing table", () =>
-        container.db.run(sql`SELECT * FROM does_not_exist`),
+        db.run(sql`SELECT * FROM does_not_exist`),
       );
     } catch (error) {
       caught = error;

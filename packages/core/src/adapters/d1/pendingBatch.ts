@@ -8,7 +8,10 @@ type SqliteBatchItem = BatchItem<"sqlite">;
  * Buffer that collects Drizzle query expressions to flush atomically via
  * `db.batch()` at the end of a unit of work.
  *
- * Two responsibilities:
+ * This buffer has no caller left; what still exercises the `_occ_guard`
+ * table is `__tests__/occGuard.integration.test.ts`, which drives
+ * `db.batch()` directly. The two responsibilities below describe the
+ * deferred-batch path this class was written for, not a live write path:
  *
  * 1. **Aggregation.** Repository methods on D1 do not execute their
  *    writes immediately; they push a Drizzle query expression here

@@ -1,5 +1,9 @@
 import type { RpcEnvelope } from "@repo/core/application/delivery/types";
 import { SystemError, SystemErrorCode } from "@repo/core/application/errors";
+import {
+  bucketLocatorOf,
+  type DerivedLocator,
+} from "./crypto/locatorDerivation";
 import type { IdentityDirectoryDurableObject } from "./identityDirectoryDurableObject";
 import { rebuildRpcError } from "./rpcErrors";
 import type { UserDataDurableObject } from "./userDataDurableObject";
@@ -71,6 +75,53 @@ export function identityDirectoryStub(
   return bindings.IDENTITY_DIRECTORY.get(
     bindings.IDENTITY_DIRECTORY.idFromName(locator),
   );
+}
+
+/**
+ * Addresses the bucket that owns a derived locator.
+ *
+ * **This is where the mapping key's reach ends.** Deriving the locator
+ * needs that key and happens in the request Worker; from the locator on,
+ * the bucket name is a pure function of the generation and the index, so
+ * nothing downstream needs the key to route.
+ *
+ * **The generation is part of the name.** A rotation opens a new set of
+ * buckets rather than rewriting the existing ones, which is why the probe
+ * order over generations is this adapter's contract and not the Durable
+ * Object's — today the keyring holds one generation and the probe degenerates
+ * to a single lookup.
+ */
+export function derivedLocatorStub(
+  bindings: DurableObjectBindings,
+  locator: DerivedLocator,
+): DurableObjectStub<IdentityDirectoryDurableObject> {
+  return identityDirectoryStub(bindings, bucketLocatorOf(locator));
+}
+
+/**
+ * Addresses one user's Durable Object.
+ *
+ * The name **is** the `userId`, which is what makes tenant isolation
+ * structural: there is no predicate that could be forgotten, because no
+ * code path can obtain another user's stub without holding their id.
+ */
+export function userDataStub(
+  bindings: DurableObjectBindings,
+  userId: string,
+): DurableObjectStub<UserDataDurableObject> {
+  if (userId.length === 0) {
+    throw new SystemError(
+      SystemErrorCode.ConfigurationError,
+      "User id is empty",
+    );
+  }
+  if (DIRECTORY_LOCATOR.test(userId)) {
+    throw new SystemError(
+      SystemErrorCode.ConfigurationError,
+      "A directory bucket locator is not a user id",
+    );
+  }
+  return bindings.USER_DATA.get(bindings.USER_DATA.idFromName(userId));
 }
 
 /**

@@ -4,8 +4,9 @@ import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { isBusinessRuleError } from "@repo/core/domain/error";
 import { describe, expect, it } from "vitest";
 import { content } from "../../../config";
-import { FakeLogger } from "../../__tests__/fakes";
+import { FakeLogger, trippingIdentityGateway } from "../../__tests__/fakes";
 import { logout } from "../logout";
+import { createIdentityTuning } from "../tuning";
 
 // Every dependency a usecase could reach for is a tripwire: logout performs
 // no domain operation, no persistence and no event, so touching any of
@@ -24,9 +25,8 @@ function trippingContainer(): {
     touched,
     container: {
       config: { ...content, appUrl: "http://localhost:3000" },
-      unitOfWorkProvider: {
-        run: async () => trip("unitOfWorkProvider"),
-      },
+      identityGateway: trippingIdentityGateway(trip),
+      identityTuning: createIdentityTuning(),
       passwordHasher: {
         hash: async () => trip("passwordHasher.hash"),
         verify: async () => trip("passwordHasher.verify"),

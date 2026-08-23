@@ -6,7 +6,9 @@
 
 - **公開面**: identity のユースケースは**すべて人間UI（★）専用**である。human スコープのみに配線し、AI 側の presentation（MCP / REST API）には存在させない（AI クライアントが自分の認可を操作することはない）
 - **セッション・OAuth プロトコルの責務分界**: セッションの生成・破棄・Cookie 管理、OAuth 2.1 のプロトコル詳細（認可コード、PKCE、トークン発行・検証・失効反映、リダイレクト）はすべて**アダプター/presentation 層の責務**。ユースケースは「認可の事実の記録」「認証情報の照合」などドメイン操作のオーケストレーションに限定する
-- 各ユースケースは `ServiceArgs<TInput>` で `container`（`clock` / `idGenerator` / `unitOfWorkProvider` / 各ポート / **ポートでも時計でも ID 生成器でもない運用値**）と `input` を受け取る。`now` / 新規 `id` はユースケース冒頭で解決し、ドメイン内では生成しない。**運用値をユースケースが読む経路は `container` だけであり、定数を直書きしない** — 同じ値をアダプターも読む場合、両者が同じ DI コンテナから受け取ることが「2箇所に別々の定数を置かない」の実体である（現在この形で読むのは `requestPasswordReset` のスロットル窓の長さ1件で、正本は `spec/database/index.md` の `reset_request_windows` の節）
+- 各ユースケースは `ServiceArgs<TInput>` で `container`（`clock` / `idGenerator` / **認証情報側とユーザー単位設定側の Durable Object へ届くためのゲートウェイ** / 各ポート / **ポートでも時計でも ID 生成器でもない運用値**）と `input` を受け取る。`now` / 新規 `id` はユースケース冒頭で解決し、ドメイン内では生成しない
+- **トランザクション境界は Durable Object の中にある。** 以降の処理フローに現れる `unitOfWorkProvider.run` は「**その DO の中で1つの `transactionSync` として確定する**」ことを表す記法であり、request Worker 側のユースケースがその Provider を握っていることを意味しない — ユースケースが持つのは上のゲートウェイ越しの**呼び出しの順序**であって、`run` を開くのは呼ばれた DO の RPC エントリの側である。**ゲートウェイの面はプリミティブだけを運ぶ**（ブランド型は structured clone を越えない。値オブジェクトの組み直しが入力検証の2点目であり、RPC hop は第3の点ではない）。**canonical から写像行の座標を導くのはこのゲートウェイの側である** — 写像鍵は request Worker にしか配布されないので、DO 側は導出済みの座標を受け取る（[domains/identity.md](../domains/identity.md)「契約を満たす実装の形」）
+- **運用値をユースケースが読む経路は `container` だけであり、定数を直書きしない** — 同じ値をアダプターも読む場合、両者が同じ DI コンテナから受け取ることが「2箇所に別々の定数を置かない」の実体である。**identity がこの形で読む運用値は3群である** — (i) リセット依頼のスロットル窓の長さ（正本は `spec/database/index.md` の `reset_request_windows` の節）、(ii) クレデンシャル予約の TTL（**構築時に下限の不等式を検査する**。不等式の正本は [recovery/index.md](../recovery/index.md)）、(iii) ログインの濫用抑止の値（ロックアウトの閾値・初期の待ち幅・天井・減衰の刻み。規則の正本は [domains/identity.md](../domains/identity.md) の3規則）。**いずれも暫定値であって測定値ではない**
 - 書き込みは `UnitOfWorkProvider.run` 内の**同期**コールバックで行う（`await` を挟めない）。**(1) 業務データの書き込み、(2) FTS5 projection の更新、(3) `enqueueEvent` によるイベント行の追加、の3つを同じ `transactionSync` の中で一度に確定できる**（rollback すると3つとも巻き戻る）。**イベントを発行するユースケースの全数は [async/index.md](../async/index.md) が持つ** — identity では `requestPasswordReset` の1つだけである。認証情報側（Identity Directory）とユーザー単位設定側（User Data DO）の両方に書く操作は、単一のトランザクションに収まらないので順序と再開の規則を持つ手続きとして各ユースケースに書く
 - エラー種別の使い分け: 入力・照合の失敗は `ValidationError`、対象不在は `NotFoundError`、一意性・OCC 競合は `ConflictError`、ドメイン規則違反（値オブジェクト生成失敗を含む）は `BusinessRuleError<IdentityErrorCode>`、基盤障害は `SystemError`
 - `input` の `userId` はセッション由来の信頼済み ID（presentation 層が認証済みセッションから注入する）。外部入力として受けるのは `connectionId`（revokeAiClientConnection）等の明示したフィールドのみ。**リセット完了画面（pages P-03）から呼ぶものも例外ではない** — `executePasswordReset` は完走時に新しいセッションを確立するので（後述）、完了画面は認証済みの画面であり、そこから呼ぶ `getCurrentUser` / `listAiClientConnections` / `unlinkSsoCredential` / `revokeAllAiClientConnections` の `userId` もそのセッション由来である
@@ -40,7 +42,7 @@
 1. `container.clock.now()` で `now`、`container.idGenerator.next()` で新規 ID を解決する
 2. `Email.create(input.email)` / `PlainPassword.create(input.password)` で値オブジェクトを構築する
 3. `container.passwordHasher.hash(plainPassword)` で `PasswordHash` を得る（UoW 外で実行）
-4. **認証情報側**でメールの予約を取る（`CredentialMappingRepository.findByEmail(email)` で重複を検証し、`reserveCredential` で予約行を書く）。既に使われていれば `ConflictError("EMAIL_ALREADY_REGISTERED")`
+4. **認証情報側**でメールの予約を取る（`reserveCredential`）。**一意性は予約の獲得で判定し、事前の読み取りを置かない** — 事前チェックは既に過ぎた瞬間について答えるので同時登録のレースを捕捉できず、行を返す読みは検証材料まで持ち出すことになる（持ち出してよいのはログインの行解決だけである。domains/identity.md）。既に使われていれば `ConflictError("EMAIL_ALREADY_REGISTERED")`
 5. 予約に勝った場合だけ、**ユーザー単位設定側**の `unitOfWorkProvider.run` 内で初期化する:
    1. `User.registerWithPassword({ id, credential }, now)` で `User` を得る（`credential` は採番済みの `credentialId` と `kind: "email"`、`usableForLogin: true` の要約）
    2. `UserSettingsRepository.insert(user)` で永続化する
@@ -58,8 +60,7 @@
 |---|---|
 | メール形式不正 | `BusinessRuleError(IdentityErrorCode.InvalidEmail)` |
 | パスワード要件違反 | `BusinessRuleError(IdentityErrorCode.PasswordTooWeak)` |
-| メール登録済み（事前検証。SSO ユーザーとの重複含む） | `ConflictError("EMAIL_ALREADY_REGISTERED")` |
-| 同時登録レース（認証情報側の予約獲得に敗北） | `ConflictError("EMAIL_ALREADY_REGISTERED")` |
+| メール登録済み（SSO ユーザーとの重複含む）・同時登録レース・手順6 の確定時に予約が自分のものでなくなっている | `ConflictError("EMAIL_ALREADY_REGISTERED")`（**3つは同じ1行である** — 判定はどれも予約の獲得と確定であり、利用者から見える事実は「そのメールは登録済み」である） |
 | ハッシュ計算失敗・DB 例外 | `SystemError` |
 
 ## registerOrLoginWithSso
@@ -140,17 +141,19 @@ IdP との認証フロー（リダイレクト・トークン交換・メール�
 ### 処理フロー
 
 1. `Email.create(input.email)` / `PlainPassword.create(input.password)` で値オブジェクトを構築する。生成失敗は認証情報全体の誤りとして `ValidationError("INVALID_CREDENTIALS")` に変換する（形式エラーを個別に返すと登録有無の推測材料になるため）
-2. **認証情報側**で `CredentialMappingRepository.findByEmail(email)` により対象クレデンシャルを解決する（読み取りのみ）
-3. 不在、またはパスワードの検証材料を持たない（SSO 専用アカウントのメールクレデンシャル）場合は `ValidationError("INVALID_CREDENTIALS")`。**ここで応答を早めない** — 存在しない場合もダミーの検証材料で同じ計算量を通し、登録有無を計算時間から推測できないようにする
-4. `container.passwordHasher.verify(plainPassword, verifier)` で照合する（タイミングセーフな照合はアダプター実装の責務。**計算は Durable Object の外で行う** — 単一スレッドの DO を長く占有させないため）。不一致は `ValidationError("INVALID_CREDENTIALS")`
+2. **認証情報側**で `CredentialMappingRepository.findByEmail(email)` の契約に従って対象クレデンシャルを解決する（canonical から座標を導き、その bucket の行を引く）。**応答には検証材料が載る** — 照合は Durable Object の外で行うためであり、**検証材料を返す読みはこの1本だけである**（domains/identity.md「契約を満たす実装の形」）
+3. 次の5つはいずれも**実材料での照合に到達しない**ので `ValidationError("INVALID_CREDENTIALS")` に倒す — (i) 行が無い、(ii) 行が予約のままで `userId` が未確定、(iii) パスワードの検証材料を持たない（SSO 専用アカウントのメールクレデンシャル）、(iv) `changeState` が `null` でない（変更手続きの中間状態。旧新どちらの材料も通さない）、(v) `nextAttemptAllowedAt` が未到達（ロックアウト中）。**ここで応答を早めない** — ダミーの検証材料で同じ計算量を通し、登録有無を計算時間から推測できないようにする。**この5つでは照合結果を報告しない** — (v) を報告しないことが濫用抑止の規則 iii そのものであり、残る4つはそもそも数える相手の照合が起きていない
+4. `container.passwordHasher.verify(plainPassword, verifier)` で照合する（タイミングセーフな照合はアダプター実装の責務。**計算は Durable Object の外で行う** — 単一スレッドの DO を長く占有させないため）。不一致は**失敗を報告してから** `ValidationError("INVALID_CREDENTIALS")`。報告する値（前進後の `failedAttempts` と `nextAttemptAllowedAt`）は規則 i（天井）と規則 ii（減衰）から本ユースケースが算出する
 5. **到達可能性を検査する**: `CredentialLocatorStore.findByCredentialId(credentialId)` で対象ユーザー側に行があることと、その `credentialVersion` が認証情報側の値と一致することを確認する。**照合は `credentialId` だけを見て写像材料の世代を含めない**（domains/identity.md）。行が無い・`credentialVersion` が食い違う場合は `ValidationError("INVALID_CREDENTIALS")`（片方だけが残った中間状態でログインを通さない）
-6. `userId` を返す
+6. **到達性検査を通ってから**成功を報告し（`failedAttempts` を 0 に戻し、ロックアウトを解除する）、`userId` を返す。**正しいパスワードでも到達不能なクレデンシャルではロックアウトを解除しない**
+
+**応答時間の等価性には残余が1つある。** 誤ったパスワードは失敗を報告するので認証情報側への往復を1回多く払い、未登録アドレスには報告する相手が無いので等化できない。差は「1往復 対 1回の鍵導出」であり2桁離れているが、**報告を重くするかハッシュ計算を軽くすると等化が崩れる**。
 
 ### エラーケース
 
 | 条件 | エラー |
 |---|---|
-| メール未登録 / SSO ユーザー / パスワード不一致 / 入力形式不正 | `ValidationError("INVALID_CREDENTIALS")`（すべて同一メッセージ。どれが原因かを明かさない） |
+| メール未登録 / 予約のまま / SSO ユーザー / 変更手続きの中間状態 / ロックアウト中 / パスワード不一致 / 到達不能 / 入力形式不正 | `ValidationError("INVALID_CREDENTIALS")`（すべて同一メッセージ。どれが原因かを明かさない） |
 | DB 例外・照合計算失敗 | `SystemError` |
 
 ## logout
@@ -682,7 +685,7 @@ SSO 連携を解除する（pages P-03 リセット完了画面 / P-13 設定画
 
 1. `UserId.create(input.userId)` で値オブジェクトを構築する
 2. `UserSettingsRepository.find()` でクレデンシャル要約と設定を取得する（読み取りのみ。UoW 不要）。不在なら `NotFoundError("USER_NOT_FOUND")`
-3. **認証情報側**からメールアドレスの原本を1件だけ復号して取得する（本人の自己参照であり、一覧のために複数件をまとめて復号する経路は開かない）
+3. **認証情報側**からメールアドレスの原本を1件だけ復号して取得する（本人の自己参照であり、一覧のために複数件をまとめて復号する経路は開かない）。**bucket を選ぶ座標は逆引き（`CredentialLocatorStore.findByCredentialId`）から取る** — 手順2 が返すクレデンシャル要約は出力 DTO の4フィールドそのものであって写像材料を持たないからである。**復号は所有する `userId` で束縛し、一致しなければ何も返さない**
 4. view に射影して返す。**解除操作を出してよいのは `kind: "sso"` の要素だけである**（`kind: "email"` の解除経路は存在しない。権威はドメイン側にあり、UI の出し分けは二重の防波堤である）。**パスワード変更フォームの表示判定は `usableForLogin` が真の `kind: "email"` の要素があるかで行う** — SSO 専用アカウントにもメールの要素は置かれるので、`kind` だけでは決まらない
 
 ### エラーケース
@@ -690,4 +693,5 @@ SSO 連携を解除する（pages P-03 リセット完了画面 / P-13 設定画
 | 条件 | エラー |
 |---|---|
 | ユーザー不在（セッションはあるがユーザーが消えている等） | `NotFoundError("USER_NOT_FOUND")` |
+| メールのクレデンシャルが1件も無い / その逆引きが無い / 原本を復号できない | `SystemError(DataIntegrityError)`（**登録経路はどちらも1件書き、アカウントが生きているあいだ消す経路が無いので、不在は状態ではなくドリフトである**） |
 | DB 例外 | `SystemError` |

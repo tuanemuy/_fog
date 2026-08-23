@@ -40,10 +40,7 @@ export default defineConfig({
   ],
   test: {
     name: "d1",
-    include: [
-      "packages/core/src/adapters/d1/**/*.integration.test.ts",
-      "packages/core/src/application/**/*.integration.test.ts",
-    ],
+    include: ["packages/core/src/adapters/d1/**/*.integration.test.ts"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/.direnv/**"],
     setupFiles: ["packages/core/src/adapters/d1/__tests__/setup.ts"],
   },

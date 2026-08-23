@@ -1,4 +1,7 @@
-import { FakeLogger } from "@repo/core/application/__tests__/fakes";
+import {
+  FakeLogger,
+  trippingIdentityGateway,
+} from "@repo/core/application/__tests__/fakes";
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import {
@@ -8,6 +11,7 @@ import {
   SystemErrorCode,
   ValidationError,
 } from "@repo/core/application/errors";
+import { createIdentityTuning } from "@repo/core/application/identity/tuning";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { content } from "@repo/core/config";
 import { CodedError } from "@repo/core/lib/error";
@@ -59,7 +63,8 @@ function installContainer(): void {
   logger = new FakeLogger();
   const container = {
     config: { ...content, appUrl: "https://app.example" },
-    unitOfWorkProvider: { run: async () => trip("open a unit of work") },
+    identityGateway: trippingIdentityGateway((name) => trip(`reach ${name}`)),
+    identityTuning: createIdentityTuning(),
     passwordHasher: {
       hash: async () => trip("hash a password"),
       verify: async () => trip("verify a password"),

@@ -1,7 +1,10 @@
 import { content } from "@repo/core/config";
 import { describe, expect, it } from "vitest";
 import type { ServiceArgs } from "../../types";
-import { requireSessionSecret } from "../secrets";
+import {
+  requireDirectoryRoutingKeyring,
+  requireSessionSecret,
+} from "../secrets";
 import { createRequestContainer } from "../serverCloudflare";
 import type { RequestContainer } from "../types";
 
@@ -23,6 +26,7 @@ const APP_CONFIG_KEYS = [
 ].sort();
 
 const SESSION_SECRET = requireSessionSecret("0123456789abcdef0123456789abcdef");
+const ROUTING_SECRET = "fedcba9876543210fedcba9876543210";
 const APP_URL = "http://localhost:3000";
 
 const containers: ReadonlyArray<readonly [string, () => RequestContainer]> = [
@@ -32,8 +36,12 @@ const containers: ReadonlyArray<readonly [string, () => RequestContainer]> = [
       createRequestContainer({
         ...content,
         appUrl: APP_URL,
-        binding: {} as never,
-        secrets: { sessionSecret: SESSION_SECRET },
+        bindings: {} as never,
+        secrets: {
+          sessionSecret: SESSION_SECRET,
+          directoryRoutingKeyring:
+            requireDirectoryRoutingKeyring(ROUTING_SECRET),
+        },
       }),
   ],
 ];
@@ -44,7 +52,9 @@ describe.each(containers)("%s request container config", (_name, build) => {
   });
 
   it("carries no secret material anywhere in the serialized config", () => {
-    expect(JSON.stringify(build().config)).not.toContain(SESSION_SECRET);
+    const serialized = JSON.stringify(build().config);
+    expect(serialized).not.toContain(SESSION_SECRET);
+    expect(serialized).not.toContain(ROUTING_SECRET);
   });
 });
 

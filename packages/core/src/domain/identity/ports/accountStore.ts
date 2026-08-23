@@ -1,0 +1,96 @@
+/**
+ * Account state: what the account is, and the authority on when its
+ * sessions stop counting.
+ *
+ * **No `version`, and no `save`.** The `account` table does carry an OCC
+ * `version` column — dropping it would break "every aggregate root has
+ * one" — but nothing in this contract conditions on it or advances it.
+ * The one conditional update below conditions on `status`.
+ */
+export type AccountState = Readonly<{
+  status: "active" | "deleting" | "deleted";
+  /** The only authority on session expiry. Monotonically increasing. */
+  sessionEpoch: number;
+  /** Advanced by a completed password reset and by nothing else. Monotonically increasing. */
+  resetVersion: number;
+}>;
+
+/**
+ * The account row of one user's Durable Object — single row, no id
+ * predicate anywhere, because the `userId` was spent selecting the object.
+ *
+ * **Not part of the `User` aggregate**: revoking sessions is not a
+ * settings change. It is not one of the nine non-aggregate stores either
+ * — `account` is on the OCC side of that split. Not folding in and being
+ * non-aggregate are different things.
+ *
+ * Every method is synchronous. Driver failures become
+ * `SystemError(DatabaseError)`; a row that cannot be read back as an
+ * {@link AccountState} is `SystemError(DataIntegrityError)`.
+ */
+export interface AccountStore {
+  /** `null` before the account is initialised. */
+  find(): AccountState | null;
+
+  /**
+   * Advances the session generation; existing sessions stop being
+   * accepted from the next request.
+   *
+   * **Exactly four operations advance it** — changing a password,
+   * completing a reset, unlinking an SSO credential, and withdrawal.
+   * Adding an SSO credential does not: gaining a login method does not
+   * make the sessions already open less trustworthy.
+   *
+   * A single statement with no `version` predicate, and `version` does
+   * not move; `updated_at` does.
+   *
+   * **Withdrawal must not call this.** {@link beginDeletion} advances
+   * the same counter in its own statement, so pairing them double-counts.
+   */
+  advanceSessionEpoch(): void;
+
+  /**
+   * Advances the reset generation and returns the value **after** the
+   * advance.
+   *
+   * Returned rather than re-read on purpose: splitting "advance" from
+   * "read what it became" lets two concurrent callers disagree about
+   * which generation their own advance produced, and that number is the
+   * blast radius of the AI-client revocation that follows.
+   *
+   * Not advanced by an ordinary password change or by linking /
+   * unlinking SSO. `sessionEpoch` cannot stand in for it — one password
+   * change between compromise and recovery would move a connection out
+   * of the range that was meant to be revoked.
+   */
+  advanceResetVersion(): number;
+
+  /**
+   * Writes the caller-binding opaque value while the account is being
+   * initialised.
+   *
+   * **This is the only writer**, and the only thing that clears the value
+   * is a completed withdrawal. Until it is written, every operation the
+   * directory side issues back into this Durable Object — abandoning the
+   * account, deleting a mapping, recording a locator — fails its binding
+   * check, because that check treats `NULL` as a mismatch before it
+   * compares anything.
+   */
+  initializeCallerBinding(callerToken: string): void;
+
+  /**
+   * Starts deletion: a conditional update on `status = 'active'` that
+   * moves the row to `'deleting'` **and advances `sessionEpoch` in the
+   * same statement**.
+   *
+   * Matching no row means the account is already `'deleting'` or
+   * `'deleted'` — an idempotent success, not a `ConflictError`.
+   *
+   * **Its callers are two and that is all of them**: the start of a
+   * withdrawal, and a registration saga terminating and giving up on the
+   * account it was building. Neither exists yet in shipped code — the
+   * withdrawal saga and the abandon path are outside this slice — so the
+   * contract is fixed here with no caller.
+   */
+  beginDeletion(): void;
+}

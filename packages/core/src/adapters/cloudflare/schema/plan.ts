@@ -134,8 +134,8 @@ export function applyAsyncWorkTables(sql: SqlStorage): void {
  * is no usecase-facing write path to `_meta` at all), and it inserts
  * exactly once, in the initialisation branch, which by definition runs
  * only while the table has no row. A `CHECK` cannot express "one row",
- * and a unique index on a constant expression would add a seventh index
- * to a class whose index roster is fixed at six.
+ * and a unique index on a constant expression would buy an index for a
+ * property nothing can violate.
  */
 export function applyMetaTable(sql: SqlStorage): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS _meta (

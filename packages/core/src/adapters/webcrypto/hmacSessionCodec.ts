@@ -25,7 +25,7 @@ export type HmacSessionCodecOptions = Readonly<{
   ttlMs?: number;
 }>;
 
-type Payload = Readonly<{ uid: string; exp: number }>;
+type Payload = Readonly<{ uid: string; exp: number; epoch: number }>;
 
 function parsePayload(raw: string): Payload | null {
   let decoded: unknown;
@@ -35,25 +35,38 @@ function parsePayload(raw: string): Payload | null {
     return null;
   }
   if (typeof decoded !== "object" || decoded === null) return null;
-  const { uid, exp } = decoded as Record<string, unknown>;
+  const { uid, exp, epoch } = decoded as Record<string, unknown>;
   if (typeof uid !== "string" || uid.length === 0) return null;
   if (typeof exp !== "number" || !Number.isFinite(exp)) return null;
-  return { uid, exp };
+  // A token minted before the generation was part of the payload has
+  // nothing to compare against, so it is refused rather than defaulted —
+  // the same `null` as every other rejection.
+  if (typeof epoch !== "number" || !Number.isInteger(epoch)) return null;
+  return { uid, exp, epoch };
 }
 
 /**
- * `SessionCodec` backed by an HMAC-SHA256 signature over a `{ uid, exp }`
- * payload, encoded as `<payloadBase64url>.<signatureBase64url>`.
+ * `SessionCodec` backed by an HMAC-SHA256 signature over a
+ * `{ uid, exp, epoch }` payload, encoded as
+ * `<payloadBase64url>.<signatureBase64url>`.
  *
- * Stateless by design: no session table, no read on the request path. The
- * cost is that a token cannot be revoked server-side before `exp` —
- * acceptable while the product has no "sign out everywhere" requirement,
- * and the reason `ttlMs` defaults to a week rather than months. Swapping in
- * a table-backed codec later stays inside the composition root: this file,
- * the DI factory that calls {@link createHmacSessionCodec}
+ * **Not stateless, and deliberately so.** There is no session table, but
+ * the token carries the session generation it was issued under and the
+ * caller compares it against the account's current one — which is a read
+ * on the request path, in the user's own Durable Object. That read is the
+ * price of revocation: without it `advanceSessionEpoch` would move a
+ * number nothing consults, and a password change could not end the
+ * sessions it was meant to end. **The comparison is the caller's**
+ * (`apps/web/app/presentation/currentUser.ts`); this codec still reads no
+ * storage itself, so swapping it stays inside the composition root: this
+ * file, the DI factory that calls {@link createHmacSessionCodec}
  * (`application/di/serverCloudflare.ts`), the `application/di/secrets.ts`
  * check that reads {@link MIN_SESSION_SECRET_LENGTH}, and the test
- * harnesses that build a codec directly — callers of the port see nothing.
+ * harnesses that build a codec directly.
+ *
+ * `ttlMs` still defaults to a week: the generation check ends every
+ * session of an account at once, so the expiry is what bounds a single
+ * stolen token whose account nobody has touched.
  *
  * Verification goes through `crypto.subtle.verify`, which compares the
  * MAC in constant time. Every rejection path — malformed token, bad
@@ -91,12 +104,17 @@ export function createHmacSessionCodec(
   };
 
   return {
-    async issue(userId: string, now: Date): Promise<string> {
+    async issue(
+      userId: string,
+      sessionEpoch: number,
+      now: Date,
+    ): Promise<string> {
       const payload = toBase64Url(
         encoder.encode(
           JSON.stringify({
             uid: userId,
             exp: now.getTime() + ttlMs,
+            epoch: sessionEpoch,
           } satisfies Payload),
         ),
       );
@@ -108,7 +126,10 @@ export function createHmacSessionCodec(
       return `${payload}.${toBase64Url(new Uint8Array(signature))}`;
     },
 
-    async verify(token: string, now: Date): Promise<{ userId: string } | null> {
+    async verify(
+      token: string,
+      now: Date,
+    ): Promise<{ userId: string; sessionEpoch: number } | null> {
       const parts = token.split(".");
       const [payloadPart, signaturePart] = parts;
       if (parts.length !== 2 || !payloadPart || !signaturePart) return null;
@@ -128,7 +149,7 @@ export function createHmacSessionCodec(
 
       const payload = parsePayload(payloadPart);
       if (!payload || payload.exp <= now.getTime()) return null;
-      return { userId: payload.uid };
+      return { userId: payload.uid, sessionEpoch: payload.epoch };
     },
   };
 }

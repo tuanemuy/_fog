@@ -14,6 +14,22 @@ import { readSessionToken } from "./session";
  * directly: a single port call with no usecase module.
  */
 
+/**
+ * Who the request is from, or nobody.
+ *
+ * **Three checks, and the caller cannot tell them apart.** The signature
+ * and the expiry are the codec's; the third is the session generation,
+ * compared against the account's own — the sole authority on revocation,
+ * so that a password change, a completed reset, an unlinked SSO
+ * credential or a withdrawal ends the sessions opened before it. All
+ * three answer `null`, because saying *why* a token was refused tells an
+ * attacker whether the account exists and what has happened to it.
+ *
+ * **The generation is read on every request and never cached.** A cache
+ * here is exactly a window in which a revoked session still works;
+ * `react.cache` folds the read to once per request, which is the most
+ * that can be done without reopening that window.
+ */
 export const getCurrentUserId = cache(async (): Promise<string | null> => {
   const token = readSessionToken();
   if (token === null) return null;
@@ -22,7 +38,14 @@ export const getCurrentUserId = cache(async (): Promise<string | null> => {
     token,
     container.clock.now(),
   );
-  return verified?.userId ?? null;
+  if (verified === null) return null;
+
+  const account = await container.identityGateway.readAccountState(
+    verified.userId,
+  );
+  if (account === null) return null;
+  if (account.sessionEpoch > verified.sessionEpoch) return null;
+  return verified.userId;
 });
 
 /**

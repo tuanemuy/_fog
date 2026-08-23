@@ -1,7 +1,7 @@
 import { UserId } from "@repo/core/domain/identity/valueObject";
-import { NotFoundError } from "../errors";
+import { NotFoundError, SystemError, SystemErrorCode } from "../errors";
 import type { ServiceArgs } from "../types";
-import { type CurrentUserView, toCurrentUserView } from "./view";
+import type { CurrentUserView } from "./view";
 
 export type GetCurrentUserInput = {
   userId: string;
@@ -15,19 +15,70 @@ export type GetCurrentUserOutput = CurrentUserView;
  * `userId` comes from the verified session, never from the request body,
  * so a miss means the account was deleted while a session outlived it —
  * hence `NotFoundError` rather than an authorization failure.
+ *
+ * **Two Durable Objects, in order.** The settings and the credential
+ * summary come from the user's own object; the address itself lives on the
+ * Identity Directory side, encrypted under a key the request Worker does
+ * not hold. The first object cannot call the second — a stub factory is
+ * asynchronous and cannot sit on a unit-of-work context — so the request
+ * path visits them in turn.
+ *
+ * **Exactly one row is decrypted, and it is the caller's own.** The
+ * directory entry is bound to the owning `userId`, and there is no batch
+ * form of it anywhere: rendering a list of addresses is not a capability
+ * this system has.
  */
 export async function getCurrentUser({
   container,
   input,
 }: ServiceArgs<GetCurrentUserInput>): Promise<GetCurrentUserOutput> {
   const userId = UserId.create(input.userId);
+  const gateway = container.identityGateway;
 
-  const found = await container.unitOfWorkProvider.run(({ userRepository }) =>
-    userRepository.findById(userId),
-  );
-  if (!found) {
+  const settings = await gateway.readUserSettings(userId);
+  if (settings === null) {
     throw new NotFoundError("USER_NOT_FOUND", `User not found: ${userId}`);
   }
 
-  return toCurrentUserView(found.entity);
+  const emailCredential = settings.credentials.find(
+    (credential) => credential.kind === "email",
+  );
+  if (emailCredential === undefined) {
+    // Every registration path writes one, and nothing removes it while
+    // the account lives, so its absence is drift rather than a state the
+    // screen should try to render.
+    throw new SystemError(
+      SystemErrorCode.DataIntegrityError,
+      "This account holds no email credential",
+    );
+  }
+
+  // The routing material is what selects the directory bucket, and it is
+  // held only by the reverse index — the credential summary deliberately
+  // carries no coordinate.
+  const locator = await gateway.findCredentialLocator(
+    userId,
+    emailCredential.credentialId,
+  );
+  const canonical =
+    locator === null
+      ? null
+      : await gateway.readCanonicalForUser(userId, {
+          credentialId: locator.credentialId,
+          kind: locator.kind,
+          mapping: locator.mapping,
+        });
+  if (canonical === null) {
+    throw new SystemError(
+      SystemErrorCode.DataIntegrityError,
+      "This account's address could not be read back",
+    );
+  }
+
+  return {
+    userId: settings.userId,
+    email: canonical,
+    credentials: settings.credentials,
+    trashRetentionDays: settings.trashRetentionDays,
+  };
 }

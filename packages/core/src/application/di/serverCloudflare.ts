@@ -1,19 +1,23 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { DurableObjectBindings } from "@repo/core/adapters/cloudflare/doStubs";
 import type { IdentityDirectoryDurableObject } from "@repo/core/adapters/cloudflare/identityDirectoryDurableObject";
+import { createIdentityGateway } from "@repo/core/adapters/cloudflare/identityGateway";
 import type { UserDataDurableObject } from "@repo/core/adapters/cloudflare/userDataDurableObject";
 import { createConsoleMailSender } from "@repo/core/adapters/console/mailSender";
-import { getDatabase } from "@repo/core/adapters/d1/client";
-import { D1UnitOfWorkProvider } from "@repo/core/adapters/d1/unitOfWork";
 import { createHmacSessionCodec } from "@repo/core/adapters/webcrypto/hmacSessionCodec";
 import { createPbkdf2PasswordHasher } from "@repo/core/adapters/webcrypto/pbkdf2PasswordHasher";
 import { content } from "@repo/core/config";
 import type { MailSender } from "@repo/core/domain/identity/ports/mailSender";
 import { createDeliveryTuning, type DeliveryTuning } from "../delivery/tuning";
+import { createIdentityTuning } from "../identity/tuning";
 import { SystemClock } from "../ports/clock";
 import { UuidV7Generator } from "../ports/idGenerator";
 import { ConsoleLogger } from "../ports/logger";
-import { type RequestSecrets, requireSessionSecret } from "./secrets";
+import {
+  type RequestSecrets,
+  requireDirectoryRoutingKeyring,
+  requireSessionSecret,
+} from "./secrets";
 import type { AppConfig, RequestContainer, SharedDeps } from "./types";
 
 export {
@@ -53,11 +57,16 @@ export type QueueContainer = SharedDeps &
 
 /**
  * Request-path config: extends `AppConfig` (SSR head/meta) with the
- * runtime bindings the request container needs to construct its UoW.
+ * runtime bindings and secrets the request container is built from.
+ *
+ * `bindings` carries the two Durable Object namespaces because the
+ * identity gateway reaches both — the directory bucket a credential
+ * routes to, and the user's own object. It is a platform type, which is
+ * why this shape lives in the composition root and not in `di/types.ts`.
  */
 export type RequestServerConfig = AppConfig &
   Readonly<{
-    binding: D1Database;
+    bindings: DurableObjectBindings;
     secrets: RequestSecrets;
   }>;
 
@@ -92,8 +101,16 @@ export function readRequestServerConfig(env: ServerEnv): RequestServerConfig {
   return {
     ...content,
     appUrl: env.APP_URL,
-    binding: env.DB,
-    secrets: { sessionSecret: requireSessionSecret(env.SESSION_SECRET) },
+    bindings: {
+      USER_DATA: env.USER_DATA,
+      IDENTITY_DIRECTORY: env.IDENTITY_DIRECTORY,
+    },
+    secrets: {
+      sessionSecret: requireSessionSecret(env.SESSION_SECRET),
+      directoryRoutingKeyring: requireDirectoryRoutingKeyring(
+        env.DIRECTORY_ROUTING_SECRET,
+      ),
+    },
   };
 }
 
@@ -108,18 +125,24 @@ function buildSharedDeps(): SharedDeps {
 /**
  * Build the request-scoped container.
  *
- * `unitOfWorkProvider` is still the transitional D1 provider: the
- * identity usecases have not moved into the User Data DO yet (#64).
+ * **The tuning is constructed here, and construction is where its
+ * constraints are checked** — the same rule the delivery tuning follows,
+ * and for the same reason: at module scope a violated constraint would
+ * stop the Worker from booting instead of surfacing on the path that
+ * needs the values.
  */
 export function createRequestContainer(
   config: RequestServerConfig,
 ): RequestContainer {
-  const db = getDatabase(config.binding);
-  const { binding: _binding, secrets, ...appConfig } = config;
+  const { bindings: _bindings, secrets, ...appConfig } = config;
   return {
     ...buildSharedDeps(),
     config: appConfig satisfies AppConfig,
-    unitOfWorkProvider: new D1UnitOfWorkProvider(db, UuidV7Generator),
+    identityGateway: createIdentityGateway(
+      config.bindings,
+      secrets.directoryRoutingKeyring,
+    ),
+    identityTuning: createIdentityTuning(),
     passwordHasher: createPbkdf2PasswordHasher(),
     sessionCodec: createHmacSessionCodec({
       secret: secrets.sessionSecret,

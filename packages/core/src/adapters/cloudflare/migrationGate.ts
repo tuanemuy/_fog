@@ -12,17 +12,21 @@ export type MigrationGateInput = Readonly<{
    */
   selfLocator: string;
   /**
-   * Whether this entry may run the initialisation branch.
+   * Whether **this** entry may run the initialisation branch.
    *
-   * `false` for every production User Data DO entry: the one path allowed
-   * to materialise a User Data DO is `initialize-account` (#64), and that
-   * is the whole of it. Everything else answers an uninitialised DO
-   * without writing a row, which is what keeps "a signed session for a
-   * `userId` that does not exist" from creating an empty DO nobody can
-   * find or reclaim. Identity Directory buckets pass `true`
-   * unconditionally — their names are bounded by the keyring's bucket
-   * count, and the first reservation initialising a bucket is the normal
-   * case.
+   * `false` for every production User Data DO entry. The one path allowed
+   * to materialise a User Data DO is `initialize-account`, and it does not
+   * initialise through the gate at all: it calls
+   * {@link applyInitialSchema} from inside the same `transactionSync` as
+   * its business write, so a failure in that write leaves the object at
+   * zero bytes rather than leaving an initialised but empty one behind.
+   * That is what keeps "a signed session for a `userId` that does not
+   * exist" from creating an empty DO nobody can find or reclaim.
+   *
+   * Identity Directory buckets pass `true` unconditionally — their names
+   * are bounded by the keyring's bucket count, and the first reservation
+   * initialising a bucket is the normal case. Restricting it there would
+   * leave every bucket uninitialised and make registration impossible.
    */
   allowInitialize: boolean;
   now: number;
@@ -41,8 +45,50 @@ export type MigrationGateResult = Readonly<{
 type MetaRow = Readonly<{ schema_version: number; self_locator: string }>;
 
 /**
+ * The initialisation branch, as a statement sequence a caller can place
+ * inside a transaction of its own.
+ *
+ * **It opens no transaction.** That is the whole reason it exists apart
+ * from the gate: `initialize-account` has to commit the schema and its
+ * first business rows together, so that a failure in either leaves the
+ * Durable Object at zero bytes. An object that kept its tables but lost
+ * its account row would hold no mapping, could not be reached from the
+ * bucket's user listing, and could be neither found nor reclaimed.
+ *
+ * The gate wraps this in a transaction of its own for the classes that may
+ * still initialise through it.
+ *
+ * **Job seeds are deliberately not run here**: an object that has just
+ * been created holds no rows for a backfill to walk, so seeding would
+ * enqueue guaranteed no-ops.
+ */
+export function applyInitialSchema(
+  sql: SqlStorage,
+  plan: MigrationPlan,
+  selfLocator: string,
+): void {
+  for (const step of plan.steps) step.apply(sql);
+  sql.exec(
+    "INSERT INTO _meta (schema_version, self_locator) VALUES (?, ?)",
+    plan.targetVersion,
+    selfLocator,
+  );
+}
+
+/** Whether the initialisation branch has already run on this object. */
+export function isInitialized(sql: SqlStorage): boolean {
+  return readMeta(sql) !== null;
+}
+
+/**
  * The schema-version gate that runs at the head of every RPC entry and of
  * `alarm()`.
+ *
+ * **Two branches, and they commit differently.** The migration branch
+ * commits each step in a transaction of its own, here. The initialisation
+ * branch is {@link applyInitialSchema}, which this function merely wraps
+ * for the classes allowed to initialise through it — the one path that
+ * initialises a User Data DO instead calls it inside its own unit of work.
  *
  * **Synchronous throughout, with not one `await`.** `blockConcurrencyWhile`
  * is unusable here (it resets the DO after 30 seconds, and a DO grown to
@@ -71,16 +117,8 @@ export function runMigrationGate(
       );
     }
     input.storage.transactionSync(() => {
-      for (const step of input.plan.steps) step.apply(sql);
-      sql.exec(
-        "INSERT INTO _meta (schema_version, self_locator) VALUES (?, ?)",
-        input.plan.targetVersion,
-        input.selfLocator,
-      );
+      applyInitialSchema(sql, input.plan, input.selfLocator);
     });
-    // Job seeds are deliberately not run on this branch: a DO that has
-    // just been created holds no rows for `reindex` / `migrate-bulk` to
-    // walk, so seeding them would enqueue guaranteed no-ops.
     return { schemaVersion: input.plan.targetVersion, seededJobs: false };
   }
 

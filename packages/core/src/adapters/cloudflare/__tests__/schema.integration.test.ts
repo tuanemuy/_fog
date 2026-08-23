@@ -1,5 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { readSchemaVersion } from "../migrationGate";
+import { IDENTITY_DIRECTORY_TABLES } from "../schema/identityDirectory";
+import { USER_DATA_TABLES } from "../schema/userData";
 import {
   initialiseBucket,
   initialiseUserData,
@@ -39,25 +42,33 @@ function columnCount(storage: DurableObjectStorage, table: string): number {
     .toArray().length;
 }
 
-// Schema v1 is stated in counts — four tables, three indexes per
-// asynchronous-work table, eleven / thirteen / seven / two columns — so
-// the counts are measured rather than left to review. The six indexes are
-// also the premise of the Alarm's four-way minimum: each of its four
-// statements is a seek only because they exist.
+// Schema v1 is stated in counts, so the counts are measured rather than
+// left to review — nothing in the type system or the linter notices a
+// table that stopped being created, and **that v1 is still v1** is the
+// rule this file pins hardest: until the first production deployment,
+// every slice extends v1 in place and `schema_version` stays at 1.
+//
+// The three indexes per asynchronous-work table are also the premise of
+// the Alarm's four-way minimum: each of its four statements is a seek
+// only because they exist.
 describe("User Data DO schema v1", () => {
-  it("creates exactly the four tables and six indexes, with the declared column counts", async () => {
+  it("creates exactly the seven tables and seven indexes, with the declared column counts", async () => {
     const userId = nextUserId();
     const stub = await initialiseUserData(userId);
 
     await runInDurableObject(stub, (_instance, state) => {
       expect(tablesOf(state.storage)).toEqual([
         "_meta",
+        "account",
+        "credential_locators",
         "jobs",
         "operations",
         "outbox_events",
+        "user_settings",
       ]);
 
       expect(indexesOf(state.storage)).toEqual([
+        "cl_hmac_uq",
         "jobs_completed_idx",
         "jobs_lease_idx",
         "jobs_runnable_idx",
@@ -66,6 +77,9 @@ describe("User Data DO schema v1", () => {
         "outbox_runnable_idx",
       ]);
 
+      expect(columnCount(state.storage, "account")).toBe(8);
+      expect(columnCount(state.storage, "user_settings")).toBe(4);
+      expect(columnCount(state.storage, "credential_locators")).toBe(11);
       expect(columnCount(state.storage, "jobs")).toBe(11);
       expect(columnCount(state.storage, "outbox_events")).toBe(13);
       expect(columnCount(state.storage, "operations")).toBe(7);
@@ -110,22 +124,72 @@ describe("User Data DO schema v1", () => {
 });
 
 describe("Identity Directory DO schema v1", () => {
-  // No business table at all in v1: the window and token tables are #12
-  // and `credential_mappings` is #64. `operations` is never here — it
+  // One business table in v1: the window and token tables are #12 and
+  // `rotation_checkpoints` is #67. `operations` is never here — it
   // exists only in the User Data DO.
-  it("creates exactly the three tables and six indexes", async () => {
+  it("creates exactly the four tables and nine indexes", async () => {
     const locator = nextBucket();
     const stub = await initialiseBucket(locator);
 
     await runInDurableObject(stub, (_instance, state) => {
       expect(tablesOf(state.storage)).toEqual([
         "_meta",
+        "credential_mappings",
         "jobs",
         "outbox_events",
       ]);
-      expect(indexesOf(state.storage)).toHaveLength(6);
+      expect(indexesOf(state.storage)).toEqual([
+        "cm_credential_id_uq",
+        "cm_reservation_idx",
+        "cm_user_idx",
+        "jobs_completed_idx",
+        "jobs_lease_idx",
+        "jobs_runnable_idx",
+        "outbox_completed_idx",
+        "outbox_lease_idx",
+        "outbox_runnable_idx",
+      ]);
+      expect(columnCount(state.storage, "credential_mappings")).toBe(25);
       expect(columnCount(state.storage, "jobs")).toBe(11);
       expect(columnCount(state.storage, "outbox_events")).toBe(13);
+    });
+  });
+
+  // The version is what the fail-closed gate compares against, and
+  // nothing else in the repository would catch it moving.
+  it("still reports schema version 1 after the tables were added in place", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ schema_version: number }>("SELECT schema_version FROM _meta")
+        .toArray();
+      expect(rows[0]?.schema_version).toBe(1);
+    });
+  });
+});
+
+// Two things that are stated in code and enforced by nothing: the exported
+// roster of tables, which a slice adding a table can forget to extend, and
+// that the version the gate reads back is still 1. Until the first
+// production deployment every slice extends v1 in place — a `2` here means
+// a DO on the older build has already gone silent.
+describe("the declared roster and the version the gate reads", () => {
+  it("names exactly the tables the User Data plan creates, at version 1", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(tablesOf(state.storage)).toEqual([...USER_DATA_TABLES]);
+      expect(readSchemaVersion(state.storage.sql)).toBe(1);
+    });
+  });
+
+  it("names exactly the tables the Identity Directory plan creates, at version 1", async () => {
+    const stub = await initialiseBucket(nextBucket());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(tablesOf(state.storage)).toEqual([...IDENTITY_DIRECTORY_TABLES]);
+      expect(readSchemaVersion(state.storage.sql)).toBe(1);
     });
   });
 });

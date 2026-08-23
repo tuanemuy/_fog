@@ -1,13 +1,14 @@
-import { User } from "@repo/core/domain/identity/entity";
 import type { PasswordHasher } from "@repo/core/domain/identity/ports/passwordHasher";
 import {
   Email,
-  type PasswordHash,
+  PasswordHash,
   PlainPassword,
 } from "@repo/core/domain/identity/valueObject";
 import { ValidationError } from "../errors";
 import type { Logger } from "../ports/logger";
 import type { ServiceArgs } from "../types";
+import type { CredentialMappingView, RecordAttemptOutcomeInput } from "./rpc";
+import type { IdentityTuning } from "./tuning";
 
 export type LoginWithPasswordInput = {
   email: string;
@@ -109,21 +110,115 @@ async function burnVerificationTime(
 }
 
 /**
+ * How many failures the counter effectively stands at right now.
+ *
+ * **Abuse rule (ii), the decay.** The counter is per credential rather
+ * than per origin, so an attacker who knows an address can keep it failing
+ * — and without a decay the owner would never reach the reset that only a
+ * success grants. One failure is forgiven for every
+ * `loginAttemptDecayMs` that has passed since the moment the row last said
+ * an attempt was allowed, which for a failure below the lockout threshold
+ * is the moment of that failure itself.
+ */
+export function effectiveFailedAttempts(
+  mapping: CredentialMappingView,
+  nowMs: number,
+  tuning: IdentityTuning,
+): number {
+  if (mapping.nextAttemptAllowedAtMs === null) return mapping.failedAttempts;
+  const quietMs = Math.max(0, nowMs - mapping.nextAttemptAllowedAtMs);
+  const forgiven = Math.floor(quietMs / tuning.loginAttemptDecayMs);
+  return Math.max(0, mapping.failedAttempts - forgiven);
+}
+
+/**
+ * What one failed verification does to the counters.
+ *
+ * **Abuse rule (i), the ceiling.** The wait doubles past the threshold and
+ * then stops growing, so the backoff cannot be pushed out indefinitely.
+ * A failure at or below the threshold still writes a timestamp — `now`,
+ * which allows the next attempt immediately — because that timestamp is
+ * what the decay above measures from.
+ */
+export function failureOutcome(
+  mapping: CredentialMappingView,
+  nowMs: number,
+  tuning: IdentityTuning,
+): RecordAttemptOutcomeInput["outcome"] {
+  const failedAttempts = effectiveFailedAttempts(mapping, nowMs, tuning) + 1;
+  const overThreshold = failedAttempts - tuning.loginLockoutThreshold;
+  const waitMs =
+    overThreshold <= 0
+      ? 0
+      : Math.min(
+          tuning.loginLockoutBaseMs * 2 ** (overThreshold - 1),
+          tuning.loginLockoutMaxMs,
+        );
+  return {
+    outcome: "failure",
+    failedAttempts,
+    nextAttemptAllowedAtMs: nowMs + waitMs,
+  };
+}
+
+/** A row that can actually be verified against, with its settled owner. */
+type VerifiableRow = Readonly<{ userId: string; verifier: string }>;
+
+/**
+ * Whether the row can be verified against at all.
+ *
+ * Three states answer no, and they are the whole of them: a reservation
+ * that never settled on a user, a replacement procedure in flight — during
+ * which neither the old material nor the new one matches, by design — and
+ * no verifier at all, which is an SSO-only account's email credential.
+ */
+function verifiableRow(
+  mapping: CredentialMappingView,
+  passwordVerifier: string | null,
+): VerifiableRow | null {
+  if (mapping.userId === null) return null;
+  if (mapping.changeState !== null) return null;
+  if (passwordVerifier === null) return null;
+  return { userId: mapping.userId, verifier: passwordVerifier };
+}
+
+/**
  * Authenticates a password account.
  *
  * Every way this can fail — malformed email, password outside the length
- * bounds, unknown address, an SSO-only account, a wrong password —
- * produces the identical `ValidationError("INVALID_CREDENTIALS")`. That
- * uniformity is the feature: any difference in code, message or field
- * would let an attacker probe which addresses are registered and how.
- * Note this includes value-object failures, which everywhere else in the
- * codebase surface as `BusinessRuleError`.
+ * bounds, unknown address, an SSO-only account, a change in flight, a
+ * lockout still in force, a wrong password, a credential that no longer
+ * reaches the account — produces the identical
+ * `ValidationError("INVALID_CREDENTIALS")`. That uniformity is the
+ * feature: any difference in code, message or field would let an attacker
+ * probe which addresses are registered and how. Note this includes
+ * value-object failures, which everywhere else in the codebase surface as
+ * `BusinessRuleError`.
  *
- * Response time is levelled the same way: an address with no password
- * account still pays for one key derivation
+ * Response time is levelled the same way: every path that cannot verify
+ * against real material still pays for one key derivation
  * ({@link burnVerificationTime}), so the wall clock does not disclose what
  * the answer refuses to. The malformed-input path is exempt — it never
  * reaches storage and reveals only what the caller already typed.
+ *
+ * **The levelling has one stated residue.** A wrong password reports its
+ * failure, and an address nobody registered has no row to report against,
+ * so the first pays for one extra Durable Object round trip. It cannot be
+ * equalised by reporting on the miss — there is nothing to report on — and
+ * it is a round trip against a key derivation, two orders of magnitude
+ * apart. Widen that gap (a slower report, a cheaper hasher) and the
+ * equalisation has to be reconsidered.
+ *
+ * **The reachability check is the authority, not the directory row.** A
+ * correct password against a credential whose locator is missing, or whose
+ * version disagrees, does not sign anyone in: those are the halves of a
+ * half-applied change, and letting either through is what would leave an
+ * account reachable with two passwords at once.
+ *
+ * **Abuse rule (iii) is held by not calling.** A verification refused
+ * because the lockout was still in force reports nothing at all — the
+ * store has no "ignore this while locked out" branch, because a branch
+ * there would let a caller advance the counter without knowing the rule.
  */
 export async function loginWithPassword({
   container,
@@ -138,10 +233,11 @@ export async function loginWithPassword({
     throw invalidCredentials();
   }
 
-  const found = await container.unitOfWorkProvider.run(({ userRepository }) =>
-    userRepository.findByEmail(email),
-  );
-  if (!found) {
+  const nowMs = container.clock.now().getTime();
+  const gateway = container.identityGateway;
+  const found = await gateway.findEmailCredentialForLogin(email);
+
+  if (found === null) {
     await burnVerificationTime(
       container.passwordHasher,
       plainPassword,
@@ -150,8 +246,16 @@ export async function loginWithPassword({
     throw invalidCredentials();
   }
 
-  const user = found.entity;
-  if (!User.isPasswordUser(user)) {
+  const { coordinate, materials } = found;
+  const mapping = materials.mapping;
+  const lockedOut =
+    mapping.nextAttemptAllowedAtMs !== null &&
+    nowMs < mapping.nextAttemptAllowedAtMs;
+  const row = lockedOut
+    ? null
+    : verifiableRow(mapping, materials.passwordVerifier);
+
+  if (row === null) {
     await burnVerificationTime(
       container.passwordHasher,
       plainPassword,
@@ -162,9 +266,36 @@ export async function loginWithPassword({
 
   const matches = await container.passwordHasher.verify(
     plainPassword,
-    user.passwordHash,
+    PasswordHash.create(row.verifier),
   );
-  if (!matches) throw invalidCredentials();
+  if (!matches) {
+    await gateway.recordAttemptOutcome({
+      coordinate,
+      outcome: failureOutcome(mapping, nowMs, container.identityTuning),
+    });
+    throw invalidCredentials();
+  }
 
-  return { userId: user.id };
+  const locator = await gateway.findCredentialLocator(
+    row.userId,
+    mapping.credentialId,
+  );
+  // By `credentialId` alone: while a routing key rotates one credential
+  // holds a row per generation, and requiring a particular one would
+  // refuse a login the rotation is meant to be invisible to.
+  if (
+    locator === null ||
+    locator.credentialVersion !== mapping.credentialVersion
+  ) {
+    throw invalidCredentials();
+  }
+
+  // Reported once the login has actually succeeded, so a correct password
+  // against an unreachable credential does not clear a lockout.
+  await gateway.recordAttemptOutcome({
+    coordinate,
+    outcome: { outcome: "success" },
+  });
+
+  return { userId: row.userId };
 }

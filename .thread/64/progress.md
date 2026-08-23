@@ -1,0 +1,64 @@
+# 残存課題 — Issue #64: クレデンシャル基盤・ログイン到達性検査
+
+steps.md の22ステップはすべて実装済み（`pnpm typecheck` / `pnpm lint` / `pnpm format:check` / `pnpm test` はクリーン。unit 934 / integration 191 / failed 0）。ここに記録するのは、実装できなかったものではなく、**この Issue のスコープ内では閉じられないと判明した限界**である。
+
+## 1. 鍵ローテーションの限界（#44 へ）
+
+### 1-1. 鍵コミットメントの照合が実装に無い
+
+`spec/rotation/index.md` は鍵コミットメント（state Worker 側の `{ role, generation, keyDigest, bucketCount }`）と bucket 側の4点照合を「初期デプロイ（単一世代）から必須の常設変数」と断定しているが、**実装に state Worker 側のコミットメント変数も照合も無い**。
+
+- **影響**: 写像鍵・メール暗号鍵を取り違えたままデプロイしても、起動時に検出されない。単一世代のあいだは「取り違えた鍵で書いて取り違えた鍵で読む」ので動いてしまい、正しい鍵に戻した時点で既存データが読めなくなる
+- **なぜ本 Issue で閉じないか**: 照合は `bucketCount` と `keyDigest` の一致を見るもので、鍵世代の管理（#44）と一体の設計になる。単独で足すとコミットメントの持ち方だけ先に固定してしまう
+- **記録先**: CLAUDE.md の「コードが規則に追いついていない穴は docs に記録せず issue tracker で追う」に従い、`spec/` には書いていない。**Phase 5 で Issue に起票する**
+
+### 1-2. 2世代 lookup の再プローブが無い
+
+`spec/database/index.md` L725 の「両世代とも外れたら active を1回再プローブ」が実装に無い。active 1世代のみの最小形（ADR-002）では退化するので現時点で無害。
+
+- **影響**: `TC-keyRotation-035` / `-036` / `-040` は依然として実行不能
+- **検証できたこと**: `TC-loginWithPassword-017` が確かめられるのは「到達性検査が `generation` を見ない」ことまで。実際の2世代 lookup は検証していない
+
+## 2. 呼び出し元が0件のまま残る実装
+
+契約と実装は spec どおり置いたが、**本 Issue には呼び出し元が無い**もの。テストで確かめられるのは CAS 述語の効き方（0行 / 1行）までで、規則そのものは実際の呼び出し元が付いて初めて検証できる。
+
+| 実装 | 呼び出し元が付く先 |
+|---|---|
+| 写像側の書き込み6操作のうち4本（`cancelReservation` / `beginCredentialChange` / `promoteVerifier` / `deleteMapping`） | #12（リセット）/ #74（後始末） |
+| `AccountStore` 5メソッドのうち3本（`advanceResetVersion` / `initializeCallerBinding` / `beginDeletion`） | #12 / #74 / 退会 saga |
+| `User.addCredential` / `removeCredential` と `LastCredentialRemoval` 不変条件 | #12 / #74（**本 Issue では未実装**） |
+| `credential_mappings.saga_committed` の書き手 | #74（掃除） |
+
+## 3. リセットトークンの同時削除が no-op
+
+`cancelReservation` / `deleteMapping` / `beginCredentialChange` は、同一トランザクションで `password_reset_tokens` 行を削除・無効化する規則を持つ（ADR-003）。**その表は #12 のスコープなので存在せず、削除は no-op になる。**
+
+- **適用した回避策**: 限界を各操作の JSDoc に明記した
+- **影響範囲**: #12 が表を足した時点で削除が実際に効き始める。それまでリセットトークンの寿命は予約のライフサイクルと連動しない
+
+## 4. ログインのタイミング等化に残差がある
+
+未登録側と誤パスワード側は同じダミー材料経路を通すが、**失敗の報告（`recordAttemptOutcome`）のぶん、誤パスワード側だけ DO 往復が1回多い。**
+
+- **報告の線引き**: 成功は到達性検査通過後、失敗は**実材料への照合が外れたときだけ**。ダミー材料へ倒れた4経路（未登録 / 検証材料なし / `change_state` 非 NULL / 制限中）は一切報告しない。この線引き自体は「報告の有無から登録の有無が漏れない」ために必要
+- **適用した回避策**: 限界を `loginWithPassword` の JSDoc に明記した
+- **影響**: 往復1回ぶんの時間差が観測できる環境では、登録の有無を推測する材料になりうる。ネットワーク越しの観測で有意になるかは未測定
+
+## 5. テストで固定できていない枝
+
+- **`TC-loginWithPassword-010` のドライバ障害側が未検証。** DO の SQLite でテーブル単位の障害を注入するには他スイートと共有する bucket のテーブル名を変える必要があり不安定なため、行レベルのドリフト（`credential_id` を空文字に）で `SystemError(DATA_INTEGRITY_ERROR)` を固定した。「ドライバ障害 → `SystemError(DatabaseError)`」の側は未検証のまま
+- **Identity Directory bucket はスイート間で共有される**（bucket はアドレスの関数、全16個）。ヘルパーはモジュールロードごとのプレフィックス付きアドレスで衝突を避けているが、**bucket 内の全行を対象にする SQL をテストに書くと将来割れる。** 行を触るときは必ず `credential_id` で絞ること
+
+## 6. 本 Issue で解消しなかった既存の乱れ
+
+- **`adapters/d1/pendingBatch.ts` と `repositories/helpers.ts` の `isOccGuardViolation` が呼び出し元0件になった。** `occGuard.integration.test.ts` が同じ仕掛けを pin しているので残置した。**D1 アダプター全体の撤去は本 Issue の範囲外**（ステップ15 が消したのはレガシー UoW と `UserRepository` まで）
+- **`registerOrLoginWithSso` は `findBySsoIdentity` の事前検証のまま。** `registerWithPassword` 側だけ「予約の獲得で判定する」形に変わっており、SSO 側は #12 のスコープなので揃えていない
+- **`IdentityTuning` に台帳 ID が無い**（ADR-018）。運用値は既存台帳でも「読む側の行が持つ」扱いなので規則どおりだが、次のスライスのチェックリストには載らない
+
+## 7. 運用手順の穴（#38 へ）
+
+**ローカル DO 状態の破棄手順が README にも `docs/` にも書かれていない。** 本 Issue は `targetVersion` を上げずに schema v1 の DDL を拡張した（ADR-005）ので、既存の `apps/web/.wrangler/state` を持ったまま起動すると新表の無い DO に当たる。破棄には `rm -rf apps/web/.wrangler/state` が要る。
+
+- **現在の記録先**: `.thread/64/testing.md` の「確認環境」だけが持っている
+- **あるべき記録先**: #38 の runbook

@@ -1,0 +1,195 @@
+import { runInDurableObject } from "cloudflare:test";
+import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
+import type { CredentialLocator } from "@repo/core/domain/identity/ports/credentialLocatorStore";
+import { CredentialId } from "@repo/core/domain/identity/valueObject";
+import { describe, expect, it } from "vitest";
+import {
+  initialiseUserData,
+  nextUserId,
+  seamOf,
+  type UnitOfWorkSeam,
+} from "../../__tests__/helpers";
+import { encodeMapping } from "../../crypto/locatorDerivation";
+
+const CREDENTIAL_ID = CredentialId.create("cred-1");
+
+function mapping(generation: number, hmac = "a".repeat(64)): string {
+  return encodeMapping({
+    kind: "email",
+    hmac,
+    generation,
+    bucketIndex: 3,
+  });
+}
+
+function locator(
+  generation: number,
+  overrides: Partial<CredentialLocator> = {},
+): CredentialLocator {
+  return {
+    credentialId: CREDENTIAL_ID,
+    kind: "email",
+    mapping: mapping(generation),
+    credentialVersion: 0,
+    usableForLogin: true,
+    label: "",
+    ...overrides,
+  };
+}
+
+type VersionRow = Readonly<{
+  generation: number;
+  credential_version: number;
+  usable_for_login: number;
+  label: string;
+}>;
+
+function rowsOf(storage: DurableObjectStorage): VersionRow[] {
+  return storage.sql
+    .exec<VersionRow>(
+      `SELECT generation, credential_version, usable_for_login, label
+       FROM credential_locators ORDER BY generation ASC`,
+    )
+    .toArray();
+}
+
+async function inStore(
+  fn: (
+    seam: UnitOfWorkSeam<UserDataUnitOfWorkContext>,
+    storage: DurableObjectStorage,
+  ) => Promise<void>,
+): Promise<void> {
+  const stub = await initialiseUserData(nextUserId());
+  await runInDurableObject(stub, async (instance, state) => {
+    await fn(seamOf<UserDataUnitOfWorkContext>(instance), state.storage);
+  });
+}
+
+// `record`'s monotonic rule is what keeps all generations of one
+// credential on a single version. Without it the generations diverge,
+// `advanceCredentialVersion` stops having one answer to return, and
+// login's version check turns into whatever the implementation happens to
+// read first.
+describe("CredentialLocatorStore.record — the monotonic rule", () => {
+  it("takes the highest value held by any row of the credential, not just the row being written", async () => {
+    await inStore(async (seam, storage) => {
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(locator(1, { credentialVersion: 5 })),
+      );
+
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(locator(1, { credentialVersion: 2 })),
+      );
+
+      expect(rowsOf(storage).map((row) => row.credential_version)).toEqual([5]);
+    });
+  });
+
+  // The rule applies to creating a row as much as to updating one: a
+  // second generation recorded at a stale version is exactly what a
+  // rotation landing after a change would write.
+  it("applies to a row it is creating, not only to one it is updating", async () => {
+    await inStore(async (seam, storage) => {
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(locator(1, { credentialVersion: 5 })),
+      );
+
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(locator(2, { credentialVersion: 0 })),
+      );
+
+      expect(rowsOf(storage)).toEqual([
+        {
+          generation: 1,
+          credential_version: 5,
+          usable_for_login: 1,
+          label: "",
+        },
+        {
+          generation: 2,
+          credential_version: 5,
+          usable_for_login: 1,
+          label: "",
+        },
+      ]);
+    });
+  });
+
+  // A record that quietly does nothing because the row exists locks the
+  // user out at the next reachability check.
+  it("is never a no-op on an existing row", async () => {
+    await inStore(async (seam, storage) => {
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(locator(1)),
+      );
+
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(
+          locator(1, { usableForLogin: false, label: "google" }),
+        ),
+      );
+
+      expect(rowsOf(storage)).toEqual([
+        {
+          generation: 1,
+          credential_version: 0,
+          usable_for_login: 0,
+          label: "google",
+        },
+      ]);
+    });
+  });
+});
+
+describe("CredentialLocatorStore — generation-independent identity", () => {
+  it("advances every generation of the credential and answers with the value after the advance", async () => {
+    await inStore(async (seam, storage) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.credentialLocatorStore.record(locator(1, { credentialVersion: 3 }));
+        ctx.credentialLocatorStore.record(locator(2));
+      });
+
+      const advanced = await seam.runUnitOfWork<number>((ctx) =>
+        ctx.credentialLocatorStore.advanceCredentialVersion(CREDENTIAL_ID),
+      );
+
+      expect(advanced).toBe(4);
+      expect(rowsOf(storage).map((row) => row.credential_version)).toEqual([
+        4, 4,
+      ]);
+    });
+  });
+
+  it("resolves by credential identity whatever generation the row carries", async () => {
+    await inStore(async (seam) => {
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.record(locator(9)),
+      );
+
+      const found = await seam.runUnitOfWork<CredentialLocator | null>((ctx) =>
+        ctx.credentialLocatorStore.findByCredentialId(CREDENTIAL_ID),
+      );
+      expect(found?.credentialId).toBe(CREDENTIAL_ID);
+      expect(found?.mapping).toBe(mapping(9));
+    });
+  });
+
+  it("removes every generation, and treats an absent credential as success", async () => {
+    await inStore(async (seam, storage) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.credentialLocatorStore.record(locator(1));
+        ctx.credentialLocatorStore.record(locator(2));
+      });
+      expect(rowsOf(storage)).toHaveLength(2);
+
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.deleteByCredentialId(CREDENTIAL_ID),
+      );
+      await seam.runUnitOfWork((ctx) =>
+        ctx.credentialLocatorStore.deleteByCredentialId(CREDENTIAL_ID),
+      );
+
+      expect(rowsOf(storage)).toHaveLength(0);
+    });
+  });
+});

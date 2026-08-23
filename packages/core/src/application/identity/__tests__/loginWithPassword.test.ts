@@ -1,10 +1,12 @@
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { SystemClock } from "@repo/core/application/ports/clock";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
-import type { UserRepository } from "@repo/core/domain/identity/ports/userRepository";
 import { describe, expect, it, vi } from "vitest";
 import { content } from "../../../config";
-import { FakeLogger } from "../../__tests__/fakes";
+import { FakeLogger, trippingIdentityGateway } from "../../__tests__/fakes";
+import { effectiveFailedAttempts, failureOutcome } from "../loginWithPassword";
+import type { CredentialMappingView } from "../rpc";
+import { createIdentityTuning } from "../tuning";
 
 type LoginWithPassword =
   typeof import("../loginWithPassword").loginWithPassword;
@@ -31,16 +33,15 @@ async function freshLogin(): Promise<LoginWithPassword> {
   return (await import("../loginWithPassword")).loginWithPassword;
 }
 
-const absentUser: UserRepository = {
-  insert: async () => {
-    throw new Error("an unknown address must not insert");
+// An unknown address: the lookup misses, and nothing else on the gateway
+// may be reached — a login that wrote anything for an address nobody
+// registered would be an enumeration oracle of its own.
+const absentCredential = trippingIdentityGateway(
+  (name) => {
+    throw new Error(`an unknown address must not reach ${name}`);
   },
-  save: async () => {
-    throw new Error("an unknown address must not save");
-  },
-  findById: async () => null,
-  findByEmail: async () => null,
-};
+  { findEmailCredentialForLogin: async () => null },
+);
 
 function container(
   logger: FakeLogger,
@@ -48,12 +49,8 @@ function container(
 ): RequestContainer {
   return {
     config: { ...content, appUrl: "http://localhost:3000" },
-    unitOfWorkProvider: {
-      run: (fn) =>
-        fn({
-          userRepository: absentUser,
-        }),
-    },
+    identityGateway: absentCredential,
+    identityTuning: createIdentityTuning(),
     passwordHasher: {
       hash: async () => {
         throw new Error("login must not hash");
@@ -157,5 +154,148 @@ describe("burnVerificationTime's unreadable-dummy warning", () => {
     }).catch(() => undefined);
 
     expect(logger.entries).toEqual([]);
+  });
+});
+
+const TUNING = createIdentityTuning();
+const NOW_MS = 1_700_000_000_000;
+
+function mappingView(
+  overrides: Partial<CredentialMappingView> = {},
+): CredentialMappingView {
+  return {
+    credentialId: "cred-1",
+    userId: "user-1",
+    kind: "email",
+    usableForLogin: true,
+    credentialVersion: 0,
+    changeState: null,
+    changeOrigin: null,
+    failedAttempts: 0,
+    nextAttemptAllowedAtMs: null,
+    ...overrides,
+  };
+}
+
+// Abuse rule (ii). The counter is per credential rather than per origin,
+// so an attacker who knows an address can keep it failing — and without a
+// decay the owner would never reach the reset that only a success grants.
+describe("effectiveFailedAttempts (TC-loginWithPassword-015)", () => {
+  it("forgives nothing until a whole span has passed", () => {
+    const mapping = mappingView({
+      failedAttempts: 4,
+      nextAttemptAllowedAtMs: NOW_MS - TUNING.loginAttemptDecayMs + 1,
+    });
+
+    expect(effectiveFailedAttempts(mapping, NOW_MS, TUNING)).toBe(4);
+  });
+
+  it("forgives one failure per span since the row last allowed an attempt", () => {
+    const mapping = mappingView({
+      failedAttempts: 4,
+      nextAttemptAllowedAtMs: NOW_MS - TUNING.loginAttemptDecayMs * 2,
+    });
+
+    expect(effectiveFailedAttempts(mapping, NOW_MS, TUNING)).toBe(2);
+  });
+
+  it("floors at zero rather than going negative", () => {
+    const mapping = mappingView({
+      failedAttempts: 2,
+      nextAttemptAllowedAtMs: NOW_MS - TUNING.loginAttemptDecayMs * 9,
+    });
+
+    expect(effectiveFailedAttempts(mapping, NOW_MS, TUNING)).toBe(0);
+  });
+
+  // The stated limit of measuring from `next_attempt_allowed_at`: a row
+  // that never recorded one does not decay. Harmless, because its counter
+  // is zero at the same time.
+  it("does not decay a row that has never recorded a timestamp", () => {
+    const mapping = mappingView({ failedAttempts: 3 });
+
+    expect(effectiveFailedAttempts(mapping, NOW_MS, TUNING)).toBe(3);
+  });
+});
+
+// Abuse rule (i). The wait doubles past the threshold and then stops
+// growing, so an attacker cannot push the owner's next chance out
+// indefinitely.
+describe("failureOutcome (TC-loginWithPassword-016)", () => {
+  it("advances the counter and leaves the next attempt immediate below the threshold", () => {
+    expect(failureOutcome(mappingView(), NOW_MS, TUNING)).toEqual({
+      outcome: "failure",
+      failedAttempts: 1,
+      nextAttemptAllowedAtMs: NOW_MS,
+    });
+  });
+
+  // The failure *at* the threshold still allows the next attempt at once,
+  // and still writes the timestamp — that write is what the decay above
+  // measures from.
+  it("still writes a timestamp for the failure that reaches the threshold", () => {
+    const mapping = mappingView({
+      failedAttempts: TUNING.loginLockoutThreshold - 1,
+      nextAttemptAllowedAtMs: NOW_MS,
+    });
+
+    expect(failureOutcome(mapping, NOW_MS, TUNING)).toEqual({
+      outcome: "failure",
+      failedAttempts: TUNING.loginLockoutThreshold,
+      nextAttemptAllowedAtMs: NOW_MS,
+    });
+  });
+
+  it("doubles the wait for each failure past the threshold", () => {
+    const first = failureOutcome(
+      mappingView({
+        failedAttempts: TUNING.loginLockoutThreshold,
+        nextAttemptAllowedAtMs: NOW_MS,
+      }),
+      NOW_MS,
+      TUNING,
+    );
+    const second = failureOutcome(
+      mappingView({
+        failedAttempts: TUNING.loginLockoutThreshold + 1,
+        nextAttemptAllowedAtMs: NOW_MS,
+      }),
+      NOW_MS,
+      TUNING,
+    );
+
+    expect(first.outcome === "failure" && first.nextAttemptAllowedAtMs).toBe(
+      NOW_MS + TUNING.loginLockoutBaseMs,
+    );
+    expect(second.outcome === "failure" && second.nextAttemptAllowedAtMs).toBe(
+      NOW_MS + TUNING.loginLockoutBaseMs * 2,
+    );
+  });
+
+  it("stops growing at the ceiling", () => {
+    const outcome = failureOutcome(
+      mappingView({ failedAttempts: 40, nextAttemptAllowedAtMs: NOW_MS }),
+      NOW_MS,
+      TUNING,
+    );
+
+    expect(
+      outcome.outcome === "failure" && outcome.nextAttemptAllowedAtMs,
+    ).toBe(NOW_MS + TUNING.loginLockoutMaxMs);
+  });
+
+  // The two rules compose: the failure is counted against the decayed
+  // value, not against whatever the row still stores.
+  it("counts against the decayed value rather than the stored one", () => {
+    const mapping = mappingView({
+      failedAttempts: TUNING.loginLockoutThreshold + 2,
+      nextAttemptAllowedAtMs: NOW_MS - TUNING.loginAttemptDecayMs * 3,
+    });
+
+    expect(failureOutcome(mapping, NOW_MS, TUNING)).toEqual({
+      outcome: "failure",
+      failedAttempts: TUNING.loginLockoutThreshold,
+      nextAttemptAllowedAtMs: NOW_MS,
+    });
   });
 });

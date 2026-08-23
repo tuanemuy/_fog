@@ -2,12 +2,35 @@ import type {
   RpcEnvelope,
   SendMailMaterials,
 } from "@repo/core/application/delivery/types";
-import { SystemError, SystemErrorCode } from "@repo/core/application/errors";
+import {
+  SystemError,
+  SystemErrorCode,
+  ValidationError,
+} from "@repo/core/application/errors";
 import type { IdentityDirectoryUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
+import type {
+  ActivateReservationInput,
+  CredentialCoordinateInput,
+  CredentialLoginMaterials,
+  CredentialMappingView,
+  RecordAttemptOutcomeInput,
+  ReserveCredentialInput,
+} from "@repo/core/application/identity/rpc";
 import { SystemClock } from "@repo/core/application/ports/clock";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
 import type { PasswordResetRequestedPayload } from "@repo/core/domain/identity/passwordResetRequested";
+import type {
+  CredentialCoordinate,
+  CredentialKind,
+  CredentialMapping,
+} from "@repo/core/domain/identity/ports/credentialMappingRepository";
+import { CredentialId, UserId } from "@repo/core/domain/identity/valueObject";
+import { openCanonical, sealCanonical } from "./crypto/canonicalCipher";
+import {
+  type EncryptionKeyring,
+  requireEmailEncryptionKeyring,
+} from "./crypto/keyring";
 import {
   AsyncWorkDurableObject,
   type StateWorkerEnv,
@@ -51,6 +74,8 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
   protected materialSource: ResetMailMaterialSource =
     EmptyResetMailMaterialSource;
 
+  private keyring: EncryptionKeyring | null = null;
+
   constructor(ctx: DurableObjectState, env: StateWorkerEnv) {
     super(ctx, env, {
       plan: IDENTITY_DIRECTORY_MIGRATION_PLAN,
@@ -67,6 +92,194 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
       this.config.clock,
       this.config.idGenerator,
     );
+  }
+
+  /**
+   * The mail encryption keyring, built from the state Worker's secret.
+   *
+   * Read here rather than in a DI module because this key is one of the
+   * three that never leave the state Worker: there is no request-side
+   * container that could hold it, and the request Worker holding it would
+   * make a stored address readable to whatever reaches the routing key.
+   */
+  private encryptionKeyring(): EncryptionKeyring {
+    if (this.keyring === null) {
+      this.keyring = requireEmailEncryptionKeyring(
+        this.env.IDENTITY_MAIL_ENCRYPTION_KEY,
+      );
+    }
+    return this.keyring;
+  }
+
+  /**
+   * Phase 1b of a registration: takes the reservation that decides
+   * uniqueness.
+   *
+   * **Sealing happens here, before the transaction opens.** `crypto.subtle`
+   * is asynchronous throughout and `transactionSync` cannot await, so the
+   * order is fixed: seal at the entry, hand the three primitives into the
+   * unit of work. A fresh nonce is drawn on every call, including on a
+   * re-send that converges onto an existing row.
+   */
+  async reserveCredential(
+    input: ReserveCredentialInput,
+  ): Promise<RpcEnvelope<void>> {
+    return this.envelope(async () => {
+      const coordinate = toCoordinate(input.coordinate);
+      const sealedCanonical = await sealCanonical(
+        this.encryptionKeyring(),
+        {
+          kind: coordinate.kind,
+          credentialId: coordinate.credentialId,
+        },
+        requireText(input.canonical, "canonical"),
+      );
+      const candidateUserId = UserId.create(input.candidateUserId);
+      const callerToken = requireText(input.callerToken, "callerToken");
+      const operationId = requireText(input.operationId, "operationId");
+      const coordinatorRole =
+        input.coordinatorRole.role === "coordinator"
+          ? ({
+              role: "coordinator",
+              locators: input.coordinatorRole.locators.map(toCoordinate),
+            } as const)
+          : ({
+              role: "member",
+              coordinatorLocator: requireText(
+                input.coordinatorRole.coordinatorLocator,
+                "coordinatorLocator",
+              ),
+            } as const);
+
+      await this.runUnitOfWork((ctx) => {
+        ctx.credentialMappingWriter.reserveCredential({
+          coordinate,
+          operationId,
+          candidateUserId,
+          callerToken,
+          sealedCanonical,
+          passwordVerifier: input.passwordVerifier,
+          usableForLogin: input.usableForLogin,
+          reservedUntil: new Date(input.reservedUntilMs),
+          coordinatorRole,
+        });
+      });
+    });
+  }
+
+  /** Phase 3: promotes the reservation to a settled mapping. */
+  async activateReservation(
+    input: ActivateReservationInput,
+  ): Promise<RpcEnvelope<{ activated: boolean }>> {
+    return this.envelope(async () => {
+      const coordinate = toCoordinate(input.coordinate);
+      const userId = UserId.create(input.userId);
+      const operationId = requireText(input.operationId, "operationId");
+      const activated = await this.runUnitOfWork((ctx) =>
+        ctx.credentialMappingWriter.activateReservation({
+          coordinate,
+          operationId,
+          userId,
+          usableForLogin: input.usableForLogin,
+        }),
+      );
+      return { activated };
+    });
+  }
+
+  /**
+   * The login lookup — **the one entry that hands out a verifier**.
+   *
+   * It has to: the comparison is `PasswordHasher`'s, it must not occupy
+   * this single-threaded object for the length of a KDF, and it cannot run
+   * inside a transaction. So the material leaves as a primitive, is held
+   * for one verification, and is stored nowhere.
+   *
+   * A miss answers `null`. The caller does not shorten its own path on
+   * that answer — it runs the same comparison against dummy material, so
+   * whether an address is registered cannot be read off the timing.
+   */
+  async findCredentialForLogin(
+    kind: string,
+    mapping: string,
+  ): Promise<RpcEnvelope<CredentialLoginMaterials | null>> {
+    return this.envelope(async () => {
+      const credentialKind = credentialKindOf(kind);
+      const routing = requireText(mapping, "mapping");
+      const record = await this.runUnitOfWork((ctx) =>
+        ctx.credentialMappingReader.findByLocator(credentialKind, routing),
+      );
+      if (record === null) return null;
+      return {
+        mapping: toMappingView(record.mapping),
+        passwordVerifier: record.passwordVerifier,
+      } satisfies CredentialLoginMaterials;
+    });
+  }
+
+  /**
+   * The signed-in user's own address, decrypted **one row at a time**.
+   *
+   * Bound to the owning `userId`, so this cannot be turned into a way of
+   * reading somebody else's address, and deliberately not a batch entry:
+   * there is no path here that decrypts a set.
+   *
+   * The transaction reads the row and closes; decryption happens after it,
+   * because `crypto.subtle` cannot be awaited inside one. A row that
+   * cannot be read back answers `null` rather than raising — every failure
+   * means the same thing to the caller.
+   */
+  async readCanonicalForUser(
+    userId: string,
+    credentialId: string,
+  ): Promise<RpcEnvelope<{ canonical: string } | null>> {
+    return this.envelope(async () => {
+      const owner = UserId.create(userId);
+      const id = CredentialId.create(credentialId);
+      const record = await this.runUnitOfWork((ctx) =>
+        ctx.credentialMappingReader.findByCredentialId(id),
+      );
+      if (record === null || record.mapping.userId !== owner) return null;
+      const canonical = await openCanonical(
+        this.encryptionKeyring(),
+        {
+          kind: record.mapping.kind,
+          credentialId: record.mapping.credentialId,
+        },
+        record.sealedCanonical,
+      );
+      return canonical === null ? null : { canonical };
+    });
+  }
+
+  /**
+   * Reports how one verification went.
+   *
+   * Only the two outcomes that are allowed to move the counters reach
+   * here: a verification refused because the lockout was still in force
+   * reports nothing, which is the rule that keeps an attacker from
+   * renewing the lockout indefinitely.
+   */
+  async recordAttemptOutcome(
+    input: RecordAttemptOutcomeInput,
+  ): Promise<RpcEnvelope<void>> {
+    return this.envelope(async () => {
+      const coordinate = toCoordinate(input.coordinate);
+      const outcome =
+        input.outcome.outcome === "success"
+          ? ({ outcome: "success" } as const)
+          : ({
+              outcome: "failure",
+              failedAttempts: input.outcome.failedAttempts,
+              nextAttemptAllowedAt:
+                input.outcome.nextAttemptAllowedAtMs === null
+                  ? null
+                  : new Date(input.outcome.nextAttemptAllowedAtMs),
+            } as const);
+      await this.runUnitOfWork((ctx) => {
+        ctx.credentialAttemptRecorder.recordAttemptOutcome(coordinate, outcome);
+      });
+    });
   }
 
   /**
@@ -169,6 +382,45 @@ export class IdentityDirectoryDurableObject extends AsyncWorkDurableObject<Ident
       } satisfies SendMailMaterials;
     });
   }
+}
+
+// The value objects are rebuilt from the wire's primitives here, and that
+// reconstruction is the second of the two input-validation points — the
+// RPC hop itself is not a third one.
+function credentialKindOf(raw: string): CredentialKind {
+  if (raw !== "email" && raw !== "sso") {
+    throw new ValidationError("INVALID_RPC_INPUT", "Unknown credential kind");
+  }
+  return raw;
+}
+
+function requireText(raw: string, field: string): string {
+  if (typeof raw !== "string" || raw.length === 0) {
+    throw new ValidationError("INVALID_RPC_INPUT", `Missing ${field}`);
+  }
+  return raw;
+}
+
+function toCoordinate(input: CredentialCoordinateInput): CredentialCoordinate {
+  return {
+    credentialId: CredentialId.create(input.credentialId),
+    kind: credentialKindOf(input.kind),
+    mapping: requireText(input.mapping, "mapping"),
+  };
+}
+
+function toMappingView(mapping: CredentialMapping): CredentialMappingView {
+  return {
+    credentialId: mapping.credentialId,
+    userId: mapping.userId,
+    kind: mapping.kind,
+    usableForLogin: mapping.usableForLogin,
+    credentialVersion: mapping.credentialVersion,
+    changeState: mapping.changeState,
+    changeOrigin: mapping.changeOrigin,
+    failedAttempts: mapping.failedAttempts,
+    nextAttemptAllowedAtMs: mapping.nextAttemptAllowedAt?.getTime() ?? null,
+  };
 }
 
 // The key is taken from the domain payload type rather than written as a

@@ -2,6 +2,13 @@
 // here would let the two drift, and a secret that satisfies this check
 // but not the codec's would pass the brand and then fail at container
 // construction — outside the error middleware.
+import {
+  createMappingKeyring,
+  INITIAL_DIRECTORY_BUCKET_COUNT,
+  INITIAL_KEY_GENERATION,
+  type MappingKeyring,
+  MIN_KEYRING_SECRET_LENGTH,
+} from "@repo/core/adapters/cloudflare/crypto/keyring";
 import { MIN_SESSION_SECRET_LENGTH } from "@repo/core/adapters/webcrypto/hmacSessionCodec";
 
 /**
@@ -20,6 +27,12 @@ import { MIN_SESSION_SECRET_LENGTH } from "@repo/core/adapters/webcrypto/hmacSes
  */
 export type RequestSecrets = Readonly<{
   sessionSecret: SessionSecret;
+  /**
+   * The routing keyring, already built and validated. It is a keyring
+   * rather than a secret string for the same reason `sessionSecret` is
+   * branded: the only way to hold one is to have run the check.
+   */
+  directoryRoutingKeyring: MappingKeyring;
 }>;
 
 declare const sessionSecretBrand: unique symbol;
@@ -65,4 +78,40 @@ export function requireSessionSecret(
     );
   }
   return secret as SessionSecret;
+}
+
+/**
+ * Builds the mapping keyring the request Worker routes credentials with.
+ *
+ * **Ownership is the reason this lives on the request side.** The mapping
+ * key is what turns a canonical credential into the full-length value the
+ * Identity Directory bucket is chosen from, and bucket selection happens
+ * in the stub-selection adapter — before any Durable Object exists. It is
+ * deliberately not one of the three keys that stay inside a DO.
+ *
+ * **This is the minimal form: one active generation, no previous.** The
+ * shape is already the collection a rotation needs (see
+ * {@link createMappingKeyring}), but the machinery around it — the key
+ * commitment, the generation guard on reservations, the second probe —
+ * is not here, so the deployment cannot actually rotate this key yet.
+ *
+ * Like {@link requireSessionSecret}, the check runs while the request
+ * config is built and the message names only the variable.
+ */
+export function requireDirectoryRoutingKeyring(
+  secret: string | undefined,
+): MappingKeyring {
+  if (secret === undefined || secret.length < MIN_KEYRING_SECRET_LENGTH) {
+    throw new Error(
+      `DIRECTORY_ROUTING_SECRET is required on the request path and must be at least ${MIN_KEYRING_SECRET_LENGTH} characters`,
+    );
+  }
+  return createMappingKeyring([
+    {
+      role: "active",
+      generation: INITIAL_KEY_GENERATION,
+      key: secret,
+      bucketCount: INITIAL_DIRECTORY_BUCKET_COUNT,
+    },
+  ]);
 }

@@ -17,8 +17,19 @@
  * `verify` reports every rejection — tampered signature, expired token,
  * unparseable payload — as `null` rather than throwing. "This token is no
  * longer good" is an expected outcome of an ordinary request, not a fault.
+ *
+ * **The token carries the session generation it was issued under**, and
+ * `verify` hands it back. The codec does not judge it: expiry against the
+ * account's current generation is the caller's comparison, because the
+ * authority on that number is the user's own Durable Object and the codec
+ * reads no storage. Without the field there would be nothing to compare
+ * against, which is why it is part of the signed payload rather than of
+ * the caller's bookkeeping.
  */
 export interface SessionCodec {
-  issue(userId: string, now: Date): Promise<string>;
-  verify(token: string, now: Date): Promise<{ userId: string } | null>;
+  issue(userId: string, sessionEpoch: number, now: Date): Promise<string>;
+  verify(
+    token: string,
+    now: Date,
+  ): Promise<{ userId: string; sessionEpoch: number } | null>;
 }

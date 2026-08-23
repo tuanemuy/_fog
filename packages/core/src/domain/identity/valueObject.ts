@@ -9,6 +9,7 @@ const CLIENT_NAME_MAX_LENGTH = 100;
 const DEFAULT_TRASH_RETENTION_DAYS = 30;
 
 declare const userIdBrand: unique symbol;
+declare const credentialIdBrand: unique symbol;
 declare const emailBrand: unique symbol;
 declare const plainPasswordBrand: unique symbol;
 declare const passwordHashBrand: unique symbol;
@@ -31,6 +32,35 @@ export const UserId = {
       );
     }
     return trimmed as UserId;
+  },
+};
+
+/**
+ * Identity of a credential, stable across storage formats and key
+ * generations.
+ *
+ * That stability is the whole point: the mapping row is keyed by
+ * `(kind, hmac)`, which moves when the routing key rotates, and the
+ * ciphertext of the canonical value moves when the encryption key
+ * rotates. Anything that has to keep naming the *same* credential across
+ * those events — the reachability check at login, unlinking, a reset
+ * token's target — names it by this value instead.
+ *
+ * Minted by `IdGenerator`, never derived from the address or from a key,
+ * and safe to render on the settings screen: it is not PII.
+ */
+export type CredentialId = string & { readonly [credentialIdBrand]: true };
+
+export const CredentialId = {
+  create: (raw: string): CredentialId => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      throw new BusinessRuleError(
+        IdentityErrorCode.InvalidCredentialId,
+        "Invalid credential id",
+      );
+    }
+    return trimmed as CredentialId;
   },
 };
 

@@ -241,7 +241,7 @@ Key points:
 - the return value handed to the presentation layer is a DTO projected by a helper in `view.ts`. Type its fields as primitives, never branded VOs — brands widen to their primitive for free, so projection stays cast-free
 - there is intentionally no generic utility for OCC retry. `ConflictError("OPTIMISTIC_LOCK_FAILURE")` propagates straight to the caller
 
-The request-path identity usecases (`registerWithPassword` / `loginWithPassword` / `logout` / `getCurrentUser`) run on `LegacyUnitOfWorkProvider` instead — the transitional, asynchronous contract of the D1 `users` path (`packages/core/src/application/execution/legacyUnitOfWork.ts`, whose JSDoc states what that costs them). Read `registerWithPassword` for the `ServiceArgs<T>` shape and the "hash before the unit of work opens" rule; read the contract above for the shape new work takes.
+The request-path identity usecases (`registerWithPassword` / `loginWithPassword` / `logout` / `getCurrentUser`) open no unit of work of their own: their state lives in Durable Objects, so they call in through `IdentityGateway` (`packages/core/src/application/identity/gateway.ts`) and the unit of work runs on the far side of that call. Read `registerWithPassword` for the `ServiceArgs<T>` shape, the "hash before the unit of work opens" rule and the shape of a saga that spans two objects; read the contract above for what a usecase inside one object looks like.
 
 ### Container Wiring
 
@@ -258,7 +258,8 @@ export type SharedDeps = Readonly<{
 export type RequestContainer = SharedDeps &
   Readonly<{
     config: AppConfig;
-    unitOfWorkProvider: LegacyUnitOfWorkProvider;
+    identityGateway: IdentityGateway;
+    identityTuning: IdentityTuning;
     passwordHasher: PasswordHasher;
     sessionCodec: SessionCodec;
   }>;
@@ -275,7 +276,7 @@ export type QueueContainer = SharedDeps &
 ```ts
 export function createRequestContainer(
   config: RequestServerConfig,
-): RequestContainer { /* ...UoW + AppConfig + hasher + session codec... */ }
+): RequestContainer { /* ...gateway + tuning + AppConfig + hasher + codec... */ }
 
 export function createQueueContainer(env: ServerEnv): QueueContainer {
   /* ...tuning + DO bindings + mail provider... */
@@ -332,28 +333,30 @@ Adding an aggregate is two edits: one slot line on the context of the DO class t
 
 ### Repository (OCC implementation)
 
-The OCC write is a conditional `UPDATE` guarded on `id` **and** `version`, whose matched-row count is read back. `D1UserRepository.save` (`packages/core/src/adapters/d1/repositories/userRepository.ts`) is the shipped one; because D1 defers writes to a batch, the read-back is expressed as a conflict handler the buffer invokes when the `_occ_guard` CHECK aborts the batch:
+The OCC write is a conditional `UPDATE` guarded on `id` **and** `version`, whose matched-row count is read back. `createUserSettingsRepository` (`packages/core/src/adapters/cloudflare/stores/userSettingsRepository.ts`) is the shipped one; `user_settings` is single-row, so `version` alone conditions it and there is no `id` predicate to add:
 
 ```ts
-async save(user: User, expectedVersion: ExpectedVersion<User>): Promise<void> {
-  this.pending.addOcc(
-    this.db
-      .update(users)
-      .set(toUpdateValues(user))
-      .where(
-        and(eq(users.id, user.id), eq(users.version, expectedVersion as number)),
-      ),
-    () => {
-      // The message reaches the client as-is (`redactForClient` passes
-      // `conflict` through), so it must not carry the user id or the
-      // expected version.
-      throw new ConflictError(
-        "OPTIMISTIC_LOCK_FAILURE",
-        "Optimistic lock failure: the user was modified concurrently",
-      );
-    },
+save: (user, expectedVersion) => {
+  const matched = updateMatchedRow(
+    sql,
+    `UPDATE user_settings
+     SET trash_retention_days = ?, version = ?, updated_at = ?
+     WHERE version = ?`,
+    user.trashRetentionDays,
+    user.version,
+    now,
+    expectedVersion as number,
   );
-}
+  if (!matched) {
+    // The message reaches the client as-is (`redactForClient` passes
+    // `conflict` through), so it must not carry the user id or the
+    // expected version.
+    throw new ConflictError(
+      "OPTIMISTIC_LOCK_FAILURE",
+      "Optimistic lock failure: the user was modified concurrently",
+    );
+  }
+},
 ```
 
 Key points:
@@ -375,7 +378,7 @@ Key points:
 4. both registration points raise a re-arm flag, which `takeRearmRequest()` hands to the caller **after** `run` has returned; `setAlarm()` is asynchronous and cannot be issued from inside `transactionSync`
 5. when `transactionSync` throws, the flag is cleared again — the rows rolled back, so nothing should be woken for them
 
-The D1 provider (`packages/core/src/adapters/d1/unitOfWork.ts`) implements the transitional `LegacyUnitOfWorkProvider` instead: D1 has no interactive transaction, so writes accumulate on a `PendingBatch` and flush atomically through `db.batch()`, with an OCC mismatch aborting the batch via the `_occ_guard` CHECK constraint. Read-your-write inside one unit of work is unsupported by design.
+There is no second provider. The transitional D1 one went with the `users` table's last caller, so `UnitOfWorkProvider` — synchronous, `async`-rejecting — is now the only unit-of-work contract in the repository. What remains of the D1 adapter is the driver-error classification and the schema its integration tests pin.
 
 ### Durable Object entry points
 

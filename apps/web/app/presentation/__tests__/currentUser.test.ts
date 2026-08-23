@@ -1,5 +1,7 @@
+import { trippingIdentityGateway } from "@repo/core/application/__tests__/fakes";
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import type { RequestContainer } from "@repo/core/application/di/types";
+import { createIdentityTuning } from "@repo/core/application/identity/tuning";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
 import { content } from "@repo/core/config";
@@ -28,20 +30,35 @@ vi.mock("@tanstack/react-start/server", () => ({
 const USER_ID = "01950000-0000-7000-8000-000000000001";
 const NOW = new Date("2026-01-01T00:00:00.000Z");
 const TOKEN = "payload.signature";
+const SESSION_EPOCH = 2;
 
-type Verified = { userId: string } | null;
+type Verified = { userId: string; sessionEpoch: number } | null;
 
 let verifyCalls: ReadonlyArray<readonly [string, Date]>;
 
-function installContainer(verified: Verified): void {
+function installContainer(
+  verified: Verified,
+  accountEpoch: number | null = SESSION_EPOCH,
+): void {
   verifyCalls = [];
   const container = {
     config: { ...content, appUrl: "https://app.example" },
-    unitOfWorkProvider: {
-      run: async () => {
-        throw new Error("reading the session must not open a unit of work");
+    identityGateway: trippingIdentityGateway(
+      (name) => {
+        throw new Error(`reading the session must not reach ${name}`);
       },
-    },
+      {
+        readAccountState: async () =>
+          accountEpoch === null
+            ? null
+            : {
+                status: "active",
+                sessionEpoch: accountEpoch,
+                resetVersion: 0,
+              },
+      },
+    ),
+    identityTuning: createIdentityTuning(),
     passwordHasher: {
       hash: async () => {
         throw new Error("reading the session must not hash");
@@ -90,7 +107,7 @@ beforeEach(() => {
 describe("getCurrentUserId", () => {
   it("reads the session cookie and hands the token to the codec with the container clock", async () => {
     mocks.cookie = TOKEN;
-    installContainer({ userId: USER_ID });
+    installContainer({ userId: USER_ID, sessionEpoch: SESSION_EPOCH });
 
     const { getCurrentUserId } = await currentUser();
     await expect(getCurrentUserId()).resolves.toBe(USER_ID);
@@ -98,7 +115,7 @@ describe("getCurrentUserId", () => {
   });
 
   it("reports nobody when the request carries no session cookie", async () => {
-    installContainer({ userId: USER_ID });
+    installContainer({ userId: USER_ID, sessionEpoch: SESSION_EPOCH });
 
     const { getCurrentUserId } = await currentUser();
     await expect(getCurrentUserId()).resolves.toBeNull();
@@ -121,6 +138,93 @@ describe("getCurrentUserId", () => {
   });
 });
 
+// `advanceSessionEpoch` is what a password change, a completed reset, an
+// unlinked SSO credential and a withdrawal all reach for, and none of the
+// four has a caller in shipped code yet. Without this comparison the port
+// would be implemented and revoke nothing, so these tests are the only
+// thing holding the guarantee up.
+describe("the session generation check", () => {
+  it("accepts a token issued under the account's current generation", async () => {
+    mocks.cookie = TOKEN;
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      SESSION_EPOCH,
+    );
+
+    const { getCurrentUserId } = await currentUser();
+    await expect(getCurrentUserId()).resolves.toBe(USER_ID);
+  });
+
+  it("refuses a token issued before the generation advanced", async () => {
+    mocks.cookie = TOKEN;
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      SESSION_EPOCH + 1,
+    );
+
+    const { getCurrentUserId } = await currentUser();
+    await expect(getCurrentUserId()).resolves.toBeNull();
+  });
+
+  // Read on every request and never cached: a cache here is exactly a
+  // window in which a revoked session still works.
+  it("consults the account on every call rather than answering from the first one", async () => {
+    mocks.cookie = TOKEN;
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      SESSION_EPOCH,
+    );
+    const { getCurrentUserId } = await currentUser();
+    await expect(getCurrentUserId()).resolves.toBe(USER_ID);
+
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      SESSION_EPOCH + 1,
+    );
+    await expect(getCurrentUserId()).resolves.toBeNull();
+  });
+
+  // Saying *why* a token was refused tells an attacker whether the account
+  // exists and what has happened to it, so the three answers are one
+  // answer.
+  it("gives one indistinguishable answer to a refused signature, a stale generation and a missing account", async () => {
+    const { getCurrentUserId } = await currentUser();
+    const answers: Array<string | null> = [];
+
+    mocks.cookie = "tampered.token";
+    installContainer(null);
+    answers.push(await getCurrentUserId());
+
+    mocks.cookie = TOKEN;
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      SESSION_EPOCH + 3,
+    );
+    answers.push(await getCurrentUserId());
+
+    installContainer({ userId: USER_ID, sessionEpoch: SESSION_EPOCH }, null);
+    answers.push(await getCurrentUserId());
+
+    expect(answers).toEqual([null, null, null]);
+  });
+
+  it("turns a revoked session into the same redirect an expired one gets", async () => {
+    mocks.cookie = TOKEN;
+    installContainer(
+      { userId: USER_ID, sessionEpoch: SESSION_EPOCH },
+      SESSION_EPOCH + 1,
+    );
+
+    const caught = await captureRedirect();
+
+    expect(isRedirect(caught)).toBe(true);
+    expect(isRedirect(caught) && caught.options.to).toBe("/login");
+    expect(isRedirect(caught) && caught.options.search).toEqual({
+      redirect: "/settings",
+    });
+  });
+});
+
 describe("requireUserId", () => {
   // The header that keeps a logged-out back button from restoring a
   // protected screen is emitted here as belt-and-braces alongside
@@ -129,7 +233,7 @@ describe("requireUserId", () => {
   // reach the browser's history / heuristic caches; only this header can.
   it("marks an authenticated response as uncacheable", async () => {
     mocks.cookie = TOKEN;
-    installContainer({ userId: USER_ID });
+    installContainer({ userId: USER_ID, sessionEpoch: SESSION_EPOCH });
 
     const { requireUserId } = await currentUser();
     await expect(requireUserId()).resolves.toBe(USER_ID);

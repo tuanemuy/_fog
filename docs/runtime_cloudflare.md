@@ -442,6 +442,8 @@ That each index exists and is named as declared is pinned by `packages/core/src/
 
 | Index | Change | Re-arm assertion | Claim assertion |
 | ----- | ------ | ---------------- | --------------- |
+| `*_runnable_idx` | dropped from the DDL altogether | **red** (the runnable minimum falls to `*_completed_idx`: `SEARCH jobs USING INDEX jobs_completed_idx (status=?)`) | **red** (the same fallback) |
+| `*_runnable_idx` | renamed with its definition untouched, to `*_runnable_v2` | **red** (the plan is still a seek, but it names the new spelling: `SEARCH jobs USING COVERING INDEX jobs_runnable_v2 (status=?)`) | **red** (likewise, and with the same index constraints as before: `SEARCH jobs USING INDEX jobs_runnable_v2 (status=? AND next_run_at>? AND next_run_at<?)`) |
 | `*_runnable_idx` | reworked column list, to `(next_run_at, status)` | **red** | **red** |
 | `*_runnable_idx` | widened partial predicate, a further status added | **red** | **red** |
 | `*_runnable_idx` | narrowed to `status = 'pending'` | green (the runnable minimum spells that same term, so it stays satisfied) | **red** (`IN ('pending','<leased>')` stops being satisfied; falls to `*_completed_idx`) |
@@ -450,12 +452,13 @@ That each index exists and is named as declared is pinned by `packages/core/src/
 | `*_runnable_idx` | the re-arm's runnable minimum drops its redundant `IN` term, leaving `WHERE status = 'pending'` | **red** (nothing is left to satisfy the partial predicate syntactically; it falls to `*_completed_idx`) | green — the claim spells an `IN` term of its own |
 | `*_runnable_idx` | the claim `SELECT` drops its redundant `next_run_at IS NOT NULL` | green — the re-arm minima carry no such term | green — deliberate: that assertion matches `next_run_at<` — the due upper bound alone — rather than the full constraint list, so losing this harmless lower bound does not turn it red |
 | `*_runnable_idx` | the claim `SELECT` drops its due upper bound from the index constraint (`next_run_at <= ?` replaced by `attempt <= ?`) | green — the re-arm minima carry no due bound at all | **red** (the index name is still `*_runnable_idx` and the plan is still a `SEARCH`; what is gone is the `next_run_at<` term that assertion matches) |
+| `*_runnable_idx` | the claim `SELECT` puts the leased status back into a bind, `IN ('pending', ?)` | green — the re-arm minima are other statements and are parameterless | **red**, in whichever of two ways the edit is made: left as it stands the assertion dies on `Wrong number of parameter bindings for SQL query.` before reaching a single expectation, and given the third dummy value that silences it the plan falls to `*_completed_idx` and the index name no longer matches |
 | `*_lease_idx` | reworked column list, to `(lease_until, status)` | **red** | green — the claim never reads this index |
 | `*_lease_idx` | widened partial predicate, a further status added | **red** | green — the claim never reads this index |
 | `*_lease_idx` | an added term, e.g. `AND lease_until IS NOT NULL` | **red** (the leased minimum spells the predicate's only term) | green — the claim never reads this index |
 | `*_lease_idx` | a column appended, to `(status, lease_until, attempt)` | green | green — the claim's plan is unchanged, and the claim never reads this index |
 
-**Nine of the twelve rows above are red in one column or the other. The three that are green in both are the two appended-column rows and the claim's dropped `next_run_at IS NOT NULL`, and their cells say why.**
+**Twelve of the fifteen rows above are red in one column or the other. The three that are green in both are the two appended-column rows and the claim's dropped `next_run_at IS NOT NULL`, and their cells say why.**
 
 **Limits** — both assertions run against an empty DO with **no `sqlite_stat1`**, so the plan under gathered statistics is unmeasured, and the plan is SQLite's, hence dependent on the version workerd bundles.
 

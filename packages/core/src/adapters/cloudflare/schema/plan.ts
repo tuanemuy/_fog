@@ -90,16 +90,15 @@ export type MigrationPlan<
  * problem from the query side, in `alarmSchedule.ts`. That each index
  * exists under the name declared here is pinned by
  * `schema.integration.test.ts`, which compares the whole list of names. A
- * change that leaves the names and the count alone — a reworked column
- * list, or a widened partial predicate — costs the plan and not the
- * answer, so only an `EXPLAIN QUERY PLAN` assertion catches it. There are
- * **two**, covering different statements: `alarmSchedule.integration.test.ts`
+ * change that leaves the names and the count alone — a column list
+ * reworked to `(next_run_at, status)` or `(lease_until, status)`, or a
+ * partial predicate widened by a further status — costs the plan and not
+ * the answer, so only an `EXPLAIN QUERY PLAN` assertion catches it. There
+ * are **two**, covering different statements: `alarmSchedule.integration.test.ts`
  * for the Alarm's four re-arm minima, and `rowRunner.integration.test.ts`
  * for the claim `SELECT`.
  *
- * **Which of the two catches a *narrowed* partial predicate depends on how
- * the narrowing is spelled** (measured on the DO pool, identical for both
- * tables):
+ * Measured on the DO pool, identically for both tables:
  *
  *  - `*_runnable_idx` narrowed to `status = 'pending'` — the re-arm's
  *    runnable statement spells that same term out, so it stays

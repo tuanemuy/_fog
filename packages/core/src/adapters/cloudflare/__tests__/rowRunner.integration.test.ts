@@ -27,10 +27,10 @@ import { initialiseBucket, nextBucket } from "./helpers";
 // the same order, nothing throws, and the only visible difference is that
 // the seek stops being bounded by `next_run_at`.
 //
-// Asserting "no `SCAN`" cannot carry that on its own: the fallback to
-// `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
-// for the very plan this exists to reject. It is kept below as a
-// secondary condition only.
+// Asserting "no `SCAN`" does not stand in for the index-name assertion
+// below: the fallback to `*_completed_idx` is itself a `SEARCH`, so the
+// absence of `SCAN` holds for the very plan this exists to reject. The
+// `SCAN` check is kept below as a secondary condition only.
 //
 // **The bind count here follows whatever the body emits.** If this fails
 // with `Wrong number of parameter bindings for SQL query.`, suspect the

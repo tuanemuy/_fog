@@ -131,10 +131,10 @@ describe("nextAlarmTime", () => {
 // answers, silently falling back to `*_completed_idx` — a seek to the
 // status group followed by a scan of it. Nothing throws.
 //
-// Asserting "no `SCAN`" cannot carry that on its own: the fallback to
-// `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
-// for the very plan this exists to reject. It is kept below as a
-// secondary condition only.
+// Asserting "no `SCAN`" does not stand in for the index-name assertion
+// below: the fallback to `*_completed_idx` is itself a `SEARCH`, so the
+// absence of `SCAN` holds for the very plan this exists to reject. The
+// `SCAN` check is kept below as a secondary condition only.
 //
 // Limits — this measures an empty DO with no `sqlite_stat1`, so the plan
 // under gathered statistics is unmeasured, and the plan is SQLite's, hence

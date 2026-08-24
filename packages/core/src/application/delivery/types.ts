@@ -141,9 +141,16 @@ export type QuarantinedEventSummary = Readonly<{
 /**
  * Continuation cursor for `list-quarantined-events`, ordered by
  * `completed_at` ascending (the only order `outbox_completed_idx`
- * resolves without a sort). **Provisional**: the spec leaves the page
- * size and the shape of the continuation (cursor vs offset) to the
- * operations design (#38), so this may change.
+ * resolves without a sort). The keyset shape is settled: an offset would
+ * skip rows during the case this listing exists for, since operators
+ * page through a mass quarantine while re-drives are removing rows from
+ * under them.
+ *
+ * **Limit: the order is only total because every quarantined row has a
+ * `completed_at`.** A row reaching `quarantined` writes that column in
+ * the same statement, so `NULL` cannot appear in this set — but the
+ * column is nullable, and a row that somehow carried `NULL` would sort
+ * outside the cursor's reach rather than at either end.
  */
 export type QuarantinedEventCursor = Readonly<{
   completedAt: number;

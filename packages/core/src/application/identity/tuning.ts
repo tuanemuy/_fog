@@ -14,9 +14,22 @@ import { SystemError, SystemErrorCode } from "../errors";
  * out, and the decay that lowers the counter as time passes — are policy
  * rather than storage, so the store does not hold them and this does.
  *
- * **Values here are provisional**, exactly as the delivery tuning's are:
- * declarations, not measurements. The specs leave the numbers to
- * operations.
+ * **The values are settled, and settled by derivation**, exactly as the
+ * delivery tuning's are. `reservationTtlMs` is derived: it is pinned
+ * above the floor {@link createIdentityTuning} computes from the
+ * delivery tuning's job curve, so it moves whenever that curve does. The
+ * four lockout values are chosen against the shape the domain requires —
+ * a threshold that leaves the first failures immediate, a base that
+ * doubles, a ceiling the doubling stops at, and a decay that returns the
+ * counter to zero without a success — rather than against measured
+ * attacker behaviour. **What would change them is field data on real
+ * login traffic, which does not exist yet.**
+ *
+ * **The throttle window for password-reset requests is not here.** It is
+ * a single value read by two layers, and the layer that would read it
+ * has not landed (#12); adding a field nothing reads would make the
+ * container's roster disagree with the code. `docs/runtime_cloudflare.md`
+ * records where it goes and which issue receives it.
  */
 export type IdentityTuning = Readonly<{
   /**

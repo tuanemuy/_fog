@@ -22,8 +22,8 @@ describe("createDeliveryTuning", () => {
     expect(tuning).toEqual(DELIVERY_TUNING_DEFAULTS);
   });
 
-  // Constraint 1 of 2: a functional requirement — re-driving from the DLQ
-  // late in its stay must still deliver a link that works.
+  // Constraint 1 of 2: a functional requirement — a delivery that takes the
+  // whole budget must still carry a link that works.
   it("rejects a budget that reaches the reset-token TTL", () => {
     const error = capture(() =>
       createDeliveryTuning({
@@ -36,8 +36,8 @@ describe("createDeliveryTuning", () => {
     expect(isSystemError(error) && error.code).toBe("CONFIGURATION_ERROR");
   });
 
-  // Constraint 2 of 2: the call guard requires the row to exist, so a
-  // re-drive after the prune removed it can only ever miss.
+  // Constraint 2 of 2: the send-materials guard requires the row to exist, so
+  // a delivery arriving after the prune removed it can only ever miss.
   it("rejects a budget that exceeds the published retention", () => {
     const error = capture(() =>
       createDeliveryTuning({

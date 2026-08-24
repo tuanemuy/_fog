@@ -59,6 +59,12 @@ export type MigrationStep<TKind extends MigrationSeedableJobKind> = Readonly<{
  * deploy. Without that rule one slice would add a v2 while another
  * extended v1, and the fail-closed gate's expected maximum would diverge
  * between them.
+ *
+ * Limit — what that rule covers is **adding new objects**. Changing the
+ * definition of an existing index or table does not reach a DO that has
+ * already run v1, because `IF NOT EXISTS` silently does nothing there
+ * rather than re-applying; so once a single DO instance exists, a
+ * definition change needs a v2 step of its own.
  */
 export type MigrationPlan<
   TKind extends MigrationSeedableJobKind = MigrationSeedableJobKind,

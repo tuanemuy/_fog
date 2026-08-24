@@ -14,7 +14,7 @@ Every section that describes a procedure carries a **Reality** marker, and the m
 
 Two rules follow from that question, and both are easy to get wrong:
 
-- **The marker is not decided by whether code exists.** Three maintenance RPCs are implemented and have no caller anywhere in the tree; they are **None**, not Available.
+- **The marker is not decided by whether code exists.** Two maintenance RPCs — `list-quarantined-events` and `requeue-quarantined-event` — are implemented and have no caller anywhere in the tree; they are **None**, not Available. A third, `read-schema-version`, is implemented *and* has a caller, but that caller is the local diagnostic route only, so it is **Local only**.
 - **The marker is not lowered because a later step is blocked.** `wrangler secret put`, `wrangler queues update` and `pulumi up` are commands you can run today, so they are **Available** even though the deploy they prepare for stops at #73. Where that boundary falls is shown by section headings — "before the deploy" versus "after the deploy" — not by the marker.
 
 **A section whose reality is `None` still carries its full procedure, and says so at the top.** The alternative — leaving it out — reads as "there is a way and we did not write it down". Where a section describes something unimplemented, the first line names the issue that receives it and states what the current workaround is, or that there is none.
@@ -26,28 +26,33 @@ Two rules follow from that question, and both are easy to get wrong:
 Two Workers, one Queue plus its dead-letter queue, and Durable Objects that hold everything else.
 
 ```text
-                 ┌──────────────────────── request Worker ────────────────────────┐
-   HTTP ────────▶│ fetch: TanStack Start (SSR / RSC / server functions)           │
-                 │ CPU-bound work: password hashing, token signing, export + zip  │
-                 │ queue(): mail consumer + DLQ handler                           │
-                 └───────┬───────────────────────────────────────▲────────────────┘
-                         │ DO stub (script_name binding)          │ Queue consumer
-                         ▼                                        │
-                 ┌──────────────────────── state Worker ──────────┴────────────────┐
-                 │ owns the DO classes; fetch() always 404s                        │
-                 │  ┌── User Data DO (one per user) ─────────────────────────────┐ │
-                 │  │  domain tables + FTS5 index + jobs + outbox_events + _meta  │ │
-                 │  │  alarm(): Outbox relay pass, then local-job pass            │ │
-                 │  └────────────────────────────────────────────────────────────┘ │
-                 │  ┌── Identity Directory DO (bucketed, shared) ────────────────┐ │
-                 │  │  credential_mappings + jobs + outbox_events + _meta         │ │
-                 │  │  alarm(): same two passes                                   │ │
-                 │  └────────────────────────────────────────────────────────────┘ │
-                 └──────────┬──────────────────────────────────────────────────────┘
-                            │ queues.producers: EVENTS_QUEUE
-                            ▼
-                    events queue ──(max_retries = 3)──▶ DLQ ──▶ (handler acks; see 8.6)
+                 ┌──────────────────────── request Worker ─────────────────────────┐
+   HTTP ────────▶│ fetch: TanStack Start (SSR / RSC / server functions)            │
+                 │ CPU-bound work: password hashing, token signing, export + zip   │
+                 │ queue(): mail consumer + DLQ handler                       ◀────┼──┐ queues.consumers
+                 └───────┬─────────────────────────────────────────────────────────┘  │
+                         │ DO stub (script_name binding)                              │
+                         ▼                                                            │
+                 ┌───────────────────────── state Worker ──────────────────────────┐  │
+                 │ owns the DO classes; fetch() always 404s                        │  │
+                 │  ┌── User Data DO (one per user) ─────────────────────────────┐ │  │
+                 │  │  domain tables + FTS5 index + jobs + outbox_events + _meta │ │  │
+                 │  │  alarm(): Outbox relay pass, then local-job pass           │ │  │
+                 │  └────────────────────────────────────────────────────────────┘ │  │
+                 │  ┌── Identity Directory DO (bucketed, shared) ────────────────┐ │  │
+                 │  │  credential_mappings + jobs + outbox_events + _meta        │ │  │
+                 │  │  alarm(): same two passes                                  │ │  │
+                 │  └────────────────────────────────────────────────────────────┘ │  │
+                 └──────────┬──────────────────────────────────────────────────────┘  │
+                            │ queues.producers: EVENTS_QUEUE                          │
+                            ▼                                                         │
+                            events queue ─────────────────────────────────────────────┤
+                            │ max_retries = 3 exhausted                               │
+                            ▼                                                         │
+                            DLQ ──────────────────────────────────────────────────────┘
 ```
+
+**The queue is the only path from the state Worker to the request Worker.** Nothing is delivered directly between them: the relay publishes into the events queue, and the request Worker's consumers are invoked from the events queue and from the DLQ. The only direct edge runs the other way — the request Worker taking a DO stub.
 
 **Four things people expect to be Workers of their own are not**: the relay, the consumers, the pruning, and the dead-letter handling. There is no third Worker, and no fourth.
 
@@ -64,7 +69,14 @@ Two places under `docs/` mention D1 legitimately, and they are the reason "does 
 | `docs/test.md` | Describes the `d1` Vitest project and its integration setup | The project exists in `vitest.config.integration.ts` and runs |
 | `docs/backend_implementation_example.md` | Mentions the D1 adapter group as an adapter example | The adapter group exists under `packages/core/src/adapters/d1/` |
 
-Neither describes D1 as the runtime's system of record. The four English terms that would signal a return of the old design — the shared processed-events table, and standalone Workers for relaying, pruning and dead-lettering — appear nowhere under `docs/`, which is what makes their absence usable as a check.
+Neither describes D1 as the runtime's system of record. The staleness check is therefore not the word D1 but four English literals — the shared table of processed events, and standalone Workers for relaying, pruning and dead-lettering:
+
+```bash
+# from the repo root
+git grep -in "processed_events\|relay worker\|pruner\|dlq worker" -- docs
+# expected: exactly one hit — the line of this command itself, in this file.
+# Anything else under `docs/` is the old design coming back.
+```
 
 Tenant isolation is structural: there is no `user_id` predicate that could be forgotten, because no code path can obtain another user's DO stub.
 
@@ -81,7 +93,7 @@ Tenant isolation is structural: there is no `user_id` predicate that could be fo
 | `apps/web/wrangler.state.staging.toml.tpl` | state | → `wrangler.state.staging.toml` (git-ignored) |
 | `apps/web/wrangler.state.production.toml.tpl` | state | → `wrangler.state.production.toml` (git-ignored) |
 
-Rendering is `pnpm cf:render:<stage>`, which runs `apps/web/scripts/render-wrangler.ts`. It reads `pulumi -C infra/cloudflare/pulumi/resources -s <stage> stack output --json` and substitutes six placeholders — `APP_URL`, `D1_DATABASE_ID`, `D1_DATABASE_NAME`, `EVENTS_QUEUE_NAME`, `DLQ_QUEUE_NAME`, `RESOURCE_PREFIX`. An unknown placeholder aborts the render rather than rendering an empty string. **One invocation renders both Workers' configs**, which is what keeps the state Worker's `name` and the request Worker's `script_name` from drifting apart.
+Rendering is `pnpm cf:render:<stage>`, which runs `apps/web/scripts/render-wrangler.ts`. It reads `pulumi -C infra/cloudflare/pulumi/resources -s <stage> stack output --json --show-secrets` — **`--show-secrets` is part of the command**, and reproducing it by hand without the flag yields masked outputs — and substitutes six placeholders — `APP_URL`, `D1_DATABASE_ID`, `D1_DATABASE_NAME`, `EVENTS_QUEUE_NAME`, `DLQ_QUEUE_NAME`, `RESOURCE_PREFIX`. An unknown placeholder aborts the render rather than rendering an empty string. **One invocation renders both Workers' configs**, which is what keeps the state Worker's `name` and the request Worker's `script_name` from drifting apart.
 
 **All four templates point `main` at a source entry.** There is no build-output path and no per-stage routing of `main`:
 
@@ -147,6 +159,7 @@ Two stacks under `infra/cloudflare/pulumi/`:
 **Reality: Available.** To remove the protection when [#79](https://github.com/tuanemuy/fog/issues/79) retires D1:
 
 ```bash
+# from the repo root
 pulumi -C infra/cloudflare/pulumi/resources -s <stage> state unprotect \
   'urn:pulumi:<stage>::tanstack-start-template-cf-resources::cloudflare:index/d1Database:D1Database::db'
 # then remove the resource from index.ts and run `pulumi up`
@@ -170,7 +183,7 @@ pulumi -C infra/cloudflare/pulumi/resources -s <stage> state unprotect \
 
 **`DIRECTORY_ROUTING_SECRET` and `IDENTITY_MAIL_ENCRYPTION_KEY` are deliberately given to opposite Workers.** The request Worker can compute *where* a credential lives but cannot read the address back; the state Worker can read the address back but cannot compute where it lives. Handing either key to both Workers collapses that split, and no code notices.
 
-**So do not write "the derivation keys never leave the DO" without qualification.** Two of the three do (`IDENTITY_MAIL_ENCRYPTION_KEY`, `PROVIDER_IDEMPOTENCY_KEY`). `DIRECTORY_ROUTING_SECRET` is a *mapping* key that lives on the request Worker by design, and stating the rule too broadly is how it ends up copied into the state Worker "for consistency".
+**So do not write "the derivation keys never leave the DO" without qualification.** Of the two derivation keys declared here, both do stay inside the DO (`IDENTITY_MAIL_ENCRYPTION_KEY`, `PROVIDER_IDEMPOTENCY_KEY`). `DIRECTORY_ROUTING_SECRET` is a *mapping* key and lives on the request Worker by design — it is not one of them. Stating the rule too broadly is how it ends up copied into the state Worker "for consistency".
 
 **This table is not the full roster of secrets.** Three known gaps:
 
@@ -187,6 +200,9 @@ openssl rand -base64 48        # any of the five
 Install each secret **against the config of the Worker that owns it** — the `--config` flag is the whole of the ownership enforcement:
 
 ```bash
+# from apps/web — `wrangler` is a devDependency of @repo/web, and the
+# --config paths are relative to that directory. From elsewhere, run it as
+# `pnpm --filter @repo/web exec wrangler secret put …`.
 wrangler secret put SESSION_SECRET               --config wrangler.staging.toml
 wrangler secret put MAIL_PROVIDER_API_KEY        --config wrangler.staging.toml
 wrangler secret put DIRECTORY_ROUTING_SECRET     --config wrangler.staging.toml
@@ -218,13 +234,21 @@ Getting one wrong **works locally and breaks first in staging** — see below.
 
 **Reality: Available.**
 
+**Step 0 — prerequisites.** Every stack in this repository ships unconfigured, and step 1 stops without them. **The failure is not self-explaining**: `config.require` only catches a key that is *absent*, and the shipped placeholders are present values, so `pulumi up` accepts them and fails later against the Cloudflare API instead.
+
+- **Fill in the Pulumi stack config.** `infra/cloudflare/pulumi/resources/Pulumi.<stage>.yaml` requires five values — `accountId` (shipped as the literal `REPLACE_WITH_CF_ACCOUNT_ID`), `zoneName` (`example.com`), `appHostname`, `appUrl`, `resourcePrefix` — and `infra/cloudflare/pulumi/routes/Pulumi.<stage>.yaml` requires two, `accountId` (the same placeholder) and `resourcesStackRef` (whose `organization/` segment is the Pulumi organisation or user that owns the resources stack). **No stack has been `up`ed in any stage** — that is the same fact chapter 5 reads as "there is no queue to ask".
+- **Be logged in to Pulumi, with a Cloudflare provider credential.** `pulumi login` against whichever backend holds the stacks, plus a Cloudflare API token in the environment the provider reads (`CLOUDFLARE_API_TOKEN`), scoped to edit the zone, D1 and Queues.
+- **Be authenticated for `wrangler` too.** `wrangler login`, or the same `CLOUDFLARE_API_TOKEN`. **`wrangler` is a devDependency of `@repo/web` and of nothing else**, so every `wrangler` command in this document runs from `apps/web/` — or from anywhere as `pnpm --filter @repo/web exec wrangler …`.
+
 ```bash
+# from the repo root
 # 1. persistent resources
 pulumi -C infra/cloudflare/pulumi/resources -s <stage> up
 
 # 2. render both Workers' configs from those outputs
 pnpm cf:render:<stage>
 
+# from apps/web
 # 3. install the five secrets against their owning config (see chapter 3)
 
 # 4. set the DLQ retention out of band — it is not a wrangler key
@@ -238,6 +262,7 @@ Step 4 is **mandatory, not an adjustment**. `wrangler queues create/update` omit
 **Reality: None ([#73](https://github.com/tuanemuy/fog/issues/73)) for the request Worker half.**
 
 ```bash
+# from the repo root (both are root scripts that delegate to @repo/web)
 # 5. state Worker FIRST, then the request Worker
 pnpm deploy:<stage>:state     # works
 pnpm deploy:<stage>           # fails while bundling — #73
@@ -296,7 +321,7 @@ Three settings govern production behaviour and **none of them can be read back f
 
 `queueMaxRetryPeriodMs` has no wrangler key of its own, so the declared value is **a budget, not a guarantee**. `createDeliveryTuning` only checks it covers `eventsMaxRetries * (eventsRetryDelayMs + eventsMaxBatchTimeoutMs)` — a floor of 90,000 ms against the declared 300,000. Whether the platform actually stops retrying inside that window is unverifiable here.
 
-**Before the deploy** all three are settable (`wrangler queues update` and a WAF rule are Available). **After the deploy** none of them is readable from the repository, and `wrangler queues info <name>` — the one command that would show the first — needs a `CLOUDFLARE_API_TOKEN` and a provisioned queue. No Pulumi stack has been `up`ed (`Pulumi.<stage>.yaml` still carries `REPLACE_WITH_CF_ACCOUNT_ID`), so **there is no queue to ask** and the check is unavailable today. Once a stack is up, the command is the check.
+**Before the deploy, two of the three are settable** — the DLQ retention through `wrangler queues update`, and the WAF rule; both are Available. **The queue's maximum retry period is not a setting at all** and moves only when the three consumer values it derives from do. **After the deploy** none of them is readable from the repository, and `wrangler queues info <name>` — the one command that would show the first — needs a `CLOUDFLARE_API_TOKEN` and a provisioned queue. No Pulumi stack has been `up`ed (`Pulumi.<stage>.yaml` still carries `REPLACE_WITH_CF_ACCOUNT_ID`), so **there is no queue to ask** and the check is unavailable today. Once a stack is up, the command is the check.
 
 ## 6. Schema migration and local state
 
@@ -304,7 +329,7 @@ Three settings govern production behaviour and **none of them can be read back f
 
 Each DO carries `_meta.schema_version`. On the first RPC of a wake-up the migration gate compares it to the target the code understands and applies the missing steps **inside one `transactionSync`, together with the version update** — "applied but the version did not move" is not representable. Steps are re-runnable (`CREATE TABLE IF NOT EXISTS`), but re-runnable is not bounded: a `CREATE INDEX` on a large table is idempotent and still may not finish in one input.
 
-**Until the first production deployment there is no v2.** Every slice extends v1 in place and `schema_version` stays at 1. Without that rule, one slice would add a v2 while another extended v1 and the fail-closed gate's expected maximum would diverge between them. The changes to `jobs_lease_idx` / `outbox_lease_idx` in this issue were made that way: the DDL of v1 was edited, no migration step was added, and the version did not move. **The premise is that no DO instance exists remotely** — there is no route that reaches one, so none has been created. That premise cannot be checked today (no credentials, no deployed stack), so it is recorded as an assumption rather than a verified fact. **If a v1 DO does turn out to exist, `CREATE INDEX IF NOT EXISTS` will not redefine its index and the new definition would never land**; the fix at that point is a v2 step, not an edit.
+**Until the first production deployment there is no v2.** Every slice extends v1 in place and `schema_version` stays at 1. Without that rule, one slice would add a v2 while another extended v1 and the fail-closed gate's expected maximum would diverge between them. **The only shape a schema change may take today is therefore: edit v1's DDL, add no migration step, and leave `schema_version` where it is.** **The premise is that no DO instance exists remotely** — there is no route that reaches one, so none has been created. That premise cannot be checked today (no credentials, no deployed stack), so it is recorded as an assumption rather than a verified fact. **If a v1 DO does turn out to exist, `CREATE INDEX IF NOT EXISTS` will not redefine its index and the new definition would never land**; the fix at that point is a v2 step, not an edit.
 
 ### Fail-closed
 
@@ -325,16 +350,19 @@ Recovery is simply deploying code that understands the version. Nothing needs to
 **Reality: Local only.** There is no npm script; the command is the procedure.
 
 ```bash
+# from the repo root
 rm -rf apps/web/.wrangler/state
 ```
 
-**This is mandatory after any index-definition change.** `CREATE INDEX IF NOT EXISTS` does not redefine an index that already exists, so an initialised local DO keeps the old definition forever and `pnpm dev` silently runs the old plan. It was required by this issue's change to `jobs_lease_idx` / `outbox_lease_idx`.
+**This is mandatory after any index-definition change.** `CREATE INDEX IF NOT EXISTS` does not redefine an index that already exists, so an initialised local DO keeps the old definition forever and `pnpm dev` silently runs the old plan.
 
 **The `EXPLAIN QUERY PLAN` test is not affected by any of this.** `vitest.config.do.ts` sets no `miniflare.persist`, so the DO pool builds its objects in memory and reads zero bytes of `.wrangler/state`. If that test is red, local state is not the reason.
 
 ### Reading what is inside a DO
 
 **Reality: Local only.**
+
+**`sqlite3` is a prerequisite here and is not a dependency of this repository** — install it from the platform's package manager. Paths below are relative to the repo root.
 
 Each DO's SQLite file is on disk:
 
@@ -345,6 +373,7 @@ apps/web/.wrangler/state/v3/do/<script>-<ClassName>/<hash>.sqlite
 The hash is not the locator, but the locator is inside the file: miniflare adds a table `__miniflare_do_name (id INTEGER PRIMARY KEY, name TEXT)` holding exactly the string passed to `idFromName`. Sweeping the directory builds the reverse map:
 
 ```bash
+# from the repo root
 for f in apps/web/.wrangler/state/v3/do/*/*.sqlite; do
   printf '%s\t%s\n' "$(sqlite3 "$f" "SELECT name FROM __miniflare_do_name" 2>/dev/null)" "$f"
 done
@@ -442,7 +471,7 @@ That is why there are two operator paths, not one: **the DO's maintenance entrie
 
 ### 8.2 The operator path (design; not a procedure)
 
-> **Reality: None ([#80](https://github.com/tuanemuy/fog/issues/80)). Every entry described in 8.3–8.5 is unreachable, including the three that are implemented. There is no workaround.** `wrangler` has no command that calls a Durable Object RPC; the state Worker has no `fetch` handler (it 404s unconditionally); and the request Worker's only DO call is the local-only schema-version diagnostic. Outside a test process, no code path invokes them.
+> **Reality: None ([#80](https://github.com/tuanemuy/fog/issues/80)). Every entry described in 8.3–8.5 is unreachable — all seven of them, including the two that are implemented. There is no workaround.** `wrangler` has no command that calls a Durable Object RPC; the state Worker has no `fetch` handler (it 404s unconditionally); and the request Worker's only DO call is the local-only schema-version diagnostic. Outside a test process, no code path invokes them.
 
 The design below is settled so that #80 implements a contract rather than inventing one. **Changing it means editing this section first.**
 
@@ -702,7 +731,7 @@ The `finalize-withdrawal` saga coordinates this. Partial failure is normal and i
 
 **`purge-user-mappings` is the last resort**, for when the saga cannot converge because the mapping rows themselves are the obstruction. It deletes residue directly and is the only entry that does; treat it as a manual override with no undo, run it after `requeue-poisoned-job` has been tried, and audit it.
 
-**Withdrawal only becomes irreversible once the PITR retention window has passed** — until then, restoring both the User Data DO and its bucket would bring the account back. That is why PITR against a withdrawn account is forbidden (11.3).
+**Withdrawal only becomes irreversible once the PITR retention window has passed** — until then, restoring both the User Data DO and its bucket would bring the account back. That is why PITR against a withdrawn account is forbidden (11.3 (d)).
 
 ### 11.3 Point-in-time recovery
 
@@ -730,7 +759,7 @@ The `finalize-withdrawal` saga coordinates this. Partial failure is normal and i
 
 **`owner_token` rolls back too.** It is not nulled at termination, so a `(event.id, owner_token)` pair that was already in the queue or the DLQ before the restore can pass the send-materials guard again. Closing that window means re-driving through `requeue-quarantined-event`, which re-mints the token (8.4).
 
-**Three further points the specs leave to operations:**
+**Four further points the specs leave to operations:**
 
 **(a) Approving and auditing the restore itself.** A PITR is destructive to everything written after the restore point, and it is unobservable afterwards — nothing in the object records that it happened. So: **two people, one executing and one approving, with the approval recorded before execution.** The audit record uses the same allow-list discipline as 8.2 (c) — write down what is permitted, never a copy of a response body:
 
@@ -749,9 +778,21 @@ The `finalize-withdrawal` saga coordinates this. Partial failure is normal and i
 
 **(c) A restored bucket's rotation checkpoint is void.** A checkpoint asserting `previousCount = 0` is permanently true only because no path can write rows into a previous generation — and **PITR is outside that argument**, since it restores rows that were deleted. So: **treat any checkpoint on a restored bucket as invalid, re-drive the transfer for that bucket, and only then judge retirement.** Re-read the checkpoints immediately before the retirement deploy, as part of the same procedure. Skipping this retires a key whose old-generation rows are still readable.
 
+**(d) PITR against a withdrawn account is forbidden.** Restoring the User Data DO and the bucket's `credential_mappings` rows together brings the account back, which is precisely why a withdrawal is not irreversible until the retention window has passed (11.2). The ban is what stops that window from being used to undo a completed withdrawal.
+
+An exception is possible — a withdrawal executed against the wrong account, or one the owner did not ask for — and it is approved on stricter terms than the ordinary restore in (a):
+
+- **What is approved in addition.** (a) approves a restore. (d) approves a restore **and**, as a separate decision recorded separately, the reversal of a completed withdrawal. The second decision names the account being brought back and the evidence that the withdrawal was not what its owner asked for.
+- **Who may approve.** (a) accepts any second person. (d) does not accept the operator who executed the withdrawal in either role, and the approver has to be someone acting on the account owner's own request rather than on an operator's account of it.
+- **The window closes by itself, and closing is one-way.** Once the 30-day retention window passes there is nothing left to restore, and the withdrawal becomes irreversible with no further action by anyone. **An exception therefore has to be decided inside the window; deferring the decision is the same as denying it.**
+
+The audit record is the one in (a), with the withdrawal-reversal decision written into its `reason` and `approver` rows.
+
 ## 12. Operating values
 
 Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delivery/tuning.ts`) and `IDENTITY_TUNING_DEFAULTS` (`packages/core/src/application/identity/tuning.ts`), with what fixes it.
+
+**Those two declarations are the source of truth; the tables below are a copy of them.** The limit that comes with the copy: **nothing compares the two mechanically.** Move a value in `tuning.ts` and this chapter goes stale in silence, so moving one means moving the other in the same change. The single exception is `dlqRetentionMs`, and even there the test (`wranglerConfig.test.ts`) pins the declaration against the `.tpl` headers, not against this document.
 
 **These are settled, and settled by derivation rather than by measurement.** No spike has run on a real workload and none can: **no `jobs.kind` handler is registered yet**, so there is nothing whose per-wake-up cost could be timed. That is the trigger — **the spike runs once the first handler lands** (tracked on [#12](https://github.com/tuanemuy/fog/issues/12); [#74](https://github.com/tuanemuy/fog/issues/74) would satisfy it too), and the three-tier job bound is what to revisit then.
 
@@ -759,18 +800,18 @@ Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delive
 
 | Field | Value | What fixes it |
 | ----- | ----- | ------------- |
-| `relayMaxRowsPerPass` | 25 | matches the queue consumer's `max_batch_size`; a pass that claims more than one batch's worth buys nothing |
+| `relayMaxRowsPerPass` | 25 | **a network bound, not a CPU one.** The relay publishes row by row with `send()` and never `sendBatch`, so this caps the round trips one pass makes, and it is held independently of the three job limits for that reason. **Its numeric agreement with the consumer's `max_batch_size` is a coincidence of choosing the same number, not a derivation** — a consumer batch size constrains what one consumer invocation receives and bounds nothing a producer claims |
 | `relayLeaseMs` | 60,000 | comfortably longer than one publish round trip, short enough that a DO reset is recovered within a minute |
 | `relayBackoffBaseMs` | 1,000 | one second is below the noise floor of a transient publish failure |
-| `relayBackoffMaxDelayMs` | 300,000 | the cap; five attempts from a 1 s base reach it |
-| `relayMaxAttempts` | 5 | with the curve above, the run spans ≈ 5 minutes before quarantine |
-| `jobsMaxJobsPerPass` | 10 | tier 1 of the three-tier bound — **derived, pending the spike** |
-| `jobsMaxChunkIterations` | 20 | tier 2 — **derived, pending the spike** |
+| `relayBackoffMaxDelayMs` | 300,000 | the cap, and **it never binds at `relayMaxAttempts` = 5** — from a 1 s base the delay reaches 300,000 ms only at attempt 9. It is there to bound the curve if the attempt count is ever raised |
+| `relayMaxAttempts` | 5 | the delays actually taken are 2 s, 4 s, 8 s, 16 s, so a row reaches quarantine **≈ 30 s** after its first failed publish. Counted as the whole curve from attempt 0 — `1 + 2 + 4 + 8 + 16` — the run is 31 s, which is the form `createIdentityTuning` sums; its reservation-TTL floor of 62,000 ms is two of these runs |
+| `jobsMaxJobsPerPass` | 10 | tier 1 of the three-tier bound. **Derived, not measured**: 10 jobs × tier 2's 2,000 rows = 20,000 rows per wake-up ≈ 70 ms at the rate below, which sits well inside a Worker's CPU budget |
+| `jobsMaxChunkIterations` | 20 | tier 2. **Derived, not measured**: 20 iterations × tier 3's 100 rows = 2,000 rows per job ≈ 7 ms, taken from the 3.4 ms per 1,000 rows measured during the move to Durable Objects ([#37](https://github.com/tuanemuy/fog/issues/37)) |
 | `jobsMaxRowsPerChunk` | 100 | tier 3 — SQLite's 100-bind ceiling per statement. **A statement spending more than one bind per row divides this**: two columns per row means 50 rows, not 100 |
 | `jobsLeaseMs` | 60,000 | same reasoning as the relay lease |
 | `jobsBackoffBaseMs` | 1,000 | same |
-| `jobsBackoffMaxDelayMs` | 300,000 | same |
-| `jobsMaxAttempts` | 5 | same |
+| `jobsBackoffMaxDelayMs` | 300,000 | same — a cap that does not bind at five attempts |
+| `jobsMaxAttempts` | 5 | same — 2 s, 4 s, 8 s, 16 s, so ≈ 30 s before the row turns `poison` (or enters its rollback stage) |
 | `failClosedRearmIntervalMs` | 300,000 | fixed interval, **no backoff** — the cause is deployment state and the DO must keep checking at a steady rate |
 | `publishedRetentionMs` | 86,400,000 | 24 h. Bounded below by constraint 2 |
 | `doneRetentionMs` | 86,400,000 | matched to `publishedRetentionMs`; two retentions that differ would need a reason |
@@ -822,6 +863,8 @@ The four lockout values are chosen against the shape the domain requires, not ag
 
 **Settled values, pending a reader:** window length **900,000 ms** (15 minutes), grace **300,000 ms** (5 minutes) on top of it. The grace exists so that clock skew between the composing layer and the sweeping layer cannot delete a window that is still being counted against.
 
+**The window length carries one inequality — the third value named in 12.3, not a third delivery constraint.** `spec/database/index.md` requires the **window length to be strictly below `resetTokenTtlMs`**; break it and a user whose link has expired gets no resend until the window opens, which collides with the reset flow's own "the link expired, send another" path. The settled pair satisfies it — 900,000 < 3,600,000. **Its limit is that nothing checks the arithmetic**: `createIdentityTuning` validates every field it holds and the window is not one of them, so the inequality is held by a reader of this document until [#12](https://github.com/tuanemuy/fog/issues/12) lands the field, at which point it becomes a construction-time check alongside the others.
+
 ### 12.5 What the count limits do not bound
 
 The per-pass limits cap **how many rows are taken from the result**, not how much work produced it.
@@ -853,7 +896,7 @@ The sort is accepted deliberately: ordering by `next_run_at` is what stops rows 
 
 **Limit — the per-call figures are at the instrument's floor.** workerd clamps timer resolution to 1 ms and advances clocks only at I/O boundaries, so p50 and p95 are the smallest observable value rather than measurements. **Only the aggregate is meaningful**, because it spans many I/O boundaries. This is a local, in-memory measurement and says nothing about production, where storage is real and the object is shared with concurrent callers.
 
-**This is recorded as material, and no judgement is drawn from it.** In particular it is **not** applied to the revisit condition on [#58](https://github.com/tuanemuy/fog/issues/58); that decision is out of scope here.
+**This is recorded as material, and no judgement is drawn from it.** [#58](https://github.com/tuanemuy/fog/issues/58) closed by settling the revisit condition it was about, and that condition now lives in `spec/async/index.md` (P-001), whose "RPC round-trip cost" axis names exactly this kind of measurement as its material. **Applying the figure to that axis is still out of scope here** — the judgement belongs to whoever next revisits P-001.
 
 ## 13. What manual testing needs, and what exists
 
@@ -912,7 +955,7 @@ Enumerated from **every file under `spec/manual-tests/`** — `index.md`, `accou
 | ----- | ---------- |
 | The request Worker cannot be deployed, and `pnpm start` does not boot | [#73](https://github.com/tuanemuy/fog/issues/73) |
 | D1 remains as a binding, a config block and migration scripts with no runtime reader; the per-stage D1 script names do not match what Pulumi creates | [#79](https://github.com/tuanemuy/fog/issues/79) |
-| No operator path exists — three implemented maintenance RPCs have no caller, and two more are unimplemented | [#80](https://github.com/tuanemuy/fog/issues/80) |
+| No operator path exists — two implemented maintenance RPCs have no caller, and two more are unimplemented | [#80](https://github.com/tuanemuy/fog/issues/80) |
 | The `poison` operator path (list / requeue / delete) does not exist | [#74](https://github.com/tuanemuy/fog/issues/74) |
 | **Re-driving the DLQ does not exist** — the handler acks every message | [#83](https://github.com/tuanemuy/fog/issues/83) |
 | PITR's mandatory steps cannot be executed; three of the four tables are unimplemented | [#81](https://github.com/tuanemuy/fog/issues/81) |

@@ -5,8 +5,15 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
 }
 
 /**
- * The next wake-up this DO should hold, as the composition of four
- * minima — or `null` when both runnable sets are empty.
+ * The four statements the wake-up time is composed from.
+ *
+ * **This block is the canonical statement of the mechanism below.**
+ * `schema/plan.ts`, the two integration tests, `docs/runtime_cloudflare.md`
+ * and `spec/database/index.md` each restate part of it, because each of
+ * those readers needs it where they stand. Limit — nothing compares the
+ * restatements with this one: the `EXPLAIN QUERY PLAN` assertion measures
+ * the plan, not the prose, so a change to the mechanism has to be carried
+ * to each of them by hand.
  *
  * **The four are issued as four statements on purpose.** Each one is a
  * leading-column equality plus the minimum of the next column, so each is
@@ -31,6 +38,21 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
  * only thing that notices is the `EXPLAIN QUERY PLAN` assertion in
  * `alarmSchedule.integration.test.ts`, which is why the four statements
  * are exported rather than inlined.
+ */
+export const ALARM_MINIMUM_QUERIES = [
+  `SELECT min(next_run_at) AS v FROM jobs
+     WHERE status IN ('pending','running') AND status = 'pending'`,
+  `SELECT min(lease_until) AS v FROM jobs
+     WHERE status = 'running'`,
+  `SELECT min(next_run_at) AS v FROM outbox_events
+     WHERE status IN ('pending','publishing') AND status = 'pending'`,
+  `SELECT min(lease_until) AS v FROM outbox_events
+     WHERE status = 'publishing'`,
+] as const;
+
+/**
+ * The next wake-up this DO should hold, as the composition of the four
+ * minima — or `null` when both runnable sets are empty.
  *
  * **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS
  * requires the lease to have expired, so a DO left holding nothing but
@@ -46,17 +68,6 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
  * folding it in would let a DO holding only not-yet-due rows satisfy the
  * `deleteAlarm()` condition and never wake again.
  */
-export const ALARM_MINIMUM_QUERIES = [
-  `SELECT min(next_run_at) AS v FROM jobs
-     WHERE status IN ('pending','running') AND status = 'pending'`,
-  `SELECT min(lease_until) AS v FROM jobs
-     WHERE status = 'running'`,
-  `SELECT min(next_run_at) AS v FROM outbox_events
-     WHERE status IN ('pending','publishing') AND status = 'pending'`,
-  `SELECT min(lease_until) AS v FROM outbox_events
-     WHERE status = 'publishing'`,
-] as const;
-
 export function nextAlarmTime(storage: DurableObjectStorage): number | null {
   const candidates = ALARM_MINIMUM_QUERIES.map((query) =>
     readMin(storage, query),

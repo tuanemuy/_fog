@@ -269,15 +269,15 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   2. ```bash
      git grep -n "skew\|burns\|asking again\|migration gate" -- docs/runtime_cloudflare.md
      ```
-  3. Before first deploy の6手順が `.tpl` ヘッダと一致するか突き合わせる
+  3. Before first deploy の**番号付き6手順**が `.tpl` ヘッダと一致するか突き合わせる
 
      ```bash
      git grep -n "pulumi\|cf:render\|secret put\|queues update\|message-retention-period-secs" -- docs/runtime_cloudflare.md apps/web/wrangler.staging.toml.tpl
      ```
 - **期待結果:**
-  - 手順1: Before first deploy の**6手順**、**state → request の順**（`state Worker FIRST, then the request Worker`）、`deploy:<stage>:all` がこの順に連鎖すること、**#73 により request Worker は今日デプロイできない**こと、スキーマを進めるリリースは**ロールバック不可**（`A release that advances the schema is a release that cannot be rolled back.`）であることが書かれている。「デプロイ前手順（今日実行できる）」と「デプロイ後にしか意味を持たない手順」が**節見出しで分かれている**（`4.1 Steps you can run today (before the deploy)` / `4.2 Steps that only mean something after the deploy`）
+  - 手順1: Before first deploy の**番号付き6手順**（4.1 が 1〜4、4.2 が 5〜6）と、4.1 の冒頭に置かれた**番号なしの前提ブロック `Step 0 — prerequisites`**（Pulumi スタック設定の穴埋め / `pulumi login` と Cloudflare 資格情報 / `wrangler` の認証と実行ディレクトリ）、**state → request の順**（`state Worker FIRST, then the request Worker`）、`deploy:<stage>:all` がこの順に連鎖すること、**#73 により request Worker は今日デプロイできない**こと、スキーマを進めるリリースは**ロールバック不可**（`A release that advances the schema is a release that cannot be rolled back.`）であることが書かれている。「デプロイ前手順（今日実行できる）」と「デプロイ後にしか意味を持たない手順」が**節見出しで分かれている**（`4.1 Steps you can run today (before the deploy)` / `4.2 Steps that only mean something after the deploy`）
   - 手順2: **スキーマを進めるリリースは、その時点で publish 済みのメッセージを送信材料 RPC の migration ゲートで焼き切って DLQ へ落とす。復旧手段は無く、利用者の再依頼が唯一の出口である** — これが1句として書かれ（`4.4 The skew window, and what it burns` の `A release that advances the schema burns the messages already published at that moment.` … `The only exit is the user asking again.`）、**本文はこの章が持ち、8.6 からは参照される**（`Section 8.6 refers back to this paragraph rather than restating it.` — 同じ事実が2箇所で本文を持っていない）
-  - 手順3: runbook の6手順が `.tpl` ヘッダの記述（`pulumi ... up` → `pnpm cf:render:<stage>` → `wrangler secret put` ×5 → `wrangler queues update --message-retention-period-secs 600` → state → request → routes の `up`）と一致する
+  - 手順3: runbook の**番号付き6手順**が `.tpl` ヘッダの番号付き1〜6（`pulumi ... up` → `pnpm cf:render:<stage>` → `wrangler secret put` ×5 → `wrangler queues update --message-retention-period-secs 600` → state → request → routes の `up`）と一致する。**`Step 0` は runbook 側にだけある前提条件のブロックで `.tpl` ヘッダに対応物が無いが、これは不一致ではない**（突き合わせは番号付き 1〜6 で行う）
 - **確認ポイント:** **`wrangler secret put` / `wrangler queues update` / Pulumi の `up` が実体3値で `Available` になっていること**（`**Reality: Available.**`） — これらは今日実行できるコマンドであり、その先が #73 で止まることは節見出しの側で示す取り決めである（ADR-010）。ここを `None` にすると3値の判定規則（`can this be run against production today?`）が破れる。**スキュー期間の記述に spec との乖離を書いていないこと**（書くのは実体だけ）
 
 ### 7. runbook の配送 operator 導線と maintenance 経路の全体
@@ -310,8 +310,10 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   5. 実装済みの3本を実装側と突き合わせる
 
      ```bash
-     git grep -n "read-schema-version\|list-quarantined-events\|requeue-quarantined-event" -- packages/core/src/adapters/cloudflare/durableObjectBase.ts
+     git grep -n "async readSchemaVersion\|async listQuarantinedEvents\|async requeueQuarantinedEvent" -- packages/core/src/adapters/cloudflare/durableObjectBase.ts
      ```
+
+     **台帳 ID（`read-schema-version` などの kebab-case）は runbook / spec の側の名前であって実装側のメソッド名ではない**（実装は camelCase）。実装側を対象にした grep で kebab-case を使うと恒常的に 0 件になり、偽の FAIL になる
 - **期待結果:**
   - 手順1: **end-to-end の配送は1箇所で観測できない**ことが明示され（`8.1 Nobody can watch delivery end to end` / `A single message's journey cannot be observed from one place`）、operator 導線が DO 側と Queue 側の2つに分かれ、**発行元 DO へ ack を書き戻さない**（`No ack is written back to the emitting DO.`）ことが理由として書かれている
   - 手順2: 8.2 に (a) 経路の名前と形（`(a) Shape.`）/ (b) 到達制御の3案の評価と採る案（`(b) Access control — three options, evaluated.`。`Cloudflare Access` と `Dedicated hostname` が `Adopted`、bearer 案は `Not adopted on its own`）/ (c) 監査ログに載せる4項目（`(c) Audit log`。`entry` / `locator` / `outcome` / `eventId`）と載せないもの / (d) 公開するエントリの範囲 / (e) **未実装であることと実装を受け取る Issue 番号、現状の代替手段が「存在しない」こと**（`Reality: None ([#80]...)` … `There is no workaround.`）— の5つが揃っている
@@ -323,7 +325,7 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
     - `delete-poisoned-job` — 1 RPC = 1 行 / `WHERE operation_key = ? AND status = 'poison'` / `{ deleted: boolean }` / `rearm()` しない / `cleanup-material-lost:*` の行の扱い / **実装は #74** と代替手段の不在
     - `poison` は prune 対象外であること、fail-closed / `poison` の operator エスカレーションが **8.2 の到達経路に相乗りする**こと
   - 手順4: 章10 の全数表に実装済み3本 + 未実装分（Issue 付き）+ **名前と契約だけ確定した3本を「3本」として明示列挙**（`read-delivery-backlog` / `delete-quarantined-event` / `delete-poisoned-job`。**「2本」と書いていない**）。ローテーション4エントリは表に載るだけで、実体は **#67** が受け取る旨の脚注が1行ある。`cancel-reservation` は operator 経路ではないと書かれている
-  - 手順5: 実装側にある3本が runbook の実装済み欄と一致する
+  - 手順5: **3 件**（`durableObjectBase.ts` の `readSchemaVersion` / `listQuarantinedEvents` / `requeueQuarantinedEvent` の各メソッド宣言が1行ずつ）。この3本が runbook 章10 の実装済み欄の台帳 ID 3本（`read-schema-version` / `list-quarantined-events` / `requeue-quarantined-event`）と1対1で対応する
 - **確認ポイント:** **実体が `None` の節が、手順を実体があるかのように書いていないこと。** 「経路は未実装（`Reality: None ([#NNN])`）」「現状の代替手段は存在しない（`There is no workaround.`）」が節の先頭にあってから契約が書かれている形になっているか。「呼べないなら診断エントリに相乗りさせる」「テスト用の口を1本だけ開ける」といった迂回が書かれていないか（ADR-015 の判断を無効化する）。**`spec/database/index.md` の maintenance 経路の全数列挙を伸ばしていないこと**（確認項目3 の手順5 と対）
 
 ### 8. runbook の DLQ 章と DLQ への到達制御
@@ -391,13 +393,19 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   3. 参考として、想定される形の一例を実行する
 
      ```bash
-     git grep -n "logger\.\|console\." -- packages/core/src/adapters/cloudflare apps/web/app/worker | grep -i "body\|payload\|ownerToken\|owner_token\|\bto\b" || echo "0件"
+     # ログ呼び出し行とその引数オブジェクト（-A 6）だけを対象にする。
+     # 呼び出し形（`logger.<level>(` / `console.<level>(`）で絞らないと
+     # `logger.entries` を読むテストの assertion 行が混ざり、`to` は
+     # プロパティ形（`to:`）で見ないとログ本文の英単語 "to" に当たる。
+     git grep -nE -A 6 "logger\.(debug|info|warn|error)\(|console\.(log|debug|info|warn|error)\(" \
+       -- packages/core/src/adapters/cloudflare apps/web/app/worker \
+       | grep -E "message\.body|\bbody\b|\bpayload\b|ownerToken|owner_token|\bto:" || echo "0件"
      git grep -n "idFromName" -- packages/core/src apps/web/app
      ```
 - **期待結果:**
   - 手順1: 禁止則2条（**Queue メッセージ全体をログへ出さない・載せてよいのは `event.id` と `type` まで**＝`Never log a queue message as a whole.` / **DLQ を外部の監視基盤・ログ集約先へ転送しない**＝`Never forward the DLQ to an external monitoring or log-aggregation sink.`）が運用ルールとして書かれ、`owner_token` の明示的例外の代償である（`Both are the price of one deliberate exception.`）ことが書かれている。**保証範囲は「載らない・永続化されない」であって「DO の境界を出ない」ではない**（`The guarantee is "not logged, not persisted" — it is not "never leaves the Durable Object".`）ことと、**consumer 側のログ方針を緩める根拠に使わせない**（`Do not cite the DO boundary as a reason to loosen logging anywhere on the consumer side.`）と明示されている。**DO の ID / routing key に生メールアドレス・SSO subject を使わない**（`A raw email address or an SSO subject is never used as a DO id or a routing key.`）規則がある
   - 手順2: **runbook に載っている grep がそのまま実行でき、exit / 出力が runbook の書いている期待と一致する**（違反 0 件）
-  - 手順3: ログ呼び出しに `message.body` / `payload` / `ownerToken` / `to` が渡っている箇所が **0 件**。`idFromName` に渡る値が `dir:g{世代}:b{番号}` 形式の locator と `userId` のみで、生メールアドレスや SSO subject が渡っていない
+  - 手順3: ログ呼び出しに `message.body` / `payload` / `ownerToken` / `to` が渡っている箇所が **0 件**（`0件` と出る）。**このパターンの検知力は確認済みである** — `logger.error("x", { ownerToken: t })` / `logger.info("y", { to: recipient })` / `logger.warn("z", { payload: message.body })` のいずれもヒットする。`idFromName` に渡る値が `dir:g{世代}:b{番号}` 形式の locator と `userId` のみで、生メールアドレスや SSO subject が渡っていない
 - **確認ポイント:** **grep が「レビュー観点」だけで終わっていないこと** — AC-24 / AC-26 はどちらも「**実行できる grep のコマンド**」を要求している。コマンドが書かれていない、あるいは書かれていても走らせるとエラーになる（パスが存在しない・パターンが壊れている）場合は未達である。**dev のエラーオーバーレイは redaction 境界の外**なので秘密の非露出を `pnpm dev` の画面で判定しない、という注意書きが章9 にあることも見る（9.5 `The dev error overlay is outside the redaction boundary`）
 
 ### 11. runbook の Alarm 章と監視項目
@@ -462,14 +470,14 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   - 手順2: **配送の制約は2本で全数**（12.3 `There are exactly two, and that is all of them.`）、**スロットル窓の制約はその外側の別の1本**（`The throttle window's constraint is a third value, and it is outside this pair.`）と書かれている（**`Do not write "there are three delivery constraints"` — 「3本」と書いていない**）。スロットル窓は**長さと窓行の `expires_at` の猶予の両方が確定値**で、**単一の設定値を2層が読む**規則と置き場所が書かれている。実値が `createDeliveryTuning` の検証を通ることは確認項目4 の手順4 で担保される
   - 手順3: 観測できない帯域外設定3つ（DLQ の `message_retention_period` / `queueMaxRetryPeriodMs` の実挙動 / WAF）が**1箇所に集められ**（章5 `Out-of-band settings nothing here can observe`）、**`message_retention_period` が縛るのは未配送分であって DLQ 滞在時間ではない**（`message_retention_period does not bound how long a message sits in the DLQ.`）という限界が並記されている
   - 手順4: エクスポート上限は**数値ではなく導出規則が確定**（11.1 `The derivation rule is settled; the number is not`）し、数値の確定が **#15** に帰属すると書かれている。1クエリの結果セット合計サイズ上限が「**実測不能（`not measurable from this repository`）・出典は公式ドキュメント（`Cloudflare's published limits`）・この値に依存する設計は現時点で無い（`no design here depends on it today`）**」として 12.6 に1節ある。バケット共有 DO の占有時間の**実測値・計測条件（`Conditions` — miniflare / ローカル / 何の1呼び出しか）・計測日（`Date`）**が 12.7 に記録され、**判断（#58 の差し戻し条件）は行わない**（`This is recorded as material, and no judgement is drawn from it.`）と明記されている（**計測が成立しなかった場合は、成立しなかった理由と代わりに残した材料が同じ節にある**。`None` として省略されていない。現物は `Limit — the per-call figures are at the instrument's floor.` が該当する）。claim 側について**走査量が実行可能集合に比例する（`Scanning is proportional to the runnable set itself.`）/ ソート対象は実行可能集合 ∧ due の件数（`Sorting is over "runnable ∧ due"`）/ どちらも件数上限では有界にならない（`Neither is bounded by ...`）/ 再武装を seek にしても1起床のコストは backlog サイズから独立しない（`One wake-up is not independent of backlog size.`）**の4点が 12.5 に書かれている
-  - 手順5: **claim 側の索引名が1つも現れない**（Alarm 章で再武装4本の索引名が出るのは正しいので、ヒットした場合は章12 の運用値表・claim の記述の中かどうかを確認する）
+  - 手順5: **章12（とくに 12.5 の claim の記述）に索引名が1つも現れない。** ヒット自体は 0 件にならない — **判定はヒット行が章12 の中かどうかで行う**。章12 の外の正当なヒットは2種類あり、どちらも本 Issue が正しくした側である: (i) **Alarm 章（章7）の再武装4本の注記**に付く `jobs_runnable_idx` / `outbox_runnable_idx`、(ii) **8.3 / 8.5 の keyset カーソルの根拠**として挙がる `outbox_completed_idx` / `jobs_completed_idx`（「`(status, completed_at)` なのでソートが要らない」という説明）。実測は4件で、内訳はこの2種類だけである
 - **確認ポイント:** **「配送の運用値の制約は3本」と書いたら spec の全数宣言（`spec/async/index.md:121-126`）が壊れる。** これが本項目で最も壊しやすい点である。手順5 で claim 側に索引名を書くのも誤り — 現状の索引選択は `spec/database/index.md:457` / `:1026` の断定と食い違っており、扱いは追跡 Issue の持ち分なので、**確定形として誤った索引名を刻まない**（ADR-021）
 
 ### 13. runbook の PITR とデータライフサイクル
 
 - **対応する受け入れ基準:** AC-30
 - **検証手段:** api
-- **目的:** PITR の必須ステップと実行順序、および `spec/` が委ねている3点（承認・監査 / `reset_request_windows` / rotation checkpoint）が揃っていることを確認する
+- **目的:** PITR の必須ステップと実行順序、および `spec/` が委ねている4点（承認・監査 / `reset_request_windows` / rotation checkpoint / 退会済みアカウントへの禁止）が揃っていることを確認する
 - **手順:**
   1. ```bash
      git grep -n "PITR\|Retention\|session_epoch\|ai_client_connections\|password_reset_tokens\|failed_attempts\|next_attempt_allowed_at" -- docs/runtime_cloudflare.md
@@ -482,7 +490,7 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
      ```
 - **期待結果:**
   - 手順1: PITR の**保持期間**と手順、**必須ステップ4つ**（`session_epoch` の前進 / `ai_client_connections` の全件 `revoked` / `password_reset_tokens` の全行削除 / `failed_attempts` の 0 化と `next_attempt_allowed_at` のクリア）、復旧単位は DO 1個であること（`The unit of recovery is one DO.`）、対象を発見する手段ではないこと（`PITR finds nothing.`）が書かれている。**対象の表が未実装なので実体は `Reality: None ([#81])`** として記録されている
-  - 手順2: (a) **PITR 実行そのものの承認・監査の実体**（11.3 `(a) Approving and auditing the restore itself.` — 誰が承認し何を監査記録に残すか。**退会済みアカウントへの実行が承認手続きの対象であることとは別項**として書かれている＝`This is a separate matter from the withdrawn-account prohibition below.`）、(b) **`reset_request_windows` も巻き戻ること**（`(b) reset_request_windows rolls back as well, and its effect does not depend on ordering.` — `claimWindow` が同じ窓で `true` を返して未使用トークンの全置換と2通目の発行を招く。表そのものが未実装なので実体は `Reality: none — the table is unimplemented ([#12])`）、(c) **PITR で復元した bucket の checkpoint は無効として扱い、移送を再駆動してから退役を判定する**（`treat any checkpoint on a restored bucket as invalid, re-drive the transfer for that bucket, and only then judge retirement` — **退役デプロイの直前に checkpoint を再読することも同じ手順に含まれる**＝`Re-read the checkpoints immediately before the retirement deploy`）— の3点が揃っている
+  - 手順2: (a) **PITR 実行そのものの承認・監査の実体**（11.3 `(a) Approving and auditing the restore itself.` — 誰が承認し何を監査記録に残すか。**退会済みアカウントへの実行が承認手続きの対象であることとは別項**として書かれている＝`This is a separate matter from the withdrawn-account prohibition below.`）、(b) **`reset_request_windows` も巻き戻ること**（`(b) reset_request_windows rolls back as well, and its effect does not depend on ordering.` — `claimWindow` が同じ窓で `true` を返して未使用トークンの全置換と2通目の発行を招く。表そのものが未実装なので実体は `Reality: none — the table is unimplemented ([#12])`）、(c) **PITR で復元した bucket の checkpoint は無効として扱い、移送を再駆動してから退役を判定する**（`treat any checkpoint on a restored bucket as invalid, re-drive the transfer for that bucket, and only then judge retirement` — **退役デプロイの直前に checkpoint を再読することも同じ手順に含まれる**＝`Re-read the checkpoints immediately before the retirement deploy`）、(d) **退会済みアカウントへの PITR は禁止**（`(d) PITR against a withdrawn account is forbidden.` — 退会が保持窓の経過まで不可逆でないこと（11.2）が理由。例外は (a) より厳しい条件で承認する＝退会取り消しを**別の決定として別に記録**する / 退会を実行した operator はどちらの役も務めない / **30 日の窓は自動で閉じ、閉じ方は一方通行なので窓の中で決めなければ却下と同じ**）— の**4点**が揃っている（リード文が `Four further points the specs leave to operations:`）
   - 手順3: **PITR が配送と `owner_token` も巻き戻すこと**（`PITR also rolls back delivery.` / `owner_token rolls back too.`）と、必須ステップ・再配送の**実行順序**（`Steps first, then let the Alarm fire` … `This is the correct order.`）が書かれている
 - **確認ポイント:** **(c) 以外の rotation の運用実体（移送の実行前承認・監査様式・チャンクサイズ / デプロイ順序 / 同時漏えい時の順序 / 旧 bucket 宛リンク失効の告知 / ローテーション経路の到達制御）を本 Issue で書いていないこと** — これらは **#67** の持ち分であり、章10 の表の脚注で委譲されている（ADR-023）。実行順序が書かれていないと「同じリセットリンクが再送される」窓が残る
 
@@ -535,6 +543,7 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   3. 委任対応表
 
      ```bash
+     git grep -c '^| [0-9]\+ | `spec/' -- .thread/38/research.md
      git grep -n "AC-\|本 Issue の委任ではない" -- .thread/38/research.md | head -60
      ```
   4. spec の全数宣言（確認項目3 の手順5 と併せて読む）
@@ -543,9 +552,9 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
      git diff --stat main...HEAD -- spec/
      ```
 - **期待結果:**
-  - 手順1: **4語とも 0 件**（着手前も 0 件なので、書き下ろしで持ち込まないことのゲートである）
+  - 手順1: ヒットが **`docs/runtime_cloudflare.md` に載っているこの grep コマンドの行 1 件だけ**であること（章1 が staleness チェックとして本文に書き下ろしたコマンドが、自分自身の 4 語を含むため必ず1件当たる。runbook 側にも `# expected: exactly one hit — the line of this command itself, in this file.` と書かれている）。**それ以外のヒットが 0 件**であればよい。**行番号では判定しない**（本文の増減で動く）— 判定は「ヒット行が `docs/runtime_cloudflare.md` の当該コマンド行のみか」で行う。着手前は 0 件で、増えた1件は runbook 自身のコマンド行である。ゲートの意図は変わらず、**D1 era の記述を書き下ろしで持ち込まないこと**である
   - 手順2: `docs/` 配下の `D1` ヒットのうち、**`docs/test.md` の D1 テストプロジェクトの記述と `docs/backend_implementation_example.md` の D1 アダプターの言及**が、**具体名つきのホワイトリスト**として根拠つきで runbook に記録されている（`D1` 単独は判定に使えないため）
-  - 手順3: **委任元（ファイル:行）→ 対応 AC** の対応表が `research.md` にあり、**全行に AC 番号か「本 Issue の委任ではない」理由のどちらかが入っている**（空欄が1行も無い）。行数は着手時の調査（`spec/` の脱番号化された委任 45 箇所）と整合する
+  - 手順3: **委任元（ファイル:行）→ 対応 AC** の対応表が `research.md` にあり、**全行に AC 番号か「本 Issue の委任ではない」理由のどちらかが入っている**（空欄が1行も無い）。**行数は 57 行**（`#` 1〜57）で、同じ節の集計表（AC が受け取った **50** + 本 Issue の委任ではない **7**）と一致する。**判定はこの2つの一致だけで行う** — `research.md:87` が記録している `git grep` の和集合の行数（記録時 62 行、うち誤検出5行を除いて 57）は**調査時点の記録であって再走行の期待値ではない**。`spec/` の文言が動けば和集合は動くので、**再走行して 62 でなくても不一致ではない**（本 PR の途中でも `spec/database/index.md` の訂正で1つ減り、`spec/usecases/identity.md` の訂正で1つ増えて 61 と 62 の間を動いた）。`research.md` は着手時点の記録として正しいので直さない
   - 手順4: `spec/` の差分が insertions ≒ deletions で、maintenance 経路の全数列挙・3類型の全数表・配送の制約2本・索引一覧・`spec/inventory/test.md` の台帳総数の**いずれも行数が変わっていない**
 - **確認ポイント:** 手順3 は**目視の確認が要る**（空欄と「—」の区別がつかない形で埋めていないか）。委任は `spec/` に literal `#38` を持たない脱番号化された形なので、`git grep "#38" -- spec` が 0 件であること自体はゲートにならない
 

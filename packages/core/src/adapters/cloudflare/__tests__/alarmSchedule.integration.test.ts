@@ -117,10 +117,11 @@ describe("nextAlarmTime", () => {
 // a renamed one, a changed partial predicate, and a deleted redundant
 // predicate alike.
 //
-// Asserting "no `SCAN`" would not do: before this issue's fix all four
-// answered from `*_completed_idx` with a `SEARCH`, so that assertion was
-// already green against the plan it exists to reject.
-describe("the Alarm's four minima are index seeks", () => {
+// Asserting "no `SCAN`" cannot carry that on its own: the fallback to
+// `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
+// for the very plan this exists to reject. It is kept below as a
+// secondary condition only.
+describe("the Alarm's four minima are index seeks (TC-outboxDelivery-006)", () => {
   // Paired by position with `ALARM_MINIMUM_QUERIES`, which is exported so
   // the plan is measured against the text the module actually issues
   // rather than a copy that can drift.
@@ -134,6 +135,11 @@ describe("the Alarm's four minima are index seeks", () => {
   it.each(
     expected.map(([label, index], position) => ({ label, index, position })),
   )("resolves the $label from $index", async ({ index, position }) => {
+    // Pairing by position only detects a statement that was removed; a
+    // fifth one would simply never be planned. The length pins the other
+    // direction.
+    expect(ALARM_MINIMUM_QUERIES).toHaveLength(expected.length);
+
     const stub = await initialiseBucket(nextBucket());
     const query = ALARM_MINIMUM_QUERIES[position];
     if (query === undefined) throw new Error("query count changed");

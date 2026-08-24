@@ -149,8 +149,14 @@ export type QuarantinedEventSummary = Readonly<{
  * **Limit: the order is only total because every quarantined row has a
  * `completed_at`.** A row reaching `quarantined` writes that column in
  * the same statement, so `NULL` cannot appear in this set — but the
- * column is nullable, and a row that somehow carried `NULL` would sort
- * outside the cursor's reach rather than at either end.
+ * column is nullable, and nothing outside that statement holds the rule.
+ * A row that somehow carried `NULL` would fall outside the keyset
+ * predicate entirely rather than sorting at either end, since every
+ * comparison against it is UNKNOWN. **And the damage is not confined to
+ * that row:** `listQuarantinedEvents` (`durableObjectBase.ts`) builds
+ * this cursor with `completed_at ?? 0`, so a `NULL` on a page's last row
+ * collapses `completedAt` to `0` and the next page restarts from the head
+ * of the set instead of continuing past it.
  */
 export type QuarantinedEventCursor = Readonly<{
   completedAt: number;

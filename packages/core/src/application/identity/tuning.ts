@@ -15,9 +15,13 @@ import { SystemError, SystemErrorCode } from "../errors";
  * rather than storage, so the store does not hold them and this does.
  *
  * **The values are settled, and settled by derivation**, exactly as the
- * delivery tuning's are. `reservationTtlMs` is derived: it is pinned
- * above the floor {@link createIdentityTuning} computes from the
- * delivery tuning's job curve, so it moves whenever that curve does. The
+ * delivery tuning's are. `reservationTtlMs` is derived against a floor
+ * rather than tracking one: {@link createIdentityTuning} computes that
+ * floor from the delivery tuning's job curve and rejects a value at or
+ * below it, so the floor moves with the curve while the declared value
+ * is a fixed literal that only a person moves. **The declared 3,600,000
+ * ms stands well clear of today's floor of 62,000 ms, so the curve has to
+ * grow by a large factor before the check reacts at all.** The
  * four lockout values are chosen against the shape the domain requires —
  * a threshold that leaves the first failures immediate, a base that
  * doubles, a ceiling the doubling stops at, and a decay that returns the

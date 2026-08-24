@@ -6,8 +6,10 @@ import { SystemError, SystemErrorCode } from "../errors";
  * **The values are settled, and settled by derivation rather than by
  * measurement.** Each one is pinned either to a platform ceiling this
  * module records, or to the constraints {@link createDeliveryTuning}
- * enforces, or — for the three-tier job bound — to one past reading of
- * how much work a wake-up can carry. **What has not happened is a spike
+ * enforces, or — for the three-tier job bound — to one past measurement,
+ * the 3.4 ms per 1,000 rows recorded on #37, costed against the row count
+ * a wake-up may touch; `docs/runtime_cloudflare.md` carries that
+ * arithmetic. **What has not happened is a spike
  * on a real workload**, and it cannot: no `jobs.kind` handler is
  * registered yet, so there is nothing whose per-wake-up cost could be
  * timed. `spec/database/index.md` makes that the trigger — the spike runs
@@ -242,10 +244,11 @@ export const DELIVERY_TUNING_DEFAULTS: DeliveryTuning = {
  * maximum retry period plus the DLQ retention, and differ only in what
  * bounds it.
  *
- *  1. `< resetTokenTtl` — a functional requirement: re-driving from the
- *     DLQ late in its stay must still deliver a link that works.
- *  2. `<= publishedRetention` — the call guard requires the row to
- *     exist, so a DLQ re-drive after the prune removed it always misses.
+ *  1. `< resetTokenTtl` — a functional requirement: a delivery that takes
+ *     the whole budget must still carry a link that works.
+ *  2. `<= publishedRetention` — the send-materials guard requires the row
+ *     to exist, so a delivery arriving after the prune removed it always
+ *     misses.
  *
  * Writing only one of them lets the value-setter pick two numbers that
  * cannot both hold, and the resulting permanent miss is close to

@@ -585,7 +585,7 @@ ADR-009 は `dlqRetentionMs` を 600,000 → 1,800,000 へ上げる判断を、�
 
 **(2) runbook は「DLQ の再駆動」を手順として書かない。**
 
-- 章 8.5 の実体は **`なし`** である。ADR-010 の書き方の規約に従い、「**DLQ ハンドラは記録して破棄する。再駆動の手段は無い**」を節の先頭に置く
+- DLQ の章（runbook の見出し `The queue side: the DLQ`。現行の番号は 8.6 で、8.5 は `jobs` の `poison` 側である）の実体は **`なし`** である。ADR-010 の書き方の規約に従い、「**DLQ ハンドラは記録して破棄する。再駆動の手段は無い**」を節の先頭に置く
 - **DLQ から得られるのは、ハンドラが落とすログ1行（`event.id` と `type` だけ）である。** これが operator 導線2つのうち Queue 側の実体の全部であり、`spec/async/index.md:170`「operator 導線は2つ」の Queue 側は**現状ログの読み取りに縮んでいる**ことを書く
 - **AC-10 の「空振りする3条件」は書けない。** 3条件は「再駆動が空振りする条件」の列挙であり、再駆動が無い以上リストの前提が無い。AC-10 は「**DLQ に落ちた時点で何が失われ、何が残るか**」を書く形へ差し替える（plan.md）
 
@@ -886,3 +886,59 @@ AC-16 は「スロットル窓の長さと窓行の `expires_at` の猶予の**�
 
 - **`:458` / `:565` の用途セルと `:1027` / `:1030` のあいだに食い違いが残る。** ただしこれは本 Issue が作った食い違いではない — `:471` と `:1027` はもともと食い違っており（回収の主体は claim の `SELECT` である）、本 Issue は片方を `:471` へ揃えただけである
 - 索引利用表は `spec/database/index.md:1026` の「claim → `*_runnable_idx`」という**現状偽の断定**と同じ表にある。この表の整合は **#84** が閉じる範囲に入るので、そちらで一括して直すのが自然である
+
+---
+
+## ADR-029（ADR-028 の改訂）: 索引利用表（`:1027` / `:1030`）は本 Issue で直す
+
+### Context
+
+**ADR-028 の前提が偽であることが確認された。** ADR-028 は `:1027` / `:1030` の食い違いを「#84 が閉じる範囲に入る」として据え置いたが、`gh issue view 84` で本文を確認したところ **#84 の射程は `:457` / `:1026`（claim → `*_runnable_idx` の断定）だけ**であり、提案する修正形は `rowRunner.ts` 側のリテラル埋め込み、本文は明示的に「spec 側は1文字も動かさなくてよい」と書いている。`:1027` / `:1030` は #84 の対象でも副作用でもなく、**#84 を閉じても偽のまま残る。**
+
+実測でも裏を取った（`sqlite3 3.51.0` に `schema/plan.ts` と同一の DDL を張って `EXPLAIN QUERY PLAN`）:
+
+| 文 | EQP |
+|---|---|
+| claim の `SELECT`（`status IN ('pending', ?) AND next_run_at IS NOT NULL AND next_run_at <= ?`） | `SEARCH jobs USING INDEX jobs_completed_idx (status=?)` + `USE TEMP B-TREE FOR ORDER BY` |
+| 同上のリテラル形（#84 の提案形） | `SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>? AND next_run_at<?)` |
+| claim の CAS `UPDATE` | `SEARCH jobs USING INDEX sqlite_autoindex_jobs_1 (operation_key=?)` |
+| `min(lease_until) WHERE status = 'running'` | `SEARCH jobs USING COVERING INDEX jobs_lease_idx (status=?)` |
+
+**どちらの回収経路も `lease_until` を絞り込みに使わない。** `*_lease_idx` を `WHERE` の項で読む文はリポジトリ全体で `alarmSchedule.ts` の `min(lease_until)` 2本だけである。
+
+### Decision
+
+**ADR-028 を覆し、`:1027` / `:1030` の用途セルを本 PR で直す。** 偽の断定を、閉じもせず Issue でも追跡しない状態で残さない（CLAUDE.md「実装が規則に追いついていない箇所は、閉じるか Issue で追跡する — docs には記録しない」）。
+
+書き替えの形は「`*_lease_idx` へ寄せる」ではなく**回収側の主体を claim の経路として書き直す**とした。「Alarm の張り直し」へ寄せると `:1032` の行と重複するためである。#84 の射程である `:1026` の索引名の断定は**引用も再掲もしない**（あちらが偽のあいだ、こちらが二重の偽を持たないため）ので、`:1027` / `:1030` は索引名ではなく「claim と同じ経路であり、専用の索引を持たない」ことを述べる形になる。
+
+あわせて `:471` の「**回収用の** `jobs_lease_idx` / `outbox_lease_idx`」から修飾語を落とした。同じ括弧の中身（Alarm の張り直しの材料であって claim の入口ではない）が既に逆を言っており、同じ事実を述べる2箇所の片方だけを直す形を避ける。
+
+### Consequences
+
+- **セルと語句の書き替えだけで、行を1行も足していない。** 全数列挙・全数表・制約2本・索引一覧の行数はいずれも動かない（C3 の「行を足さない」の内側）
+- `*_lease_idx` の用途を述べる箇所は `:458` / `:565` / `:471` / `:1032` の4つとも「Alarm の張り直しの材料」で一致する
+- **#84 の射程は変わらない。** `:457` / `:1026` は本 PR では触らない
+- ADR-028 の Consequences「この表の整合は #84 が閉じる範囲に入る」は**事実ではなかった**ので、本 ADR が置き換える
+
+---
+
+## ADR-030: spec の訂正を5点目まで認める（`spec/usecases/identity.md:11`）
+
+### Context
+
+plan.md の C3 は「spec の最小訂正4点」を明示的に列挙し、範囲を4点に限っている。`spec/usecases/identity.md:11` は identity が読む運用値3群を挙げたうえで「**いずれも暫定値であって測定値ではない**」と締めており、この5点目は当初の列挙に入っていない。
+
+一方、本 PR は `packages/core/src/application/identity/tuning.ts` の JSDoc を「**The values are settled**」へ書き替えた。対象の5フィールドは `:11` の (ii)(iii) そのものである。
+
+### Decision
+
+**5点目として認め、`:11` を訂正する。** 矛盾を作ったのは本 PR の settled 化そのものであり、`spec/database/index.md:480` の spike 記述を訂正したのと**同じ理由が同じ強さで掛かる**（spec が「暫定」と言い、コードが「確定」と言う二重の状態を残さない）。放置すると、規則の側が実装に追いついていない状態が docs に残る — AC-19 はコード側しか判定しないので静的ゲートでは落ちない。
+
+訂正は「暫定値」を**確定の根拠**へ置き換える形にした。(i) は正本の節が置く制約の内側で運用設計が確定させ、(ii) は構築時に検査する下限の不等式からの導出、(iii) はドメインの3規則が要求する形からの選択であり、いずれも実走行の測定ではない — 測定の材料は存在しない、と現在形で述べる。
+
+### Consequences
+
+- **C3 の範囲は4点から5点へ広がる。** 広げたのはこの1点だけであり、`identity/tuning.ts` の settled 化が直接作った矛盾に限る
+- **文の書き替えだけで行は増えない。** 制約の不等式は再掲せず、正本（`spec/database/index.md` の `reset_request_windows` の節 / recovery/index.md / domains/identity.md）への参照のまま据え置く
+- (i) の実値の確定が運用設計側にあるという `spec/database/index.md` の宣言と衝突しない書き方にしてある

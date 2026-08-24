@@ -276,3 +276,91 @@ Test Files  1 passed (1)
 ```
 
 **緑。** プランに残る下限 `next_run_at>?` だけで部分一致が成立するため、狭める前の綴りはこの書き換えを検知しない（B-001 の指摘そのもの）。この対照も実行後に本体・テストとも元へ戻した。
+
+## レビュー6周目の実測
+
+R5 で claim 側の補助条件を `next_run_at<` へ狭めた後、**(1) 7.2 の表へ足す新しい行、(2) 末尾列追加の2行の測り直し、(3) `not.toContain("SCAN")` が単独で赤になる変異の有無**を実測した。ADR-003（書く文言は実測して成果物に残す）と ADR-009（セルは実測に1対1）に従い、各出力がどのセルに対応するかを併記する。
+
+**測り方:** 1シナリオずつ `packages/core/src/adapters/cloudflare/rowRunner.ts` の `claimCandidatesQuery` または `schema/plan.ts` の DDL を書き換え、`pnpm test:integration:cf --silent=false --reporter=verbose` で `rowRunner.integration.test.ts` と `alarmSchedule.integration.test.ts` の2ファイルを同時に走らせた。**アサーションごとの緑/赤を採るために**、`rowRunner.integration.test.ts` の3アサーションの直前へ一時的に `console.log` を1つ入れ、プラン文字列と3アサーションそれぞれの評価値を出力させた（`vitest` は最初に落ちたアサーションで停止するので、赤の内訳は実行結果だけからは読めない）。表記は `A1-name` = `toContain(<期待索引名>)`、`A2-noSCAN` = `not.toContain("SCAN")`、`A3-due` = 期待索引名を含む `SEARCH` 行が `next_run_at<` を含む、である。**書き換えと `console.log` はいずれも実行後に `git checkout` で復元した。**
+
+### control（現状）
+
+```
+PROBE[jobs_runnable_idx] PLAN= SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=GREEN
+PROBE[outbox_runnable_idx] PLAN= SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=GREEN
+Test Files  2 passed (2) / Tests  14 passed (14)
+```
+
+### (1) 7.2 の表へ足す新しい行 — claim の `SELECT` が due 項を索引制約から落とす
+
+`claimCandidatesQuery` の `next_run_at <= ?` を `attempt <= ?` へ差し替えた（バインド数は2のまま）。
+
+```
+PROBE[jobs_runnable_idx] PLAN= SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=RED
+PROBE[outbox_runnable_idx] PLAN= SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=RED
+× the claim SELECT seeks the runnable index > resolves 'jobs''s claim from 'jobs_runnable_idx'
+× the claim SELECT seeks the runnable index > resolves 'outbox_events''s claim from 'outbox_runnable_idx'
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_runnable…' to contain 'next_run_at<'
+AssertionError: expected 'SEARCH outbox_events USING INDEX outb…' to contain 'next_run_at<'
+Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
+```
+
+**再武装アサーション: 緑（`alarmSchedule.integration.test.ts` は14件中12件すべて緑 — EQP 4件も挙動ケースも落ちない）。claim アサーション: 赤（2ケースとも）。** 対応するセル: `*_runnable_idx` × 「claim の `SELECT` が due 項を索引制約から落とす」 → 再武装 = 緑（再武装の4文は `next_run_at` の上限項を持たない）／ claim = **赤**。**赤になるのは3アサーションのうち `A3-due` だけである**（`jobs` / `outbox_events` で一致）。
+
+### (2) 末尾列追加の測り直し（R5 で `next_run_at<` へ狭めた後）
+
+#### `*_runnable_idx` に末尾列を追加（`(status, next_run_at, attempt)`）
+
+```
+PROBE[jobs_runnable_idx] PLAN= SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=GREEN
+PROBE[outbox_runnable_idx] PLAN= SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=GREEN
+Test Files  2 passed (2) / Tests  14 passed (14)
+```
+
+#### `*_lease_idx` に末尾列を追加（`(status, lease_until, attempt)`）
+
+```
+PROBE[jobs_runnable_idx] PLAN= SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=GREEN
+PROBE[outbox_runnable_idx] PLAN= SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=GREEN A2-noSCAN=GREEN A3-due=GREEN
+Test Files  2 passed (2) / Tests  14 passed (14)
+```
+
+**どちらも両アサーションとも緑で、既存のセル値（7.2 の表の「a column appended」2行 = 緑／緑）は R5 の狭めのあとも真である。** claim 側のプラン文字列も control と1文字も変わらない — 末尾列は索引制約の並び（`status=? AND next_run_at>? AND next_run_at<?`）を動かさないので、`next_run_at<` へ狭めた綴りでも一致し続ける。**訂正の必要は無い。**
+
+### (3) `not.toContain("SCAN")` が単独で赤になる変異はあるか
+
+同じ probe で、`SCAN` を出す2つの形と、`*_completed_idx` へ落ちる形を測った。
+
+#### `*_runnable_idx` の部分述語を `status = 'pending'` へ狭める（7.2 の既存行の内訳を採る）
+
+```
+PROBE[jobs_runnable_idx] PLAN= SEARCH jobs USING INDEX jobs_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=RED A2-noSCAN=GREEN A3-due=RED
+PROBE[outbox_runnable_idx] PLAN= SEARCH outbox_events USING INDEX outbox_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY :: A1-name=RED A2-noSCAN=GREEN A3-due=RED
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_complete…' to contain 'jobs_runnable_idx'
+Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
+```
+
+#### claim の `SELECT` が `status IN (…)` 項ごと落ちる（全表走査）
+
+```
+PROBE[jobs_runnable_idx] PLAN= SCAN jobs | USE TEMP B-TREE FOR ORDER BY :: A1-name=RED A2-noSCAN=RED A3-due=RED
+PROBE[outbox_runnable_idx] PLAN= SCAN outbox_events | USE TEMP B-TREE FOR ORDER BY :: A1-name=RED A2-noSCAN=RED A3-due=RED
+AssertionError: expected 'SCAN jobs\nUSE TEMP B-TREE FOR ORDER …' to contain 'jobs_runnable_idx'
+Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
+```
+
+#### 索引の全走査（`SCAN … USING INDEX <期待索引名>`）
+
+`SCAN` と期待索引名が**同じ行に同居する**唯一の形を作為的に構成した — `*_runnable_idx` を非部分索引 `(next_run_at)` へ再定義し、claim の `WHERE` を `attempt >= ?` へ差し替えて `ORDER BY next_run_at` だけが索引に懸かる状態にした（バインド数は2のまま）。
+
+```
+PROBE[jobs_runnable_idx] PLAN= SCAN jobs USING INDEX jobs_runnable_idx :: A1-name=GREEN A2-noSCAN=RED A3-due=RED
+PROBE[outbox_runnable_idx] PLAN= SCAN outbox_events USING INDEX outbox_runnable_idx :: A1-name=GREEN A2-noSCAN=RED A3-due=RED
+AssertionError: expected 'SCAN jobs USING INDEX jobs_runnable_i…' not to contain 'SCAN'
+AssertionError: expected 'SCAN outbox_events USING INDEX outbox…' not to contain 'SCAN'
+Test Files  1 failed (1) / Tests  2 failed (2)
+```
+
+**`A2-noSCAN` が最初に落ちるアサーションになるのはこの形だけであり、そこでも `A3-due` が同時に赤になる。単独で赤になる変異は観測できなかった。**
+
+**構造的な説明（実測で裏づけた形）:** claim の文は**単表・副問合せ無し**なので、SQLite が出す access 行は1本だけである。上で測った6通りのプランはいずれも access 行が1本（`SEARCH …` か `SCAN …`）で、残りは `USE TEMP B-TREE FOR ORDER BY` の1行だけだった。したがって access 行が `SCAN` になった瞬間に**期待索引名を含む `SEARCH` 行は0本**になり、`searchLines.join("\n")` が空文字列になって `A3-due` が必ず赤になる。**課題文が示した説明（「`SCAN` が出れば `SEARCH` 行が0本になり他のアサーションも同時に赤になる」）は成り立つが、成り立つ相手は `A1-name` ではなく `A3-due` である** — `SCAN … USING INDEX <期待索引名>` の形では access 行が期待索引名を綴るので `A1-name` は緑のまま残る（上の3本目）。**「`SCAN` が赤なら `A3-due` も赤」が実測された不変条件であり、「`A1-name` も赤」ではない。**

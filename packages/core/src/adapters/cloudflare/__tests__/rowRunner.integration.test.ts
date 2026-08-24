@@ -8,11 +8,10 @@ import {
 } from "../rowRunner";
 import { initialiseBucket, nextBucket } from "./helpers";
 
-// **For the claim `SELECT`, this is the only thing that detects its plan
-// leaving `*_runnable_idx` while the index names and their count stay
-// alone.** That the index exists under its declared name is pinned
-// separately, by `schema.integration.test.ts` comparing the whole list of
-// names.
+// This measures the plan of the claim `SELECT`. That the index exists
+// under its declared name is pinned separately, by
+// `schema.integration.test.ts` comparing the whole list of names.
+//
 // Deleting or renaming the index turns that red **and this one too**
 // (measured on the DO pool, identical for both tables: a delete drops the
 // plan to `*_completed_idx`, a rename leaves it naming the new spelling,
@@ -26,8 +25,7 @@ import { initialiseBucket, nextBucket } from "./helpers";
 //
 // The fallback costs the plan, not the answer: the same rows come back in
 // the same order, nothing throws, and the only visible difference is that
-// the seek stops being bounded by `next_run_at`. Asserting the chosen
-// index name is the whole of the protection.
+// the seek stops being bounded by `next_run_at`.
 //
 // Asserting "no `SCAN`" cannot carry that on its own: the fallback to
 // `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
@@ -44,15 +42,11 @@ import { initialiseBucket, nextBucket } from "./helpers";
 //
 // Limits:
 //
-//  1. What is not detected is the case where a better index existed than
-//     the one chosen — the assertion only says the chosen name is the
-//     expected one, so a change that leaves that name alone (a column
-//     appended to the index, say) passes.
-//  2. It is measured on an empty DO with no `sqlite_stat1`, which is why
+//  1. It is measured on an empty DO with no `sqlite_stat1`, which is why
 //     the plan does not depend on row counts. The plan under gathered
 //     statistics is not measured; adding `ANALYZE` anywhere would break
 //     that premise silently.
-//  3. The plan is SQLite's, so it depends on the version workerd bundles.
+//  2. The plan is SQLite's, so it depends on the version workerd bundles.
 describe("the claim SELECT seeks the runnable index", () => {
   const expected: readonly {
     table: string;
@@ -98,11 +92,10 @@ describe("the claim SELECT seeks the runnable index", () => {
         // `next_run_at` would not do — the lower bound satisfies it on its
         // own, so demoting the due term to a residual filter stayed green
         // (measured the same way: `status=? AND next_run_at>?`). Scoped to
-        // the `SEARCH` lines naming the expected index, because the column
-        // name also shows up on lines that say nothing about that seek —
-        // an automatic index, another `SEARCH` — and any wider match would
-        // pass on a plan where `next_run_at` had fallen through to a
-        // residual filter.
+        // the `SEARCH` lines naming the expected index, to guard against a
+        // plan that spells the column on a line saying nothing about that
+        // seek — an automatic index, another `SEARCH`. Under the
+        // `next_run_at<` spelling that plan has not been measured.
         const searchLines = details.filter(
           (detail) => detail.includes("SEARCH") && detail.includes(index),
         );

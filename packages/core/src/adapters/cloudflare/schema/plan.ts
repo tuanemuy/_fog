@@ -115,10 +115,9 @@ export type MigrationPlan<
  *    stop satisfying it and `alarmSchedule.integration.test.ts` turns red
  *    on its own. The claim never reads this index.
  *
- * Limits — what is not caught is a change that leaves the *chosen index
- * name* the same (a column appended, say); both assertions measure an
- * empty DO with no `sqlite_stat1`, so the plan under gathered statistics
- * is unmeasured; and the plan is SQLite's, hence version-dependent.
+ * Limits — both assertions measure an empty DO with no `sqlite_stat1`, so
+ * the plan under gathered statistics is unmeasured, and the plan is
+ * SQLite's, hence version-dependent.
  */
 export function applyAsyncWorkTables(sql: SqlStorage): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS jobs (

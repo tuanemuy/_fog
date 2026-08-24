@@ -108,14 +108,11 @@ describe("nextAlarmTime", () => {
   });
 });
 
-// **For the four re-arm minima, this is the only thing that detects a
-// change breaking the plan while leaving the index names and their count
-// alone** — a reworked column list, a widened partial predicate, or a
-// deleted redundant predicate. The claim `SELECT` is a different
-// statement and has an assertion of its own, in
+// This measures the plan of the Alarm's four re-arm minima. The claim
+// `SELECT` is a different statement and has an assertion of its own, in
 // `rowRunner.integration.test.ts`. That the indexes exist under their
-// declared names is pinned separately again, by
-// `schema.integration.test.ts` comparing the whole list of names.
+// declared names is pinned separately, by `schema.integration.test.ts`
+// comparing the whole list of names.
 //
 // **Which of the two assertions catches a *narrowed* partial predicate
 // depends on how the narrowing is spelled** (measured on the DO pool,
@@ -132,18 +129,16 @@ describe("nextAlarmTime", () => {
 // Neither the index definitions nor the redundant predicates are
 // load-bearing for correctness: drop either and every statement still
 // answers, silently falling back to `*_completed_idx` — a seek to the
-// status group followed by a scan of it. Nothing throws, so asserting the
-// chosen index name is the whole of the protection here.
+// status group followed by a scan of it. Nothing throws.
 //
 // Asserting "no `SCAN`" cannot carry that on its own: the fallback to
 // `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
 // for the very plan this exists to reject. It is kept below as a
 // secondary condition only.
 //
-// Limits — what is not detected is a change that leaves the *chosen index
-// name* the same (a column appended, say); this measures an empty DO with
-// no `sqlite_stat1`, so the plan under gathered statistics is unmeasured;
-// and the plan is SQLite's, hence version-dependent.
+// Limits — this measures an empty DO with no `sqlite_stat1`, so the plan
+// under gathered statistics is unmeasured, and the plan is SQLite's, hence
+// version-dependent.
 describe("the Alarm's four minima are index seeks (TC-outboxDelivery-006)", () => {
   // Paired by position with `ALARM_MINIMUM_QUERIES`, which is exported so
   // the plan is measured against the text the module actually issues

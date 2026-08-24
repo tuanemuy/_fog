@@ -40,7 +40,7 @@ Tests  4 failed | 8 passed (12)
 
 #38 が `docs/runtime_cloudflare.md` に operator 経路の設計を書き切ったが、**実装は #38 のスコープ外**とした（#38 の ADR-001 / ADR-015 / ADR-016）。その結果、runbook の配送の operator 導線は「契約は確定・実行手段は無い」という状態にある。
 
-- maintenance RPC は3本実装済みだが、**どれにも到達手段が無い** — wrangler に DO の RPC を直接呼ぶ口は無く、state Worker は `fetch` を持たない（常に 404）。テストから DO stub を直接呼ぶ以外に経路が無い
+- maintenance RPC は3本実装済みだが、**どれにも到達手段が無い** — wrangler に DO の RPC を直接呼ぶ口は無く、state Worker の `fetch` は 404 を無条件に返すだけで何もルーティングしない。テストから DO stub を直接呼ぶ以外に経路が無い
 - `read-delivery-backlog` / `delete-quarantined-event` は**名前と契約だけが確定**していて実装が無い
 - `spec/manual-tests/account.md` TC-44〜46 の前提手段が揃わないため、これらのマニュアルテストは実行できない
 

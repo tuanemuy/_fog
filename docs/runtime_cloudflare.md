@@ -481,7 +481,7 @@ That is why there are two operator paths, not one: **the DO's maintenance entrie
 
 ### 8.2 The operator path (design; not a procedure)
 
-> **Reality: None ([#80](https://github.com/tuanemuy/fog/issues/80)). Every entry described in 8.3–8.5 is unreachable — all seven of them, including the two that are implemented. There is no workaround.** `wrangler` has no command that calls a Durable Object RPC; the state Worker's `fetch` answers 404 unconditionally and routes nothing; and the request Worker's only DO call is the local-only schema-version diagnostic. Outside a test process, no code path invokes them.
+> **Reality: None ([#80](https://github.com/tuanemuy/fog/issues/80)). Every entry described in 8.3–8.5 is unreachable — all seven of them, including the two that are implemented. There is no workaround.** `wrangler` has no command that calls a Durable Object RPC; the state Worker's `fetch` answers 404 unconditionally and routes nothing; and the request Worker's only DO call that reaches a maintenance entry is the local-only schema-version diagnostic — its business RPCs and the mail consumer's send-materials RPC (4.3) do call Durable Objects, and reach none of the entries in chapter 10. Outside a test process, no code path invokes them.
 
 The design below is settled so that #80 implements a contract rather than inventing one.
 
@@ -803,7 +803,7 @@ The audit record is the one in (a), with the withdrawal-reversal decision writte
 
 Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delivery/tuning.ts`) and `IDENTITY_TUNING_DEFAULTS` (`packages/core/src/application/identity/tuning.ts`), with what fixes it.
 
-**Those two declarations are the source of truth; the tables below are a copy of them.** The limit that comes with the copy: **nothing compares the two mechanically.** Move a value in `tuning.ts` and this chapter goes stale in silence, so moving one means moving the other in the same change. The single exception is `dlqRetentionMs`, and even there the test (`wranglerConfig.test.ts`) pins the declaration against the `.tpl` headers, not against this document.
+**Those two declarations are the source of truth; the tables below are a copy of them.** The limit that comes with the copy: **nothing compares the two mechanically.** Move a value in `tuning.ts` and this chapter goes stale in silence, so moving one means moving the other in the same change. The exceptions are the five declarations the queue consumers carry — `eventsMaxRetries`, `dlqMaxRetries`, `eventsMaxBatchTimeoutMs` and `eventsRetryDelayMs` against every request-Worker config, and `dlqRetentionMs` against the deploy templates' headers — and even there the test (`wranglerConfig.test.ts`) pins each declaration against `wrangler.toml` and the `.tpl` files, not against this document.
 
 **These are settled, and four forms of reason recur — neither exhaustive nor disjoint** — a platform ceiling, a constraint `createDeliveryTuning` checks at construction, the one measurement recorded on [#37](https://github.com/tuanemuy/fog/issues/37), and a copy of a value the wrangler config states. **A value that matches none of the four is a judgement made against the shape the machinery requires, and not a derivation**; the "What fixes it" column says which, one row at a time, and a row that gives a reason rather than a source is one of those judgements.
 

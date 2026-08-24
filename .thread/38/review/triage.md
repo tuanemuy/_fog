@@ -160,3 +160,39 @@ fix内訳: runbook 9 / adapter 3 / application 5 / spec 3
 R3: 新規 19 / fix 15 / fix-editorial 3 / wont-fix 2 / defer 0 / 継承 1（方針フェーズ: 実施）
 
 fix内訳: runbook 6 / adapter 3 / application 4 / spec 2
+
+---
+
+# R4（4周目）
+
+**件数の実態:** 4観点の生の指摘は **8 件**（runbook B0/W1・adapter B0/W1・application B0/W3・spec B0/W3）。**Blocker はゼロ**。重複は0組で、8件すべてが別の場所・別の命題を指す。
+
+**継承:** R1〜R3 の台帳・`triage-keys.md` と Key が完全一致する既出は **0 件**。最も近いのは adapter W-001（`alarmSchedule.ts` の冒頭ブロック）と application W-001（`pruneMaxRowsPerPass` の 100-bind 根拠）だが、いずれも**命題が違う**ので新規として審議した。
+
+- adapter W-001 — ADR-036 が決着させたのは「この段落は写しを増やすから削除せよ」であり、R4 は**段落を残したうえで `canonical` という語の宛先だけを問う**。削除要求ではないので蒸し返しに当たらない
+- application W-001 — R3 runbook W-001 は `docs/runtime_cloudflare.md:831` を直し、R4 は**同じ命題の正本側（`delivery/tuning.ts:136`）が直っていない**ことを指す。ファイルが違う
+
+## 台帳
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `docs/runtime_cloudflare.md:484/8.2 の「request Worker の DO 呼び出しは診断だけ」`（runbook W-001） | R4 | fix | **現物確認: request Worker から DO を取る経路は3本ある** — (1) `server.cloudflare.ts:92-96` の診断 `readSchemaVersion`、(2) `queueHandlers.ts:135-136` の mail consumer → `getResetMailMaterials`、(3) `identityGateway.ts`（`di/serverCloudflare.ts:144` で request Worker の container に配線され、`presentation/currentUser.ts:65` / `session.ts:54` から `findCredentialForLogin` / `initializeAccount` / `readAccountState` 等を呼ぶ）。同文書 4.3 `:287` / 8.6 `:589` / 2章 `:130` がこの3本を前提に書かれており、`:484` の3句目だけが孤立して偽。**射程を「maintenance エントリを叩く経路」へ限定する1句を入れる。Reality 判定（None / #80）は動かさない** | 0 |
+| `alarmSchedule.ts:10/「canonical」を名乗る場所が2つある`（adapter W-001） | R4 | fix | **現物確認: 正本を名乗る場所が2つある** — `alarmSchedule.ts:10`「This block is the canonical statement of the mechanism below.」と、`spec/database/index.md:1032`「発行形の正本は「Alarm の多重化」」/ `spec/inventory/adapter.md:167`「（発行形の正本は `spec/database/index.md`「Alarm の多重化」）」。**裁定: spec 側を正本とし、JSDoc を「コード側の一次記述であり、正本は `spec/database/index.md`「Alarm の多重化」」の形へ直す** — 理由は3つ。(a) `CLAUDE.md` は spec/ を規則の権威と定める、(b) spec 側は**2箇所が既に spec を指しており**、コード側1箇所を直すほうが変更が小さく片側だけ直した矛盾が残らない、(c) spec を書き替えると C3 の範囲が7点目へ広がり ADR-030 / ADR-034 の宣言を覆すことになるが、JSDoc の事実訂正なら **ADR-035 の但し書き**（どの群にも属さず見つけた時点で直す）に収まる。**ADR-036 の決着（段落そのものは残す）は維持する** — 直すのは語の宛先だけで、段落は削らない | 0 |
+| `delivery/tuning.ts:136/pruneMaxRowsPerPass の「100-bind の内側」`（application W-001） | R4 | fix | **現物確認: 掛かっていない制約を確定根拠として書いている** — `rowRunner.ts:347-357` の `pruneCompleted` が発行するのは `DELETE … WHERE key IN (SELECT … WHERE status = ? AND completed_at < ? ORDER BY completed_at LIMIT ?)` で **bind は行数に依らず常に3個**。3箇所のうち**正しいのは runbook `:831`（「The bind ceiling does not apply here … spends three binds whatever the row count」）と `rowRunner.ts:333-335`（「the 100-parameter ceiling is not in play」）の2つで、誤っているのは `tuning.ts:136` の括弧書き1句だけ**。R3 runbook W-001 が runbook 側を直したときに正本側が取り残された形。**括弧内を「1トランザクションで消してよい量の判断であり、bind 上限は掛からない」へ書き替える**（値 50 は動かさない） | 0 |
+| `docs/runtime_cloudflare.md:806/「機械的に突き合わされる唯一の例外は dlqRetentionMs」`（application W-002） | R4 | fix | **現物確認: 主張は正しく、宣言は偽** — `wranglerConfig.test.ts` の `queue consumer config matches the declared delivery tuning` は `REQUEST_CONFIGS` 3本すべてに対し `eventsMaxRetries` / `dlqMaxRetries` / `eventsMaxBatchTimeoutMs` / `eventsRetryDelayMs`（`retry_delay ?? 0`）の**4宣言**を突き合わせており、`dlqRetentionMs`（`.tpl` ヘッダの `--message-retention-period-secs 600`）はその5つ目。**同じ PR の `tuning.ts:41-53` は正しく4宣言を書いており、runbook の前文だけが「唯一」と閉じている。** 閉じた形の偽の全数宣言なので開く — 「例外は queue consumer 由来の5宣言であり、いずれも `.tpl` / `wrangler.toml` に対する pin であってこの文書に対する pin ではない」 | 0 |
+| `delivery/tuning.ts:41-44/dlqMaxRetries の config 側の対応キー`（application W-003） | R4 | fix | **現物確認: 対応キーは DLQ consumer の `max_retries`** — `apps/web/wrangler.toml:76-80` の2本目の `[[queues.consumers]]`（`queue = "…-events-dlq"`）が `max_retries = 1` を持ち、`wranglerConfig.test.ts` も `dlq?.maxRetries` と突き合わせている。`dead_letter_queue`（`wrangler.toml:72`）は **events consumer 側の文字列**で、テストでは `events?.deadLetterQueue === dlq?.queue` の**名前一致**として別に検証されている。3値3キーの位置対応が1つずれている。runbook `:833`（「mirrors the DLQ consumer's `max_retries`」）は正しいので、**正本側の主語を分ける**（events consumer の `max_retries` / `max_batch_timeout` と、DLQ consumer の `max_retries`） | 0 |
+| `.thread/38/testing.md:148/確認項目2 手順3 の期待行番号`（spec W-001） | R4 | fix | **実行確認: 現物は `:24` / `:42` / `:46`**（`git grep -n "status = 'pending'" -- alarmSchedule.ts` の3件）。`testing.md:148` は `:26` / `:44` / `:48` と書いており、R3 の `nextAlarmTime` JSDoc 復元で2行ずれたもの。件数（3件）と形は合うので判定自体は通るが、行番号で突き合わせると偽 FAIL になる。**直し方は「行番号を落として件数と形だけを期待にする」を採る** — 同じ `testing.md` の確認項目15 が「行番号では判定しない」と既に宣言しており、更新ではなく削除のほうが同じずれの再発を止める | 0 |
+| `.thread/38/{steps,testing,progress}.md/計画成果物が durableObjectBase.ts の JSDoc 訂正を反映していない`（spec W-002） | R4 | fix | **実行確認: 3点すべて真。** (a) `steps.md:48` は「`durableObjectBase.ts` — **触らない。** maintenance RPC は1本も足さない。」と宣言しているが、同ファイルは JSDoc 訂正（ADR-036 の 2）で出荷されている → 「maintenance RPC は1本も足さない。JSDoc の事実訂正は ADR-035 / ADR-036 に従う」の形へ。(b) `git diff --name-only $(git merge-base main HEAD)...HEAD -- . ':(exclude).thread'` は **18 ファイル**で、`testing.md:780` の「17 ファイル」は1本少ない → 18 へ。(c) `progress.md:43` と **起票済み #80 の本文**が「state Worker は `fetch` を持たない（常に 404）」と書いており、本 PR が `state.ts` の JSDoc をまさに訂正した命題の旧断定が残っている（`gh issue view 80` で本文にも実在を確認）→ 「`fetch` は 404 を無条件に返すだけでルーティングしない」へ。**#80 本文を直すかは要確認** | 0 |
+| `.thread/38/review/triage-keys.md/R2・R3 の wont-fix が反映されていない`（spec W-003） | R4 | wont-fix（対応済み） | **現物確認: 既に更新済み。** `.thread/38/review/triage-keys.md` は現に6行の `wont-fix` を載せており（`spec/usecases/identity.md` の C3 範囲 / `alarmSchedule.ts:10-16` の段落 / `delivery/types.ts` の `completed_at` nullability / `tuning.test.ts` の床の片側 / `delivery/tuning.ts` 制約1 の左辺第2項 / 運用値の写し）、ADR-036 の4件も理由の所在として名指ししている。「表が空」「R1 時点のまま」という記述は**配布時点の古い写しを見たもの**で、現物には当たらない。**新たな修正は要らない** | 0 |
+
+## 逆方向の裁定（R4）
+
+- **adapter W-001 —— 「JSDoc を直す」対「spec を直す」** —— 内容は4箇所すべてで一致しているので、どちらを正本にしても記述は変わらない。決め手はコスト非対称性である。**spec 側を正本にすると直すのは1ファイル1語**、**コード側を正本にすると spec 2箇所を書き替えることになり、C3 が7点目へ広がって ADR-030 / ADR-034 の宣言をこのラウンドで覆す**。加えて `CLAUDE.md` は spec/ を規則の権威と置いている。**spec を正本とする。** ADR-036 が守った「段落は残す」とは独立の問題なので、蒸し返しには当たらない。
+- **application W-001 / W-002 / W-003 の共通形** —— 3件とも「**正本（`tuning.ts` / runbook 前文）の側だけが誤っていて、写しの側が正しい**」という同じ形をしている。R1 の裁定（写しは減らさず正本の所在を並記する）が正しく効いている一方、正本を直す作業がラウンドをまたいで取り残されやすいことを示している。**3件とも写しには一切触らず、正本の1句ずつだけを直す。**
+- **spec W-003 を `wont-fix` にする根拠** —— 「指摘が偽」ではなく「メインが既に是正済み」である。台帳には残すが修正単位は起こさない。R5 で同じ指摘が出たら本行を理由に `wont-fix`。
+
+## ラウンドブロック
+
+R4: 新規 8 / fix 7 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
+
+fix内訳: runbook 1 / adapter 1 / application 3 / spec 2

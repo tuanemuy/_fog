@@ -7,11 +7,13 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
 /**
  * The four statements the wake-up time is composed from.
  *
- * **This block is the canonical statement of the mechanism below.**
- * Whoever restates part of it does so because that reader needs it where
- * they stand. Limit — nothing compares the restatements with this one:
- * the `EXPLAIN QUERY PLAN` assertion measures the plan, not the prose, so
- * a change to the mechanism has to be carried to each restatement by hand.
+ * **The canonical statement of the issued form is `spec/database/index.md`
+ * "Alarm の多重化"; this block restates it on the code side.** Every
+ * restatement — this one included — exists because that reader needs it
+ * where they stand. Limit — nothing compares the restatements with the
+ * canonical one: the `EXPLAIN QUERY PLAN` assertion measures the plan, not
+ * the prose, so a change to the mechanism has to be carried to each
+ * restatement by hand.
  *
  * **The four are issued as four statements on purpose.** Each one is a
  * leading-column equality plus the minimum of the next column, so each is

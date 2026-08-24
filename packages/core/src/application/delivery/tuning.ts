@@ -39,10 +39,11 @@ import { SystemError, SystemErrorCode } from "../errors";
  * in `docs/runtime_cloudflare.md`.
  *
  * **Where a declared value meets the real setting.** `eventsMaxRetries`,
- * `dlqMaxRetries` and `eventsMaxBatchTimeoutMs` also appear in the request
- * Worker's wrangler config (the events consumer's `max_retries` /
- * `dead_letter_queue` / `max_batch_timeout`), and the agreement between
- * the two is held by
+ * `eventsMaxBatchTimeoutMs` and `dlqMaxRetries` also appear in the request
+ * Worker's wrangler config — the first two as the events consumer's
+ * `max_retries` / `max_batch_timeout`, the third as the **DLQ consumer's
+ * own `max_retries`**, a separate consumer block. The agreement between
+ * the declarations and the config is held by
  * `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts`,
  * which compares the four declarations against every request-Worker
  * config in the repository — the local `wrangler.toml` and both deploy
@@ -133,7 +134,13 @@ export type DeliveryTuning = Readonly<{
   /** Retention of normally-terminated rows; the abnormal ones are kept forever. */
   publishedRetentionMs: number;
   doneRetentionMs: number;
-  /** Rows one prune sweep may delete (kept inside the 100-bind ceiling). */
+  /**
+   * Rows one prune sweep may delete — a judgement about how much a single
+   * transaction may remove at once. **Unlike `jobsMaxRowsPerChunk` above,
+   * no bind ceiling reaches this value**: the sweep is one `DELETE … WHERE
+   * key IN (SELECT … LIMIT ?)`, which spends three binds whatever the row
+   * count.
+   */
   pruneMaxRowsPerPass: number;
 
   /** Declared counterparts of the request Worker's queue-consumer config. */

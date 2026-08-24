@@ -20,6 +20,10 @@ function capture(fn: () => unknown): unknown {
 // from the declared consumer settings — 3 × (0 + 30,000). Pinned from both
 // sides below, so that moving one of those declarations lands here rather
 // than leaving the number quoted in the JSDoc and the runbook behind.
+// Which side of the floor is inclusive is deliberately left unpinned: the
+// two tests below fix the number and the rejection below it, and whether
+// exactly the floor is accepted changes no operator action and no design
+// decision.
 const QUEUE_RETRY_FLOOR_MS = 90_000;
 
 describe("createDeliveryTuning", () => {

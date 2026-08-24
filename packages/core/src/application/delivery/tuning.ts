@@ -5,8 +5,10 @@ import { SystemError, SystemErrorCode } from "../errors";
  *
  * **The values are settled, but not all by the same kind of reason.**
  * Four kinds recur, and they are neither exhaustive nor disjoint: a
- * platform ceiling this module records (the three queue ceilings, and the
- * bind-parameter budget behind `jobsMaxRowsPerChunk`); participation in a
+ * platform ceiling this module records (the bind-parameter budget behind
+ * `jobsMaxRowsPerChunk`, which is SQLite's own, and the three queue
+ * ceilings, which are read off the local broker and unverified against
+ * the production Queue); participation in a
  * constraint {@link createDeliveryTuning} enforces
  * (`queueMaxRetryPeriodMs`, `dlqRetentionMs`, `resetTokenTtlMs`,
  * `publishedRetentionMs` — a check bounds those four, it does not choose
@@ -188,11 +190,14 @@ export type DeliveryTuning = Readonly<{
   resetTokenTtlMs: number;
 
   /**
-   * Measured Cloudflare Queue ceilings (miniflare's queues broker:
-   * `MAX_MESSAGE_BATCH_COUNT` / `MAX_MESSAGE_BATCH_SIZE` /
-   * `MAX_MESSAGE_SIZE_BYTES`). Only the per-message one can bite today
-   * because the relay publishes row by row, but all three are carried so
-   * that a future move to `sendBatch` cannot overlook a ceiling.
+   * Queue ceilings read off miniflare's queues broker constants
+   * (`MAX_MESSAGE_BATCH_COUNT` / `MAX_MESSAGE_BATCH_SIZE` /
+   * `MAX_MESSAGE_SIZE_BYTES`). **Limit: unverified against the production
+   * Queue** — nothing in this repository observes what the platform
+   * enforces, so all three stand on the local broker only. Only the
+   * per-message one can bite today because the relay publishes row by
+   * row, but all three are carried so that a future move to `sendBatch`
+   * cannot overlook a ceiling.
    */
   queueMaxBatchCount: number;
   queueMaxBatchBytes: number;
@@ -261,11 +266,14 @@ export const DELIVERY_TUNING_DEFAULTS: DeliveryTuning = {
  * maximum retry period plus the DLQ retention, and differ only in what
  * bounds it.
  *
- *  1. `< resetTokenTtl` — a functional requirement, read against a
- *     conservative upper bound: the second term is the worst-case age a
- *     message can reach on its way to the DLQ handler, not time a
- *     successful delivery spends. Holding the sum under the TTL is what
- *     makes the link still work at the far end of that bound.
+ *  1. `< resetTokenTtl` — a functional requirement: what has to hold is
+ *     that the **last events-queue retry** still finds the token live,
+ *     that retry being the last attempt that carries the link at all.
+ *     The sum is a conservative stand-in for that window. Its second
+ *     term is the worst-case age a message can reach on its way to the
+ *     DLQ handler — margin added on top, not time a delivery spends —
+ *     and **the DLQ leg carries no delivery**: `handleDlqBatch` logs the
+ *     message's identity, acks, and sends nothing.
  *  2. `<= publishedRetention` — the send-materials guard requires the row
  *     to exist, so a delivery arriving after the prune removed it always
  *     misses.

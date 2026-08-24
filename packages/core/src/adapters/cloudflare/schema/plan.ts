@@ -92,9 +92,12 @@ export type MigrationPlan<
  * `schema.integration.test.ts`, which compares the whole list of names;
  * which index each of the Alarm's four statements ends up on is asserted
  * in `alarmSchedule.integration.test.ts`, the only place a change that
- * leaves the names and the count alone — a reworked column list or
- * partial predicate — can be caught, because such a change costs the
- * plan, not the answer.
+ * leaves the names and the count alone — a reworked column list, or a
+ * widened partial predicate — can be caught, because such a change costs
+ * the plan, not the answer. Limit — narrowing a partial predicate is not
+ * caught: the statement spells `AND status = 'pending'` out, so the
+ * narrowed predicate stays syntactically satisfied and the index goes on
+ * being chosen.
  */
 export function applyAsyncWorkTables(sql: SqlStorage): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS jobs (

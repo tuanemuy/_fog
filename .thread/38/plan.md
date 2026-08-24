@@ -32,13 +32,15 @@
 
 ### 含まれるもの
 
-runbook（`docs/runtime_cloudflare.md` の全面書き下ろし）と `README.md` の同期に加えて、次の3群だけが runbook 以外への変更である。
+runbook（`docs/runtime_cloudflare.md` の全面書き下ろし）と `README.md` の同期に加えて、次の3群が runbook 以外への**判断を要する**変更である。
+
+**3群のほかに、事実誤りの JSDoc 訂正がある。これはどの群にも属さず、見つけた時点で直す**（`apps/web/app/worker/cloudflare/state.ts` の `fetch` ハンドラの記述がこれに当たる）。**条件は「export も挙動も型も動かさず、現物と1対1で照合できる事実の訂正であること」**で、これを満たすものは群を1つ起こすほどの判断を要さない。満たさないものは3群のどれかに入れるか、スコープ外である（ADR-035）。
 
 | # | 変更 | ADR-001 の条件の当たり方 |
 |---|---|---|
 | C1 | Alarm 再武装の4本を索引の seek にする（`schema/plan.ts` の索引定義2行 + `alarmSchedule.ts` の runnable 側2本への冗長述語 + `schema.integration.test.ts:51-53` のコメント訂正 + EQP テスト。**`INDEXED BY` は使わない**。ADR-020） | #51 が本 Issue へ明示的に渡した判断。runbook の Alarm 章と運用値章が、この判断が済むまで書けない。**同じ断定が `schema.integration.test.ts` のコメントにもあり、片方だけ直すと残る**（3周目 arch S-003） |
 | C2 | 運用値を確定形にする（`delivery/tuning.ts` / `identity/tuning.ts` / `delivery/types.ts` の JSDoc、統合テストのコメント2件）。**値は1つも動かさない**（ADR-019 で `dlqRetentionMs` の値上げを撤回したので `.tpl` 2本は対象外） | 受け入れ条件4 の「確定している」は、コードが自ら「provisional」「実体は #38」と書いている状態と両立しない |
-| C3 | spec の最小訂正4点（lease 側の索引定義セル2つ / 断定2箇所に runnable 側だけの条件を並記 / spike の記述 / 索引形の検証手段の注記と判定点の数）。**これは着手時点の契約であり、最終範囲ではない** — レビュー中に ADR-029 が5点目（`spec/database/index.md:1027` / `:1030` / `:471`）、ADR-030 が6点目（`spec/usecases/identity.md:11`）を足して**6点・5ファイル・15 行**になった。**最終範囲の正本は ADR-030 の Consequences であり、この行は据え置く** | C1 で実測と断定が入れ替わるため。**セルと文の書き替えだけで、行を1つも足さない。全数列挙・全数表・制約2本のいずれも伸ばさない** |
+| C3 | spec の最小訂正4点（lease 側の索引定義セル2つ / 断定2箇所に runnable 側だけの条件を並記 / spike の記述 / 索引形の検証手段の注記と判定点の数）。**これは着手時点の契約であり、最終範囲ではない** — レビュー中に ADR-029 が5点目（`spec/database/index.md:1027` / `:1030` / `:471`）、ADR-030 が6点目（`spec/usecases/identity.md:11`）を足して**6点・5ファイル**になった。**最終範囲の正本は ADR-030 の Consequences（宣言形は ADR-034 が改めた）であり、この行は据え置く** | C1 で実測と断定が入れ替わるため。**セルと文の書き替えだけで、行を1つも足さない。全数列挙・全数表・制約2本のいずれも伸ばさない** |
 
 ### 含まれないもの
 
@@ -86,7 +88,7 @@ runbook（`docs/runtime_cloudflare.md` の全面書き下ろし）と `README.md
 | AC-18 | 1クエリの結果セット合計サイズ上限が、**「実測不能・出典は公式ドキュメント・この値に依存する設計は現時点で無い」**として運用値の全数表に1行ある | コメント1 §3 / S-001 | 7 |
 | AC-19 | `delivery/tuning.ts` / `identity/tuning.ts` / `delivery/types.ts` から「provisional」の自称と literal `#38` が消え、**導出であって実測ではない**という限界と再測定の条件が代わりに書かれている。**値は1つも動いていない**（`dlqRetentionMs` は 600,000 のまま。`.tpl` 2本は無変更で `wranglerConfig.test.ts` が緑のまま） | ADR-008 / ADR-019 / 受け入れ条件4 | 5 |
 | AC-20 | Alarm 再武装の4本が `EXPLAIN QUERY PLAN` で**それぞれ目的の索引名**（`jobs_runnable_idx` / `jobs_lease_idx` / `outbox_runnable_idx` / `outbox_lease_idx`）**を選ぶ**ことをテストが確認する。テストは**ステップ4 より前に追加され、4本とも落ちることを確認してある**。テストは `schema/plan.ts` が張る現物の DDL に対して回るので、**索引の削除・改名・部分述語の変更・冗長述語の削除のいずれでも落ちる**（(b') では索引欠落時に例外が上がらないので、これが唯一の検知手段である）。`alarmSchedule.ts` の "Limit: none of the four is a seek" が削除され、**`INDEXED BY` が1つも入っていない** | #51 引き継ぎ3 / ADR-020 / arch P-002・P-003 | 1, 3, 4 |
-| AC-21 | `spec/database/index.md:458` / `:565` の lease 側の索引定義セルが `(status, lease_until)` へ更新され、**索引一覧の行数は変わっていない**。索引の断定2箇所（`spec/database/index.md:517` / `spec/inventory/adapter.md:167` の `ADP-outbox-relay-001`）が、**runnable 側2本にだけ条件を並記した形**（部分索引の述語を構文的に満たす形で書く必要がある）になっており、**lease 側2本には条件が書かれていない** | ADR-020 / ADR-017 / arch P-002・P-003 | 2 |
+| AC-21 | `spec/database/index.md:458` / `:565` の lease 側の索引定義セルが `(status, lease_until)` へ更新され、**索引一覧の行数は変わっていない**。索引の断定3箇所（`spec/database/index.md:517` / `:1032` の索引利用表の再武装行 / `spec/inventory/adapter.md:167` の `ADP-outbox-relay-001`）が、**runnable 側2本にだけ条件を並記した形**（部分索引の述語を構文的に満たす形で書く必要がある）になっており、**lease 側2本には条件が書かれていない** | ADR-020 / ADR-017 / arch P-002・P-003 | 2 |
 | AC-22 | `spec/database/index.md:480` の3階層の上限の「値は実装が spike で出して運用設計が確定する」が、**spike の成立条件（`jobs.kind` の handler が1つ以上）と、それまでの値がプラットフォーム上限からの導出であること**を書いた形へ訂正されている | ADR-008 / arch P-005 | 2 |
 | AC-23 | `SESSION_SECRET` / メール provider の秘密を含む**秘密の帰属表**があり、生成・設定コマンド・**配布範囲（どの Worker に属するか）**・ローテーション方針が揃っている。**DO の中から出ない鍵と request Worker 側の写像鍵が区別**され、**この表が全数ではないこと**（3本目の導出鍵は #12、previous keyring と鍵コミットメントは #67、`worker-configuration.d.ts` が宣言する帰属未定義の2本）が並記されている | 受け入れ条件5 / 対応項目4 / S-007 / arch S-005 | 7 |
 | AC-24 | **Queue メッセージをログへ出さない**（載せてよいのは `event.id` と `type` まで）/ **DLQ を外部の監視基盤・ログ集約先へ転送しない** の2条が運用ルールとして書かれ、`owner_token` の明示的例外の代償であることが書かれている。**2条が守られていることの確認方法**（レビュー観点と、**実行できる grep のコマンド**）が並記されている | 受け入れ条件6 / 対応項目5 / 2周目 coverage P-004 | 7 |
@@ -129,7 +131,7 @@ runbook（`docs/runtime_cloudflare.md` の全面書き下ろし）と `README.md
 ## テスト方針
 
 - **Alarm 再武装**（`packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts`。**`durableObject.integration.test.ts` ではない** — 対象の4本は `alarmSchedule.ts` の文であり、同モジュールの振る舞いテスト（`nextAlarmTime` / `rearm`）が既にそこにある。索引欠落の唯一の検知手段である以上、**次に索引を触る人が最初に開くファイルに置く**。3周目 arch S-002）— 4本それぞれについて `EXPLAIN QUERY PLAN` を実行し、**目的の索引名を選ぶこと**を assert する。`SCAN` の有無は補助条件に留める。**テストは実装（ステップ4）より前のステップ3 として追加し、その時点で4本とも落ちることを確認する**（arch P-002 / P-006）。**このテストは索引欠落の唯一の検知手段でもある** — ADR-020 では索引が落ちても例外が上がらず黙って遅くなるだけなので、索引の削除・改名・部分述語の変更・冗長述語の削除のいずれでも落ちる形にする（arch P-003）
-- **テストは1本も足さない — 上の EQP アサーション以外は。** `dlqRetentionMs` を据え置いた（ADR-019）ので、`tuning.test.ts` の制約検証も `wranglerConfig.test.ts` の `dlqRetentionMs / 1000` との突き合わせも**現行値のまま緑**であり、足すべき新しいケースが無い
+- **足すテストは、上の EQP アサーションと、床 90,000 ms を両側から固定する2本**（`delivery/__tests__/tuning.test.ts`）**だけである。** 後者は `delivery/tuning.ts` の JSDoc が床の**数**を書き下ろしたことに対する担保で、`CLAUDE.md`「a guarantee needs either a test or a type that fails when it breaks」が要求する形である（ADR-033）。**それ以外は1本も足さない** — `dlqRetentionMs` を据え置いた（ADR-019）ので、`tuning.test.ts` の制約検証も `wranglerConfig.test.ts` の `dlqRetentionMs / 1000` との突き合わせも**現行値のまま緑**であり、値の側に足すべき新しいケースは無い
 - **性能アサーションは1つも足さない。** ADR-014 の所要時間計測は一過性であり、値と計測条件は runbook にのみ残す（arch S-002）
 - **ドキュメントの静的確認**（grep）— `docs/` 配下4ファイルに `processed_events` / `relay worker` / `pruner` / `dlq worker` が現れないこと（**英語の実在形で見る。「D1 の outbox」のような日本語の検出語は定義上0件になる**）。`D1` 単独は判定に使えないので、既知の正当ヒット2ファイルはホワイトリストとして runbook に記録する。`git grep -n "#38"` が追跡対象で0件（ビルド成果物を拾わないよう `git grep` を使う。S-004 / arch S-003 / 2周目 coverage S-002）
 - **マニュアルテストは回さない。** TC-45 は operator 経路を前提にしており、その経路は本 Issue のスコープ外なので**実行できない**。runbook にはその旨を実体3値で書く

@@ -110,7 +110,10 @@ describe("nextAlarmTime", () => {
 
 // **This is the only thing that detects a change breaking the plan while
 // leaving the index names and their count alone** — a reworked column
-// list or partial predicate, or a deleted redundant predicate. That the
+// list, a widened partial predicate, or a deleted redundant predicate.
+// Limit — narrowing a partial predicate is not detected: the statement
+// spells `AND status = 'pending'` out, so the narrowed predicate stays
+// syntactically satisfied and the index goes on being chosen. That the
 // indexes exist under their declared names is pinned separately, by
 // `schema.integration.test.ts` comparing the whole list of names.
 //

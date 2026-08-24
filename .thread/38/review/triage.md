@@ -106,3 +106,57 @@ fix内訳: runbook 11 / adapter 1 / application 5 / spec 3
 R2: 新規 27 / fix 20 / fix-editorial 4 / wont-fix 3 / defer 0 / 継承 0（方針フェーズ: 実施）
 
 fix内訳: runbook 9 / adapter 3 / application 5 / spec 3
+
+---
+
+# R3（3周目）
+
+**件数の実態:** 4観点の生の指摘は **24 件**（runbook B2/W6・adapter B1/W3・application B1/**W7**・spec B2/W2）。application レビューの Summary は「Warnings: 6」と書いているが本文は W-001〜W-007 の **7 件**を挙げている（Summary 側の数え落とし）。重複4組を統合して **20 件**を審議した。
+
+**統合した重複（4組）:**
+
+- runbook B-001 = application B-001 —— `docs/runtime_cloudflare.md:328` / `:837` の「90,000 ms の床は pin されていない」
+- adapter W-003 = application W-001 —— `delivery/types.ts:157-160` の「non-null として読んでよい」と `?? 0` の同居
+- adapter W-001 = spec W-002 —— `spec/inventory/adapter.md:167` の4本の列挙が素朴形のまま
+- application W-007 = spec B-002 —— `plan.md:132`「テストは1本も足さない」と出荷された2本
+
+**継承:** Key が完全一致する既出は 0 件。ただし `alarmSchedule.ts:10-16` の段落削除要求だけは R2 adapter W-004 と**同一ファイル・同一行・同一命題**なので継承として扱う（再指摘 3）。
+
+**再指摘 3 到達（エスカレーション対象、4件）:** 下表の「再指摘」欄が 3 のもの。いずれも ADR で決着させ、以後のラウンドで蒸し返さない。
+
+## 台帳
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `docs/runtime_cloudflare.md:328,837/90,000 ms の床が「pin されていない」`（runbook B-001 = application B-001） | R3 | fix | 現物確認: 本 PR が `delivery/__tests__/tuning.test.ts` に `QUEUE_RETRY_FLOOR_MS = 90_000` を両側から留める2本を足しており、「not itself pinned anywhere」「goes stale in silence」は同一 PR 内の `tuning.ts:67-71` の JSDoc と正面から矛盾する。**テストのほうが強い担保なので runbook を実態へ合わせる**（逆向きは採らない） | 1 |
+| `docs/runtime_cloudflare.md:603,581/DLQ のログ行が「Workers Logs に残る」`（runbook B-002） | R3 | fix | 実行確認: `grep -rn observability apps/web/wrangler*` は **0 件**（6本すべてに `[observability]` が無い）、`gh issue view 22` は **OPEN**。章8 の唯一の残余を実体より強く書いており、章14 に追跡行も無い | 0 |
+| `docs/runtime_cloudflare.md:831/pruneMaxRowsPerPass の 100-bind 根拠`（runbook W-001） | R3 | fix | 現物確認: `rowRunner.ts:341-358` の `pruneCompleted` は `DELETE … WHERE key IN (SELECT … LIMIT ?)` で **bind は件数に依らず常に3個**。同関数の JSDoc 自身が「the 100-parameter ceiling is not in play」と書いており、章12冒頭の4形式の分類にも反する（判断値であって上限ではない） | 0 |
+| `docs/runtime_cloudflare.md:829,838/「constraint 1 / 2 from above」の前方参照`（runbook W-002） | R3 | fix-editorial | 現物確認: 番号が振られるのは 12.3（`:856`）だけで、12.1（`:812`）より**後ろ**。読み手が上へ探して見つからないが、行き先は同章内なので行動は変わらない。`constraint 2 (12.3)` の形へ | 0 |
+| `docs/runtime_cloudflare.md:330,668/WAF ルールの実体3値が2つある`（runbook W-003） | R3 | fix | 現物確認: 章5 が `both are Available`、9.4 が `Reality: None (#18)`。冒頭の規約（マーカーが答えるのは1問だけ）を同じ対象で2度破っている。9.4 を唯一のマーカー保持者にする | 0 |
+| `docs/runtime_cloudflare.md:488/operator ハンドラの設置場所`（runbook W-004） | R3 | fix | 現物確認: diagnostic handler（`DIAGNOSTIC_PATH` / `handleDiagnostic`）は `apps/web/app/server.cloudflare.ts:46,77` にあり `app/worker/cloudflare/` には無い。#80 が契約として読む節なので、モジュールと配線点を分けて書く | 0 |
+| `docs/runtime_cloudflare.md:538/requeue が書く列数`（runbook W-005） | R3 | fix | 現物確認: `durableObjectBase.ts:338-341` の `UPDATE` は `status, next_run_at, attempt, completed_at, owner_token` の **5列を1文で書く**。「4列」と直後の `owner_token` 再発行が同居している。コード側 JSDoc も同時に揃える | 0 |
+| `docs/runtime_cloudflare.md:486,708,898,457/次の編集者への指示・編集判断の弁明`（runbook W-006） | R3 | fix-editorial | **同族の3回目**（R1 `:307,331` / R2 `:424,877,505,852,775`）。方針は毎回同じで、残っている箇所だけが変わっている。**今回で打ち切るため、`git grep` で「編集指示・弁明」形の全数を洗って一括で落とす**。ADR で「本文に編集方針を書かない」を規則として固定し、以後は指摘しない | 3 |
+| `alarmSchedule.integration.test.ts:111-114 / schema/plan.ts:93-97 / runbook:432 / spec/testcases/async/outboxDelivery.md:14/「部分述語の変更でも落ちる」が偽`（adapter B-001） | R3 | fix | **自分で実測して確認**: `jobs_runnable_idx` の部分述語を `IN ('pending','running')` → `= 'pending'` へ**狭める**と、`alarmSchedule.integration.test.ts` は 12 passed、統合スイート全体も 230 passed で**1本も赤くならない**（確認後に `git checkout` で復元済み・作業ツリー clean）。文が `AND status = 'pending'` を綴るので狭めた述語を構文的に満たすため。**直し方は「テストを強くする」ではなく「4箇所の断定を実態へ合わせ、限界を1文で並記する」を採る** — ADR-020 が「守りは EQP テストだけ」と決めた射程を広げず、CLAUDE.md の第2の選択肢（限界の並記）で閉じる | 0 |
+| `spec/inventory/adapter.md:167 / spec/testcases/async/outboxDelivery.md:14/4本の列挙が素朴形のまま`（adapter W-001 = spec W-002） | R3 | fix | **同族の3回目**（R1 `spec/database/index.md:506-515` / R2 `spec/database/index.md:1032`）。毎回1箇所ずつ直しては別の写しが残る形なので、**今回は `git grep "WHERE status='pending'"` で残る全数を洗い、発行形へ一括で揃える**。セル内の書き替えのみで行は増えず C3 の「行を足さない」に抵触しない | 3 |
+| `alarmSchedule.ts:10-16/冒頭段落がドキュメント運用のメタ記述`（adapter W-002） | R3 | wont-fix（継承） | **R1・R2 の裁定を維持する** — 写しは AC-15 / AC-20 / AC-21 が要求しており、この段落はその「限界の並記」そのもの。R3 も AC 側を動かす根拠を出していない。**同一行への3回目**なので ADR で決着を固定し、以後は指摘しない。ただし段落内の**4ファイル列挙は現に不完全**（`spec/inventory/adapter.md` / `spec/testcases/async/outboxDelivery.md` が漏れている）ので、**列挙だけを落として「Limit — nothing compares the restatements with this one」の1文へ縮める**（R2 が「the two integration tests」に対して出した裁定の延長） | 3 |
+| `delivery/types.ts:157-160/「non-null として読んでよい」と `?? 0` の同居`（adapter W-003 = application W-001） | R3 | fix | **同族の3回目**（R1 fix-editorial / R2 wont-fix）。ただし R3 は命題が違う — **本 PR が新たに書いた「may read the column as non-null」という1文が現物と食い違う**（`durableObjectBase.ts:299` / `:478` は `?? 0`）。**`?? 0` の変更は R1・R2 の裁定どおり採らない**（NULL は同一文で書かれるので発生しない）。**JSDoc の当該1文だけを「不変条件はあるが、実装は `?? 0` で防御的に読む」へ訂正する。** ADR で決着を固定し、以後は指摘しない | 3 |
+| `delivery/tuning.ts:190-196/「Measured Cloudflare Queue ceilings」に限界が並記されていない`（application W-002） | R3 | fix | 現物確認: フィールド JSDoc は miniflare の broker 定数を出所として書くが「production の Queue に対しては未検証」を持たず、runbook `:839-841` の3行だけがそれを持つ。**正本をコード側に置いた本 PR の設計と逆向き**（R2 application W-007 が runbook 側を直した対の残り半分）。`Measured` の語も出所どおりの言い方へ | 1 |
+| `delivery/__tests__/tuning.test.ts:100-108/床が片側からしか固定されていない`（application W-003） | R3 | wont-fix | 主張は技術的に正しい（第3チェックを `<` → `<=` にすると実効的な床は 90,001 になり 89,999 は依然弾かれる）が、**その 1 ms は operator の行動も設計判断も1つも変えない**。式そのものを両側から留めるテストは既に立っており、宣言値のどれを動かしても赤くなる。3本目のテスト追加は W-007 で是正中のスコープをさらに広げる。**要確認** | 0 |
+| `delivery/tuning.ts:264-268 / docs/runtime_cloudflare.md:860/制約1の「far end」に配送が無い`（application W-004） | R3 | fix | **同族の3回目**（R1 `:245-247` / R2 `:247-248`）。毎回「実体の無い経路」を別の言い方で置き直しており、`handleDlqBatch` は全件 `ack()` でメールを1通も出さない以上「far end」も同じ穴。**今回で文言を確定させる** — 押さえるべきは「events queue の最終 retry がトークンの生存中に届くこと」であり、和は そのための保守的な代用。**ADR で確定文を固定し、以後は指摘しない** | 3 |
+| `docs/runtime_cloudflare.md:808/「takes four forms」が閉じて読める`（application W-005） | R3 | fix-editorial | 現物確認: `tuning.ts:5-7` は既に「Four kinds recur, and they are neither exhaustive nor disjoint」へ直っており（R2 application B-001 の成果）、runbook 側だけが閉じた言い方で残っている。catch-all の「judgement」が続くので事実は正しい | 1 |
+| `docs/runtime_cloudflare.md:810/spike で見直すのは「三階層すべて」`（application W-006） | R3 | fix | 現物確認: `tuning.ts:25-27` は「tiers 1 and 2 are the values to revisit then (tier 3 is the bind ceiling and moves only with SQLite)」と正しく書いており、12.1 の `jobsMaxRowsPerChunk` 行も「SQLite's 100-bind ceiling」。矛盾しているのは章前文1行だけ | 0 |
+| `.thread/38/plan.md:132 / steps.md:116/「テストは1本も足さない」と出荷された2本`（application W-007 = spec B-002） | R3 | fix | **テストを足したこと自体は正しい**（`tuning.ts` の JSDoc が「floor of 90,000 ms」という数を伴う保証を書き下ろした以上、CLAUDE.md の保証則がテストを要求する）。**方針宣言のほうを実態へ更新し、ADR を1本起こして決着を記録する。** これを直さないと B-001 の取り残しが再発する | 0 |
+| `.thread/38/adr.md ADR-030 / testing.md:157 / plan.md AC-21/C3 の最終範囲が実 diff と1行ずれる`（spec B-001） | R3 | fix | **実行確認**: `git diff --stat $(git merge-base main HEAD) -- spec/` は **5 files / 16 insertions / 16 deletions**、`spec/database/index.md` は **12:12**。ADR-030 の宣言（15 行 / 11:11）と1行ずれ、ずれている `spec/database/index.md:1032` は ADR-030 の列挙に無く、ADR-029 は逆に「もともと一致している側」として挙げている。`testing.md:157`（15 行）と `:204`（16/16・12:12）が同じ確認項目の中で食い違っており、Phase 4 が偽の FAIL を出す | 1 |
+| `.thread/38/plan.md/`state.ts` がスコープ3群の外にある`（spec W-001） | R3 | fix | 変更内容は正しく（`state.ts:22-26` の `fetch` は 404 を返す）、メインが「この PR に含める」と裁定済み。欠けているのは **plan.md の「次の3群だけ」という閉じた宣言との整合**だけ。スコープ表に1行足すか但し書きを置く。B-002 / spec B-001 と同じ ADR で拾えば足りる | 0 |
+
+## 逆方向の裁定（R3）
+
+- **adapter B-001 —— 「spec / JSDoc を実態に合わせる」対「テストを強くする」** —— 実測で偽であることは確定した。テストを強くする形（`sqlite_master` の DDL 本文を assert する）は**索引定義の写しをもう1つ増やす**うえ、ADR-020 が「守りは EQP テストだけ」と決めた射程を本 PR で拡張することになる。**CLAUDE.md は「テストか型、またはその場での限界の並記」を等価に認めている**ので、後者を採る。4箇所すべてに**同一の1文**を置き、片側だけ直す形を作らない。
+- **adapter W-002 / adapter W-003 / application W-004 / runbook W-006 —— 3回目に達した4件** —— いずれも「毎ラウンド同じ命題が別の行番号で戻ってくる」形である。**判定を ADR に固定し、`git grep` で残る全数を洗って一括で閉じる**（1箇所ずつ直すからこそ再発している）。以後のラウンドでこの4件が再提出されたら、ADR 番号を理由に `wont-fix` とする。
+- **application W-003（床の通る側）を wont-fix にする根拠** —— 対称性それ自体は規則ではない。identity 側が両側を留めているのは、そちらの床が**宣言値に追随しない固定リテラル**という別の性質を持つためであって、delivery 側に同じ形を要求する根拠にはならない。
+
+## ラウンドブロック
+
+R3: 新規 19 / fix 15 / fix-editorial 3 / wont-fix 2 / defer 0 / 継承 1（方針フェーズ: 実施）
+
+fix内訳: runbook 6 / adapter 3 / application 4 / spec 2

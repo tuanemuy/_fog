@@ -155,11 +155,16 @@ export type QuarantinedEventSummary = Readonly<{
  * the only statement that writes `completed_at = NULL` back is the
  * operator re-drive, which sets `status = 'pending'` in that same
  * statement and therefore takes the row out of the set as it clears the
- * column. That is why `listQuarantinedEvents` (`durableObjectBase.ts`)
- * may read the column as non-null. **Limit: a third statement writing
- * the status column would break it, and nothing here would notice** — a
- * `NULL` would fall outside the keyset predicate entirely rather than
- * sorting at either end, since every comparison against it is UNKNOWN.
+ * column. The invariant therefore holds, and `listQuarantinedEvents`
+ * (`durableObjectBase.ts`) still reads the column through `?? 0`: the
+ * column is nullable, so the read has to be total, and what keeps the
+ * `NULL` branch unreachable is those two statements rather than the type.
+ * **Limit: that `?? 0` is a total read, not a recovery.** A third
+ * statement writing the status column would break the invariant and
+ * nothing here would notice — a `NULL` falls outside the keyset predicate
+ * entirely rather than sorting at either end, since every comparison
+ * against it is UNKNOWN, and one in the last row of a page collapses the
+ * cursor to `0`, which hands the next page the whole set from the start.
  */
 export type QuarantinedEventCursor = Readonly<{
   completedAt: number;

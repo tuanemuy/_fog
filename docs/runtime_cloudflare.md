@@ -325,9 +325,9 @@ Three settings govern production behaviour and **none of them can be read back f
 
 **`message_retention_period` does not bound how long a message sits in the DLQ.** It bounds how long the queue keeps a message *no consumer has taken*. A consumer **is** bound to the DLQ and it acks everything (8.6), so dwell time is set by how fast batches form. Raising this number buys an operator no time whatsoever; what it does is widen the worst-case age of a message on its way to the handler, which is what the two delivery constraints read it as.
 
-`queueMaxRetryPeriodMs` has no wrangler key of its own, so the declared value is **a budget, not a guarantee**. `createDeliveryTuning` only checks it covers `eventsMaxRetries * (eventsRetryDelayMs + eventsMaxBatchTimeoutMs)` — a floor of 90,000 ms against the declared 300,000, **computed from today's declared values and not itself pinned anywhere**. Whether the platform actually stops retrying inside that window is unverifiable here.
+`queueMaxRetryPeriodMs` has no wrangler key of its own, so the declared value is **a budget, not a guarantee**. `createDeliveryTuning` only checks it covers `eventsMaxRetries * (eventsRetryDelayMs + eventsMaxBatchTimeoutMs)` — a floor of 90,000 ms against the declared 300,000, **recomputed from those three declarations and pinned to that number from both sides by `packages/core/src/application/delivery/__tests__/tuning.test.ts`**, so moving any of them turns the suite red rather than leaving the figure behind. Whether the platform actually stops retrying inside that window is unverifiable here.
 
-**Before the deploy, two of the three are settable** — the DLQ retention through `wrangler queues update`, and the WAF rule; both are Available. **The queue's maximum retry period is not a setting at all** and moves only when the three consumer values it derives from do. **After the deploy** none of them is readable from the repository, and `wrangler queues info <name>` — the one command that would show the first — needs a `CLOUDFLARE_API_TOKEN` and a provisioned queue. No Pulumi stack has been `up`ed (`Pulumi.<stage>.yaml` still carries `REPLACE_WITH_CF_ACCOUNT_ID`), so **there is no queue to ask** and the check is unavailable today. Once a stack is up, the command is the check.
+**Two of the three are settable at all** — the DLQ retention through `wrangler queues update`, and the WAF rule in the dashboard. **The queue's maximum retry period is not a setting at all** and moves only when the three consumer values it derives from do. **Whether the WAF rule is in place carries its marker in 9.4 and nowhere else**; this chapter is about readback, not about reach. `wrangler queues update` and `wrangler queues info <name>` — the one command that would show the DLQ retention back — **mean something only after step 1 of 4.1**: each needs a `CLOUDFLARE_API_TOKEN` and a provisioned queue, and no Pulumi stack has been `up`ed (`Pulumi.<stage>.yaml` still carries `REPLACE_WITH_CF_ACCOUNT_ID`), so **there is no queue to update or to ask**. Once a stack is up, `queues update` is the setting and `queues info` is the check. **After the deploy** none of the three is readable from this repository.
 
 ## 6. Schema migration and local state
 
@@ -429,7 +429,7 @@ SELECT min(lease_until)  AS v FROM outbox_events
 
 **Dropping either mechanism costs a plan, not an answer.** Remove the redundant term or the leading column and every statement still returns the right time; it just falls back to `*_completed_idx` and scans a status group. Nothing throws.
 
-That each index exists and is named as declared is pinned by `packages/core/src/adapters/cloudflare/__tests__/schema.integration.test.ts`, which compares the whole list, so a deletion or a rename turns that file red. **What only the `EXPLAIN QUERY PLAN` assertion in `packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts` catches is the change that keeps every name and the count and breaks the plan anyway** — an index's column list or partial predicate, or the runnable statements' redundant term — because it asserts the index *name* each statement resolves to. "No `SCAN`" would not do: the fallback to `*_completed_idx` is a `SEARCH` as well.
+That each index exists and is named as declared is pinned by `packages/core/src/adapters/cloudflare/__tests__/schema.integration.test.ts`, which compares the whole list, so a deletion or a rename turns that file red. **What only the `EXPLAIN QUERY PLAN` assertion in `packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts` catches is the change that keeps every name and the count and breaks the plan anyway** — a reworked column list, a *widened* partial predicate, or a deleted redundant term — because it asserts the index *name* each statement resolves to. "No `SCAN`" would not do: the fallback to `*_completed_idx` is a `SEARCH` as well. **Limit — narrowing a partial predicate is not caught**: the statement spells `AND status = 'pending'` out, so a predicate narrowed to that stays syntactically satisfied and the index goes on being chosen.
 
 **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS requires the lease to have expired, so a DO holding nothing but claimed rows would otherwise re-arm on a past `next_run_at`, wake, claim nothing, and re-arm on the same past time — spinning. On a leased row `next_run_at <= lease_until` always holds, so the four-way minimum agrees with the "count leased rows as `max(next_run_at, lease_until)`" reading.
 
@@ -454,7 +454,7 @@ Locally, read them from the DO's SQLite file (chapter 6). **In production none o
 
 `GET /__diagnostics/schema-version?locator=dir:g1:b0` answers for the bucket you name. It takes bucket-shaped locators only — accepting the `userId` form would answer "does this account hold data", which is exactly the disclosure the restriction exists to prevent.
 
-**There is no cross-DO sweep, in production or locally.** Durable Objects cannot be enumerated by the platform, `list-bucket-user-ids` is unimplemented, and the reverse map from a DO's internal id to a `userId` does not exist. In production even the single-bucket check is gone, because the diagnostic route is not registered in any deployed stage. **A fail-closed DO is found by a user reporting an error, or not at all.** This is a known limit, not an oversight — see chapter 14.
+**There is no cross-DO sweep, in production or locally.** Durable Objects cannot be enumerated by the platform, `list-bucket-user-ids` is unimplemented, and the reverse map from a DO's internal id to a `userId` does not exist. In production even the single-bucket check is gone, because the diagnostic route is not registered in any deployed stage. **A fail-closed DO is found by a user reporting an error, or not at all.** Chapter 14 tracks it.
 
 ### 7.5 `sweep-reset-tokens` keeps a bucket armed
 
@@ -483,9 +483,9 @@ That is why there are two operator paths, not one: **the DO's maintenance entrie
 
 > **Reality: None ([#80](https://github.com/tuanemuy/fog/issues/80)). Every entry described in 8.3–8.5 is unreachable — all seven of them, including the two that are implemented. There is no workaround.** `wrangler` has no command that calls a Durable Object RPC; the state Worker's `fetch` answers 404 unconditionally and routes nothing; and the request Worker's only DO call is the local-only schema-version diagnostic. Outside a test process, no code path invokes them.
 
-The design below is settled so that #80 implements a contract rather than inventing one. **Changing it means editing this section first.**
+The design below is settled so that #80 implements a contract rather than inventing one.
 
-**(a) Shape.** `POST /__operator/<entry>` on the request Worker, in `fetch`, next to the diagnostic handler. It lives in `apps/web/app/worker/cloudflare/` — a bare Worker handler that goes through no TanStack Start code, the same shape as `queueHandlers.ts`. The body is validated at the transport boundary with Zod; the DO stub is taken from the existing `doStubs.ts` seam; the RPC envelope is unwrapped by `callDurableObject` and its `SerializedError` mapped to a status.
+**(a) Shape.** `POST /__operator/<entry>` on the request Worker. **The handler module goes in `apps/web/app/worker/cloudflare/`** — a bare Worker handler that goes through no TanStack Start code, the same shape as `queueHandlers.ts`. **The wiring point is separate**: `apps/web/app/server.cloudflare.ts`'s `fetch` calls it beside the diagnostic handler, which is defined in that file itself rather than in `worker/cloudflare/`. The body is validated at the transport boundary with Zod; the DO stub is taken from the existing `doStubs.ts` seam; the RPC envelope is unwrapped by `callDurableObject` and its `SerializedError` mapped to a status.
 
 **Locator validation is per entry and is not just a regular expression.** `DIRECTORY_LOCATOR` (`^dir:g\d+:b\d+$`) admits any generation and any bucket number, and `IdentityDirectoryDurableObject` is constructed with `allowInitialize: true` — so a request for `dir:g9:b999` would **permanently create a new, empty Identity Directory DO** that nothing can ever find again. Each entry declares which locator forms it accepts, and bucket-shaped locators are additionally checked against the generations and bucket counts the keyring declares.
 
@@ -535,7 +535,7 @@ A row reaches `quarantined` when the relay's publish attempts are exhausted (`re
 
 **`requeue-quarantined-event`** — implemented, unreachable.
 
-Writes four columns in one transaction: `status = 'pending'`, `next_run_at = now`, `attempt = 0`, `completed_at = NULL`. `terminal_reason` is **kept** — it is the only record of why the row was quarantined. `owner_token` is **re-minted**, and that is the only thing that closes the exposure window: any `(event.id, owner_token)` pair that reached the queue or the DLQ before the quarantine stops passing the send-materials guard. The transaction is followed by a `rearm()`, which is not optional — a DO holding only quarantined rows is by definition disarmed, and that is precisely the situation an operator is re-driving from.
+Writes five columns in one statement: the four state columns — `status = 'pending'`, `next_run_at = now`, `attempt = 0`, `completed_at = NULL` — and a **re-minted `owner_token`**. `terminal_reason` is **kept** — it is the only record of why the row was quarantined. Re-minting the token is the only thing that closes the exposure window: any `(event.id, owner_token)` pair that reached the queue or the DLQ before the quarantine stops passing the send-materials guard. The transaction is followed by a `rearm()`, which is not optional — a DO holding only quarantined rows is by definition disarmed, and that is precisely the situation an operator is re-driving from.
 
 **Try the re-drive before anything else.** It is the only action that closes the token window, and it is safe to run twice.
 
@@ -561,7 +561,7 @@ A job reaches `poison` when forward progress is exhausted — or, for a row that
 
 **`requeue-poisoned-job`.**
 
-Writes the same four columns as the quarantine re-drive — `status = 'pending'`, `next_run_at = now`, `attempt = 0`, `completed_at = NULL` — keeps `terminal_reason`, and re-arms. `payload` and `payload_digest` are **not** replaced: this is a re-drive of the same work, not a re-submission of different work.
+Writes the same four state columns as the quarantine re-drive — `status = 'pending'`, `next_run_at = now`, `attempt = 0`, `completed_at = NULL` — keeps `terminal_reason`, and re-arms. `payload` and `payload_digest` are **not** replaced: this is a re-drive of the same work, not a re-submission of different work.
 
 **Rows whose `terminal_reason` starts with `cleanup-material-lost:` are not re-drive candidates.** That reason means the rollback found its materials already gone; re-driving can never make progress, and doing it in bulk turns a bounded incident into an unbounded loop. Those rows are what explicit deletion is for.
 
@@ -578,7 +578,7 @@ Writes the same four columns as the quarantine re-drive — `status = 'pending'`
 
 **The DLQ handler records and discards.** `handleDlqBatch` in `apps/web/app/worker/cloudflare/queueHandlers.ts` logs one line per message and calls `message.ack()` on every one of them, with no `retry()` anywhere; when the batch itself fails, `runQueueBatch` calls `ackAll()` for a DLQ batch. A consumer *is* bound to the DLQ in every config. **So "a message sits in the DLQ" and "re-drive the DLQ" both describe things that do not happen here.**
 
-**What you get is one log line, carrying `event.id` and `type` and nothing else.** That is the whole of what the hygiene rules allow about a queue message, and it is the whole of what survives.
+**What you get is one log line, carrying `event.id` and `type` and nothing else.** That is the whole of what the hygiene rules allow about a queue message, and it is the whole of what survives. **In production, not even that is retained**: no wrangler config in this repository declares an `[observability]` block, so nothing keeps the line past the invocation that wrote it — see 8.7.
 
 **What is lost and what remains when a message reaches the DLQ:**
 
@@ -600,7 +600,7 @@ Therefore:
 
 - **Restrict who can read the DLQ** to the same people who may reach the operator path (8.2). It is not a lower-sensitivity surface than the maintenance entries; it is the same sensitivity by a different route.
 - **Keep no copy of a message.** Not in a ticket, not in a paste, not in an incident channel.
-- **The reach control covers the log readers too.** The message itself is acked within seconds and is gone. The log line is not — it persists in Workers Logs for as long as retention holds. The log carries only `event.id` and `type`, which is deliberately not enough to pass the guard on its own, but it is the durable half of a credential and the audience for it should be the operator audience.
+- **The reach control covers the log readers too.** The message itself is acked within seconds and is gone. The log line is written regardless — but **nothing in this repository retains it in production**: none of the six wrangler configs declares an `[observability]` block, so Workers Logs is off, and setting it up is [#22](https://github.com/tuanemuy/fog/issues/22). What is readable in production today is the standard output of a `wrangler tail` session for as long as somebody holds one open, so the reach control applies to whoever that is. The log carries only `event.id` and `type`, which is deliberately not enough to pass the guard on its own, but it is the durable half of a credential and the audience for it should be the operator audience.
 - **Never forward the DLQ to an external monitoring or log-aggregation sink.** That prohibition is the price of carrying `owner_token` on the message at all.
 
 ### 8.8 Storage pressure
@@ -705,7 +705,7 @@ Vite's development error overlay renders thrown values with full stacks and capt
 
 ¹ The four rotation entries are listed here for completeness only. **Their operational substance — pre-execution approval and audit format, chunk sizing, the deploy ordering of the two rotations, the ordering to use when both keys leak at once, and notifying users that links to the old bucket die — is written by [#67](https://github.com/tuanemuy/fog/issues/67), not here.** The one piece of rotation operations that stays in this document is the PITR interaction in 11.3 (c), because it is a step of the PITR procedure and leaving it out would make a leaked key look retired when it is not.
 
-**Three entries have a settled name and contract with no implementation**: `read-delivery-backlog`, `delete-quarantined-event`, `delete-poisoned-job`. Settling them here is what lets #74 and #80 implement rather than design.
+**Three entries have a settled name and contract with no implementation**: `read-delivery-backlog`, `delete-quarantined-event`, `delete-poisoned-job`.
 
 **Reach control for every row above is the design in 8.2.** No entry gets its own.
 
@@ -805,9 +805,9 @@ Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delive
 
 **Those two declarations are the source of truth; the tables below are a copy of them.** The limit that comes with the copy: **nothing compares the two mechanically.** Move a value in `tuning.ts` and this chapter goes stale in silence, so moving one means moving the other in the same change. The single exception is `dlqRetentionMs`, and even there the test (`wranglerConfig.test.ts`) pins the declaration against the `.tpl` headers, not against this document.
 
-**These are settled, and what settles them takes four forms** — a platform ceiling, a constraint `createDeliveryTuning` checks at construction, the one measurement recorded on [#37](https://github.com/tuanemuy/fog/issues/37), and a copy of a value the wrangler config states. **A value that matches none of the four is a judgement made against the shape the machinery requires, and not a derivation**; the "What fixes it" column says which, one row at a time, and a row that gives a reason rather than a source is one of those judgements.
+**These are settled, and four forms of reason recur — neither exhaustive nor disjoint** — a platform ceiling, a constraint `createDeliveryTuning` checks at construction, the one measurement recorded on [#37](https://github.com/tuanemuy/fog/issues/37), and a copy of a value the wrangler config states. **A value that matches none of the four is a judgement made against the shape the machinery requires, and not a derivation**; the "What fixes it" column says which, one row at a time, and a row that gives a reason rather than a source is one of those judgements.
 
-**No value here comes from a spike on a real workload, and none can today**: **no `jobs.kind` handler is registered yet**, so there is nothing whose per-wake-up cost could be timed. That is the trigger — **the spike runs once the first handler lands** (tracked on [#12](https://github.com/tuanemuy/fog/issues/12); [#74](https://github.com/tuanemuy/fog/issues/74) would satisfy it too), and the three-tier job bound is what to revisit then.
+**No value here comes from a spike on a real workload, and none can today**: **no `jobs.kind` handler is registered yet**, so there is nothing whose per-wake-up cost could be timed. That is the trigger — **the spike runs once the first handler lands** (tracked on [#12](https://github.com/tuanemuy/fog/issues/12); [#74](https://github.com/tuanemuy/fog/issues/74) would satisfy it too), and **tiers 1 and 2 of the three-tier job bound are what to revisit** then; tier 3 is the bind ceiling and moves only with SQLite.
 
 ### 12.1 Delivery
 
@@ -826,16 +826,16 @@ Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delive
 | `jobsBackoffMaxDelayMs` | 300,000 | same — a cap that does not bind at five attempts |
 | `jobsMaxAttempts` | 5 | same — 2 s, 4 s, 8 s, 16 s, so ≈ 30 s before the row turns `poison` (or enters its rollback stage) |
 | `failClosedRearmIntervalMs` | 300,000 | fixed interval, **no backoff** — the cause is deployment state and the DO must keep checking at a steady rate |
-| `publishedRetentionMs` | 86,400,000 | 24 h. Participates in constraint 2 from above, which only requires it to reach 900,000 — a 96× margin, so the constraint does not fix the value |
+| `publishedRetentionMs` | 86,400,000 | 24 h. Participates in constraint 2 (12.3), which only requires it to reach 900,000 — a 96× margin, so the constraint does not fix the value |
 | `doneRetentionMs` | 86,400,000 | matched to `publishedRetentionMs`; two retentions that differ would need a reason |
-| `pruneMaxRowsPerPass` | 50 | inside the 100-bind ceiling with room for the sub-query form |
+| `pruneMaxRowsPerPass` | 50 | a judgement about how much one pass may delete inside a single transaction. **The bind ceiling does not apply here**: the `DELETE … WHERE key IN (SELECT … LIMIT ?)` form spends three binds whatever the row count |
 | `eventsMaxRetries` | 3 | mirrors the events consumer's `max_retries` |
 | `dlqMaxRetries` | 1 | mirrors the DLQ consumer's `max_retries`; the DLQ has no DLQ, so a retry is one redelivery then permanent discard |
 | `eventsMaxBatchTimeoutMs` | 30,000 | mirrors `max_batch_timeout` |
 | `eventsRetryDelayMs` | 0 | the config leaves `retry_delay` unset; a config that starts setting it moves this with it |
 | `dlqRetentionMs` | 600,000 | the counterpart of the out-of-band `--message-retention-period-secs 600`. **The two are pinned to each other and neither fixes the value** — `wranglerConfig.test.ts` compares the template headers' seconds against this declaration, so ten minutes is a judgement. **Bounds undelivered backlog, not DLQ dwell time** (chapter 5) |
-| `queueMaxRetryPeriodMs` | 300,000 | a budget, not a setting — floor is 90,000 (`3 × (0 + 30,000)`), checked at construction. **That 90,000 is computed from today's declared values**: move `eventsMaxBatchTimeoutMs` or `eventsRetryDelayMs` and the floor moves while this figure goes stale in silence, because the check compares the expression and not the number |
-| `resetTokenTtlMs` | 3,600,000 | 1 h. Bounds constraint 1 from above, which only requires it to exceed 900,000 — a 4× margin, so the constraint does not fix the value |
+| `queueMaxRetryPeriodMs` | 300,000 | a budget, not a setting — floor is 90,000 (`3 × (0 + 30,000)`), checked at construction. **That 90,000 is recomputed from `eventsMaxRetries`, `eventsRetryDelayMs` and `eventsMaxBatchTimeoutMs`, and `delivery/__tests__/tuning.test.ts` pins it from both sides**, so moving any of the three turns the suite red. What is not pinned is this table's copy of the number, which the chapter preamble's "nothing compares the two mechanically" already covers |
+| `resetTokenTtlMs` | 3,600,000 | 1 h. Bounds constraint 1 (12.3), which only requires it to exceed 900,000 — a 4× margin, so the constraint does not fix the value |
 | `queueMaxBatchCount` | 100 | a constant of miniflare's queues broker (`MAX_MESSAGE_BATCH_COUNT`). **Unverified against the production Queue** |
 | `queueMaxBatchBytes` | 288,000 | the same broker's `MAX_MESSAGE_BATCH_SIZE`. **Unverified against the production Queue** |
 | `queueMaxMessageBytes` | 128,000 | the same broker's `MAX_MESSAGE_SIZE_BYTES`, **unverified against the production Queue**; the only one of the three that can bite today, since the relay publishes row by row |
@@ -857,7 +857,7 @@ The four lockout values are chosen against the shape the domain requires, not ag
 
 **There are exactly two, and that is all of them.** Both share the left-hand side `queueMaxRetryPeriodMs + dlqRetentionMs`; only the bound differs.
 
-1. `< resetTokenTtlMs` — **a functional requirement**: a delivery that takes the whole budget must still carry a link that works. The left-hand side is a conservative upper bound — its second term is the worst-case age of a message on its way to the DLQ handler, not time a successful delivery spends.
+1. `< resetTokenTtlMs` — **a functional requirement**: what has to hold is that the **last events-queue retry** still finds the token live, that retry being the last attempt carrying the link at all. The left-hand side is a conservative stand-in for that window — its second term is the worst-case age a message can reach on its way to the DLQ handler, margin added on top rather than time a delivery spends, and **the DLQ leg carries no delivery** (8.6).
 2. `<= publishedRetentionMs` — the send-materials guard requires the row to exist, so a delivery arriving after prune removed it always misses.
 
 `createDeliveryTuning` enforces both, plus the floor on `queueMaxRetryPeriodMs`. Writing only one lets the value-setter pick two numbers that cannot both hold, and the resulting permanent miss is close to undetectable in operation.
@@ -895,7 +895,7 @@ The sort is accepted deliberately: ordering by `next_run_at` is what stops rows 
 
 ### 12.6 The per-query result-set ceiling
 
-**A Durable Object caps the total size of one query's result set.** The value comes from Cloudflare's published limits, is **not measurable from this repository**, and **no design here depends on it today** — the export path, which is the one thing that would, is unimplemented (11.1). It is recorded so that #15 does not rediscover it.
+**A Durable Object caps the total size of one query's result set.** The value comes from Cloudflare's published limits, is **not measurable from this repository**, and **no design here depends on it today** — the export path, which is the one thing that would, is unimplemented (11.1).
 
 ### 12.7 Measured: occupancy of a shared bucket
 
@@ -971,6 +971,7 @@ Enumerated from **every file under `spec/manual-tests/`** — `index.md`, `accou
 | No operator path exists — two implemented maintenance RPCs have no caller, and two more are unimplemented | [#80](https://github.com/tuanemuy/fog/issues/80) |
 | The `poison` operator path (list / requeue / delete) does not exist | [#74](https://github.com/tuanemuy/fog/issues/74) |
 | **Re-driving the DLQ does not exist** — the handler acks every message | [#83](https://github.com/tuanemuy/fog/issues/83) |
+| **The DLQ's one log line is not retained in production** — no wrangler config declares `[observability]`, so Workers Logs is off and only a live `wrangler tail` sees it | [#22](https://github.com/tuanemuy/fog/issues/22) |
 | PITR's mandatory steps cannot be executed — two of the four have no storage, and two have storage with no operator path to it | [#81](https://github.com/tuanemuy/fog/issues/81) |
 | Manual testing has no seeding, no forced Alarm, no backoff fast-forward | [#82](https://github.com/tuanemuy/fog/issues/82) |
 | Which index the claim `SELECT` resolves to | [#84](https://github.com/tuanemuy/fog/issues/84) |

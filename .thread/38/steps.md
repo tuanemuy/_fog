@@ -4,7 +4,7 @@
 
 ## 設計
 
-runbook 以外への変更は ADR-001 の線引きで3群（C1 / C2 / C3）に限る。レイヤーの内側から外側へ並べると次のとおり。
+runbook 以外への**判断を要する**変更は ADR-001 の線引きで3群（C1 / C2 / C3）に限る。レイヤーの内側から外側へ並べると次のとおり。**事実誤りの JSDoc 訂正だけはこの3群の外にあり、見つけた時点で直す**（ADR-035）。
 
 ### ドメインモデルへの影響
 
@@ -83,7 +83,7 @@ runbook 以外への変更は ADR-001 の線引きで3群（C1 / C2 / C3）に�
 ### 2. spec の最小訂正
 
 - **対象ファイル:** `spec/database/index.md` / `spec/inventory/adapter.md` / `spec/testcases/async/outboxDelivery.md` / `spec/inventory/test.md`
-- **変更内容:** ADR-017 の4点だけ。**行を足さない。全数列挙・全数表・制約2本のいずれも伸ばさない。**（**着手時点の契約であり、最終範囲ではない** — レビュー中に ADR-029 が5点目、ADR-030 が6点目を足し、対象ファイルに `spec/usecases/identity.md` が加わって**6点・5ファイル・15 行**になった。**最終範囲の正本は ADR-030 の Consequences**。この手順書は据え置く）
+- **変更内容:** ADR-017 の4点だけ。**行を足さない。全数列挙・全数表・制約2本のいずれも伸ばさない。**（**着手時点の契約であり、最終範囲ではない** — レビュー中に ADR-029 が5点目、ADR-030 が6点目を足し、対象ファイルに `spec/usecases/identity.md` が加わって**6点・5ファイル**になった。**最終範囲の正本は ADR-030 の Consequences**、その宣言形は ADR-034。この手順書は据え置く）
   1. **索引定義のセルと用途セルを直す** — `spec/database/index.md:458` の `jobs_lease_idx` を `(status, lease_until) WHERE status = 'running'` へ、`:565` の `outbox_lease_idx` を `(status, lease_until) WHERE status = 'publishing'` へ。**同じ行の用途セルも「DO がリセットされた行の回収」から「Alarm の張り直し」へ揃える**（3周目 arch S-004）— `:471` が「回収用の `*_lease_idx` は Alarm の張り直しの材料であって、claim の入口ではない」と明示しており、回収そのものは claim の `SELECT` が行うので、用途セルだけが `:471` と食い違ったまま残る。**定義セルを触るのと同じ行の中の話であり、行は増えない**（C3 の規則の内側）。**セルの書き替えであって行の追加ではない**
   2. **断定に runnable 側だけの条件を並記する** — `spec/database/index.md:517`「4本はいずれも宣言済みの索引の先頭列等値 + 次の列の最小で引ける」と `spec/inventory/adapter.md:167` の `ADP-outbox-relay-001` にある同じ断定に、**runnable 側2本は部分索引の述語（`status IN (…)`）を構文的に満たす形で書く必要があること**を並記する（素朴に `WHERE status = 'pending'` とだけ書くとプランナは `*_completed_idx` を選ぶ）。**lease 側2本には条件を書かない** — (1) の再定義で無条件に真になるため
   3. **spike の記述を訂正する** — `spec/database/index.md:480` の「値は実装が spike で出して運用設計が確定する」を、「**spike は `jobs.kind` の handler が1つでも実装された時点で実施する。それまでの値はプラットフォーム上限からの導出である**」という形へ改める（ADR-008）
@@ -113,7 +113,8 @@ runbook 以外への変更は ADR-001 の線引きで3群（C1 / C2 / C3）に�
 
 - **対象ファイル:** `packages/core/src/application/delivery/tuning.ts` / `packages/core/src/application/identity/tuning.ts` / `packages/core/src/application/delivery/types.ts` / `packages/core/src/adapters/cloudflare/__tests__/durableObject.integration.test.ts`（478 / 901 行目のコメント）
 - **変更内容:** 設計節のとおり JSDoc を書き替える。**値は1つも動かさない**（ADR-019）。`jobsMaxRowsPerChunk` の JSDoc に「1行あたり1 bind を超える文はこの値を分母で割って使う」を追記する。`dlqRetentionMs` の JSDoc に ADR-019 の限界（縛るのは未配送分であって DLQ 滞在時間ではない）を書く。統合テストの `#38` コメント2件は「確定値だが、テストは宣言値に依存せず縮めて回す」という理由の記述へ書き替える（**テストの構造自体は変えない**）
-- **既存テストは値を動かさないのでそのまま通る** — `tuning.test.ts` の制約検証も `wranglerConfig.test.ts` の `dlqRetentionMs / 1000` との突き合わせも、現行値（600,000 / `600` 秒）で緑のままである。**テストを1本も足さない**
+- **既存テストは値を動かさないのでそのまま通る** — `tuning.test.ts` の制約検証も `wranglerConfig.test.ts` の `dlqRetentionMs / 1000` との突き合わせも、現行値（600,000 / `600` 秒）で緑のままである
+- **足すテストは `delivery/__tests__/tuning.test.ts` の2本だけである**（`QUEUE_RETRY_FLOOR_MS = 90_000` を宣言値の側と1 ms 下の拒否の側から留める）。**JSDoc が床の数を書き下ろすなら、その数を落とすテストが要る**（ADR-033）。**3本目（床がちょうど通る側）は足さない。値は1つも動かさない**
 - **理由:** AC-19。「provisional」が残っていると受け入れ条件4 の「確定している」を満たせない
 
 ### 6. 追跡 Issue を起票する

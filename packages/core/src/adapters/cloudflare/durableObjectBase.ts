@@ -258,6 +258,16 @@ export abstract class AsyncWorkDurableObject<
    * `id` tie-break within a group of equal `completed_at`, and that
    * tie-break is what makes the cursor stable.
    *
+   * **`completed_at` is read through `?? 0`, both into the cursor and
+   * into each row.** A quarantined row always carries one — the argument
+   * is in {@link QuarantinedEventCursor}, and it rests on the two
+   * statements that write the status column, not on the column type,
+   * which is nullable and so leaves a branch this read has to cover.
+   * The `?? 0` covers it and nothing more: it is not a recovery, and were
+   * the invariant ever broken, a `NULL` in the last row of a page would
+   * collapse the cursor to `0` and start the next page from the top of
+   * the set.
+   *
    * Read-only, so it does not re-arm the Alarm.
    */
   async listQuarantinedEvents(
@@ -305,11 +315,12 @@ export abstract class AsyncWorkDurableObject<
   /**
    * Operator entry: re-drives one quarantined row.
    *
-   * Four columns are written and that is all of them —
-   * `status='pending'`, `next_run_at = now`, `attempt = 0`,
-   * `completed_at = NULL`. `terminal_reason` is **kept**: it is the only
-   * record of why the row was quarantined. `owner_token` is **minted
-   * again**, which closes the exposure window — any
+   * Five columns are written in one statement and that is all of them —
+   * the four state columns `status='pending'`, `next_run_at = now`,
+   * `attempt = 0`, `completed_at = NULL`, and a re-minted `owner_token`.
+   * `terminal_reason` is **kept**: it is the only record of why the row
+   * was quarantined. Minting `owner_token` **again** closes the
+   * exposure window — any
    * `(event.id, owner_token)` pair that had reached the Queue or the DLQ
    * before the quarantine now fails the guard. The side effect is that
    * re-driving an old DLQ message for that event answers

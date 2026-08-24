@@ -8,9 +8,7 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
  * The four statements the wake-up time is composed from.
  *
  * **This block is the canonical statement of the mechanism below.**
- * Whoever restates part of it — `schema/plan.ts`, the integration tests
- * over the schema and the plan, `docs/runtime_cloudflare.md`,
- * `spec/database/index.md` — does so because that reader needs it where
+ * Whoever restates part of it does so because that reader needs it where
  * they stand. Limit — nothing compares the restatements with this one:
  * the `EXPLAIN QUERY PLAN` assertion measures the plan, not the prose, so
  * a change to the mechanism has to be carried to each restatement by hand.

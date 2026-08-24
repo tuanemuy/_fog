@@ -154,16 +154,17 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
 
 - **対応する受け入れ基準:** AC-21 / AC-22
 - **検証手段:** api
-- **目的:** C1 で実測と入れ替わった断定が spec 側で訂正され、かつ全数宣言・索引一覧・台帳総数の**行数が1つも増えていない**ことを確認する。**判定の対象は着手時点の4点ではなく、C3 の最終範囲6点（5ファイル・15 行）である**（正本は ADR-030 の Consequences）— 5点目は ADR-029 の `spec/database/index.md:1027` / `:1030` / `:471`、6点目は ADR-030 の `spec/usecases/identity.md:11`。**出荷された spec 変更のうち、ここで検証されないものが1つも無いことが判定点である**
+- **目的:** C1 で実測と入れ替わった断定が spec 側で訂正され、かつ全数宣言・索引一覧・台帳総数の**行数が1つも増えていない**ことを確認する。**判定の対象は着手時点の4点ではなく、C3 の最終範囲6点（下記5ファイル。行は1行も増減しない）である**（正本は ADR-030 の Consequences。宣言形は ADR-034）— 5点目は ADR-029 の `spec/database/index.md:1027` / `:1030` / `:471`、6点目は ADR-030 の `spec/usecases/identity.md:11`。**出荷された spec 変更のうち、ここで検証されないものが1つも無いことが判定点である**
 - **手順:**
   1. 索引定義セルと用途セル
 
      ```bash
      git grep -n "jobs_lease_idx\|outbox_lease_idx" -- spec/database/index.md
      ```
-  2. 断定2箇所
+  2. 断定3箇所（`spec/database/index.md:517` / `:1032` / `spec/inventory/adapter.md:167`）
 
      ```bash
+     git grep -n "選ばれない" -- spec/
      git grep -n "先頭列" -- spec/database/index.md spec/inventory/adapter.md
      git grep -n "ADP-outbox-relay-001" -- spec/inventory/adapter.md
      ```
@@ -191,17 +192,19 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   7. 行数が動いていないこと
 
      ```bash
-     git diff --stat $(git merge-base main HEAD) -- spec/
+     git diff --numstat $(git merge-base main HEAD) -- spec/ \
+       | awk '$1!=$2{print "MISMATCH:",$0; bad=1} END{if(!bad) print "OK: all files insertions == deletions"}'
+     git diff --numstat $(git merge-base main HEAD) -- spec/
      git diff $(git merge-base main HEAD) -- spec/
      ```
 - **期待結果:**
   - 手順1: `jobs_lease_idx` が `(status, lease_until) WHERE status = 'running'`、`outbox_lease_idx` が `(status, lease_until) WHERE status = 'publishing'`。**同じ行の用途セルが「Alarm の張り直し」へ揃っている**。同じ出力に **`:471` / `:1027` / `:1030` の3行が現れ**、いずれも「`*_lease_idx` は Alarm の張り直しの材料であって claim の入口ではない」側に立っている（`:1027` / `:1030` は**索引名を用途セルの答えとして挙げていない** — 回収は claim と同じ経路であり専用の索引を持たない、という形になっている）。`:1032`（再武装の行）だけは `*_lease_idx` を答えとして挙げてよい
-  - 手順2: 断定に **runnable 側2本にだけ**「部分索引の述語を構文的に満たす形で書く必要がある」旨が並記され、**lease 側2本には条件が書かれていない**
+  - 手順2: 1本目が **3件**（`spec/database/index.md:517` / `:1032` / `spec/inventory/adapter.md:167`）で、これが断定の全数である。3件とも **runnable 側2本にだけ**「部分索引の述語を構文的に満たす形で書く必要がある」旨が並記され、**lease 側2本には条件が書かれていない**。2本目は索引定義セル側（`:458` / `:565`）と `:517` の本文を、3本目は台帳の該当行の本文を読むためのもので、**件数そのものは判定に使わない**
   - 手順3: 「spike は `jobs.kind` の handler が1つでも実装された時点で実施する / それまでの値は**プラットフォーム上限と1件の過去実測**からの導出であって実走行の測定ではない」という形になっている（**確定根拠の書き方が `.thread/38/adr.md` / runbook 章12 / `delivery/tuning.ts` と揃っていること**）。**`spec/` は Issue 番号を持たない**（ADR-032）ので、実測の出所の番号がここに書かれていたら誤りである
   - 手順4: 両ファイルとも `EXPLAIN QUERY PLAN` のアサーションで機械的に確認する旨へ直り、**判定点が「この2点だけ」から「3点」へ整合**している
   - 手順5: 1本目が **3件**（`spec/database/index.md:471` / `:1027` / `:1030`）。2本目は **0件** — `:471` から修飾語「回収用の」が落ちており、`spec/` 全体に残っていない
   - 手順6: **1件**（`spec/usecases/identity.md:11`）。「いずれも暫定値であって測定値ではない」が消え、3群それぞれの確定根拠（(i) 正本の節が置く制約の内側での運用設計 / (ii) 構築時に検査する下限の不等式 / (iii) ドメインの3規則）が書かれている。`identity/tuning.ts` の settled 化と食い違わない
-  - 手順7: `git diff --stat` が **5 files / 16 insertions / 16 deletions**（各ファイル 1:1、`spec/database/index.md` のみ 12:12）。**判定は insertions = deletions と1ファイルずつの 1:1（`spec/database/index.md` を除く）で行う** — 総数そのものは訂正が1文増えるたびに動くので、これを FAIL の根拠にしない。索引一覧の行・maintenance 経路の全数列挙・3類型の全数表・`spec/inventory/test.md` の台帳総数の**いずれも行数が変わっていない**
+  - 手順7: 1本目が `OK: all files insertions == deletions` を出す。**これが判定点である** — C3 は既存の文とセルの書き替えだけなので、**どのファイルでも insertions = deletions になり、行は1行も増減しない**。2本目に現れるファイルが **`spec/database/index.md` / `spec/inventory/adapter.md` / `spec/inventory/test.md` / `spec/testcases/async/outboxDelivery.md` / `spec/usecases/identity.md` の5本ちょうど**であり、6点目までの列挙（ADR-030 Consequences）の外にあるファイルが1つも無い。**行数の総数は判定に使わない** — 1つの訂正が1文で済むか2文になるかで動く数であり、C3 が守るのは総数ではなく「行を足さない」だからである（ADR-034）。索引一覧の行・maintenance 経路の全数列挙・3類型の全数表・`spec/inventory/test.md` の台帳総数の**いずれも行数が変わっていない**ことを3本目の diff で確かめる
 - **確認ポイント:** **「claim は `*_runnable_idx` で絞り込む」（`spec/database/index.md:457` / `:1026`）を直していないこと。** これは現状偽だが本 Issue では閉じず、別 Issue（ステップ6 の6番）で追跡する取り決めである（ADR-021）。ここを触ると `rowRunner.ts` の変更が要り ADR-001 の線を越える（`:1027` / `:1030` が索引名を挙げない形になっているのは、**#84 の射程である `:1026` の偽の断定を二重に持たないため**である。ADR-029）。手順7 で行が増えていたら、C3 の「行を足さない」規則が破れている。**手順5・6 が空振りしたら、ADR-029 / ADR-030 の追加分が出荷されていないか、検証されないまま出荷されている**
 
 ### 4. 運用値モジュールが確定形になり、値が1つも動いていない
@@ -237,7 +240,7 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   - 手順1: `provisional` が **0 件**（着手前はこの grep 範囲で4件 — `delivery/tuning.ts:6` / `identity/tuning.ts:17` と、`durableObject.integration.test.ts:478` / `:901`）。`#38` も **0 件**
   - 手順2: 差分が **JSDoc / コメントのみ**。数値リテラルの変更が1つも無い。とくに `dlqRetentionMs` が **600_000 のまま**。`dlqRetentionMs` の JSDoc に「この値が縛るのは consumer が引く前の未配送分であって DLQ 滞在時間ではない」が書かれている。`jobsMaxRowsPerChunk` の JSDoc に「1行あたり1 bind を超える文はこの値を分母で割って使う」が追記されている。`QuarantinedEventCursor` の JSDoc が確定形と `completed_at` が NULL の行の限界へ書き替わっている
   - 手順3: **3ファイルとも差分なし**
-  - 手順4: `packages/core/src/application/delivery/__tests__/tuning.test.ts` / `.../identity/__tests__/tuning.test.ts` / `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts` が緑（`pnpm test:unit` は **39 files / 1020 tests**）。**増えたテストは `delivery/__tests__/tuning.test.ts` の2本だけ**（`puts the declared consumer settings at the quoted floor` / `rejects a retry period one millisecond below that floor` — 根拠の全数宣言を「閉じた形」から「開いた形」へ移したぶんの床の検査。着手前は 1018）。**値を動かしたことの徴候ではない**ことを手順2 の差分と併せて見る
+  - 手順4: `packages/core/src/application/delivery/__tests__/tuning.test.ts` / `.../identity/__tests__/tuning.test.ts` / `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts` が緑（`pnpm test:unit` は **39 files / 1020 tests**）。**増えたテストは `delivery/__tests__/tuning.test.ts` の2本だけ**（`puts the declared consumer settings at the quoted floor` / `rejects a retry period one millisecond below that floor` — JSDoc が書き下ろした床の**数**を両側から留める検査。ADR-033 が認めた2本であり、これが追加の全数である。着手前は 1018）。**値を動かしたことの徴候ではない**ことを手順2 の差分と併せて見る
 - **確認ポイント:** `identity/tuning.ts` に `resetRequestWindowMs` を**足していないこと**（読み手が無い。ADR-013）。`durableObject.integration.test.ts` の `#38` コメント2件が「確定値だが、テストは宣言値に依存せず縮めて回す」という理由の記述へ書き替わり、**テストの構造自体は変わっていないこと**
 
 ### 5. runbook のトポロジ・設定ファイル・Queue provisioning・Pulumi
@@ -567,13 +570,14 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
   4. spec の全数宣言（確認項目3 の手順7 と併せて読む）
 
      ```bash
-     git diff --stat $(git merge-base main HEAD) -- spec/
+     git diff --numstat $(git merge-base main HEAD) -- spec/ \
+       | awk '$1!=$2{print "MISMATCH:",$0; bad=1} END{if(!bad) print "OK: all files insertions == deletions"}'
      ```
 - **期待結果:**
   - 手順1: ヒットが **`docs/runtime_cloudflare.md` に載っているこの grep コマンドの行 1 件だけ**であること（章1 が staleness チェックとして本文に書き下ろしたコマンドが、自分自身の 4 語を含むため必ず1件当たる。runbook 側にも `# expected: exactly one hit — the line of this command itself, in this file.` と書かれている）。**それ以外のヒットが 0 件**であればよい。**行番号では判定しない**（本文の増減で動く）— 判定は「ヒット行が `docs/runtime_cloudflare.md` の当該コマンド行のみか」で行う。着手前は 0 件で、増えた1件は runbook 自身のコマンド行である。ゲートの意図は変わらず、**D1 era の記述を書き下ろしで持ち込まないこと**である
   - 手順2: `docs/` 配下の `D1` ヒットのうち、**`docs/test.md` の D1 テストプロジェクトの記述と `docs/backend_implementation_example.md` の D1 アダプターの言及**が、**具体名つきのホワイトリスト**として根拠つきで runbook に記録されている（`D1` 単独は判定に使えないため）
   - 手順3: **委任元（ファイル:行）→ 対応 AC** の対応表が `research.md` にあり、**全行に AC 番号か「本 Issue の委任ではない」理由のどちらかが入っている**（空欄が1行も無い）。**行数は 57 行**（`#` 1〜57）で、同じ節の集計表（AC が受け取った **50** + 本 Issue の委任ではない **7**）と一致する。**判定はこの2つの一致だけで行う** — `research.md:87` が記録している `git grep` の和集合の行数（記録時 62 行、うち誤検出5行を除いて 57）は**調査時点の記録であって再走行の期待値ではない**。`spec/` の文言が動けば和集合は動くので、**再走行して 62 でなくても不一致ではない**（本 PR の途中でも `spec/database/index.md` の訂正で1つ減り、`spec/usecases/identity.md` の訂正で1つ増えて 61 と 62 の間を動いた）。`research.md` は着手時点の記録として正しいので直さない
-  - 手順4: `spec/` の差分が insertions ≒ deletions で、maintenance 経路の全数列挙・3類型の全数表・配送の制約2本・索引一覧・`spec/inventory/test.md` の台帳総数の**いずれも行数が変わっていない**
+  - 手順4: `OK: all files insertions == deletions`（確認項目3 手順7 と同じ不変量。ADR-034）で、maintenance 経路の全数列挙・3類型の全数表・配送の制約2本・索引一覧・`spec/inventory/test.md` の台帳総数の**いずれも行数が変わっていない**
 - **確認ポイント:** 手順3 は**目視の確認が要る**（空欄と「—」の区別がつかない形で埋めていないか）。委任は `spec/` に literal `#38` を持たない脱番号化された形なので、`git grep "#38" -- spec` が 0 件であること自体はゲートにならない
 
 ### 16. `CLAUDE.md` の突き合わせ表（14項目）
@@ -773,7 +777,7 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
 - **Alarm 再武装（`alarmSchedule.ts`）** — 既存の `nextAlarmTime` / `rearm` の振る舞いテストが同じファイルにある。**4本の返す値（最小の合成結果）は変わらず、選ばれる索引だけが変わる**のが正しい。値が変わったら冗長述語の付け方を誤っている（`AND status = 'pending'` は runnable 側の部分述語 `status IN ('pending','running')` の内側であって、絞り込みを変えない）。`jobRunner.integration.test.ts` / `outboxRelay.integration.test.ts` / `unitOfWork.integration.test.ts` / `migrationGate.integration.test.ts` も併せて緑であること（確認項目1・2）。
 - **運用値の JSDoc 変更（`delivery/tuning.ts` / `identity/tuning.ts` / `delivery/types.ts`）** — **値を1つも動かさない**ので `delivery/__tests__/tuning.test.ts`（制約検証）と `identity/__tests__/tuning.test.ts`、および `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts`（`.tpl` ヘッダの `--message-retention-period-secs 600` と `dlqRetentionMs / 1000` の突き合わせ）はすべて緑のままであるべき。ここが赤になったら値を動かしている（ADR-019 違反。確認項目4）。
 - **`durableObject.integration.test.ts` の `#38` コメント2件** — 書き替えるのはコメントだけで**テストの構造は変えない**。実行件数が着手前と同じであること（確認項目1 の `pnpm test` 出力で件数を比べる）。
-- **`apps/web/app/worker/cloudflare/state.ts` の JSDoc** — レビュー2周目で「`fetch` ハンドラが無い」→「`fetch` ハンドラは無条件に 404 を返し何もルーティングしない」へ訂正した。**変更は JSDoc だけで export も挙動も動かさない**ので、`pnpm typecheck` / `pnpm test` に現れる差は無い。PR の変更ファイルはこの1本ぶん増える（`.thread/` を除いて 17 ファイル）。
+- **`apps/web/app/worker/cloudflare/state.ts` の JSDoc** — レビュー2周目で「`fetch` ハンドラが無い」→「`fetch` ハンドラは無条件に 404 を返し何もルーティングしない」へ訂正した。**変更は JSDoc だけで export も挙動も型も動かさない**ので、`pnpm typecheck` / `pnpm test` に現れる差は無い。PR の変更ファイルはこの1本ぶん増える（`.thread/` を除いて 17 ファイル）。**この訂正は C1 / C2 / C3 のどの群にも属さず、`plan.md`「含まれるもの」の但し書き（事実誤りの JSDoc 訂正は随時行う。ADR-035）が受け持つ。**
 - **`docs/runtime_cloudflare.md` への外部参照** — `README.md`（3箇所）と `CLAUDE.md`（「Operational guidance lives in `docs/runtime_cloudflare.md`」）が同ファイルを参照している。全面置き換え後もリンクが生きていること、README 側の暫定表現が残っていないこと（確認項目17）。
 - **`spec/` の台帳総数（#68 が追跡中の乖離）** — `spec/inventory/test.md` の台帳総数を1行も変えないこと。`spec/testcases/async/outboxDelivery.md:14` の判定点を「2点」→「3点」へ整合させるのは**文の書き替え**であって行の追加ではない（確認項目3・15）。
 - **診断エントリ `/__diagnostics/schema-version`** — #51 が置いた恒久経路で、本 Issue では**触らない**。確認項目18・19 で判定材料に使うので、応答形式（`{locator, schemaVersion}`）と `.tpl` への不在（`wranglerConfig.test.ts:310-314` のピン留め）が変わっていないこと。

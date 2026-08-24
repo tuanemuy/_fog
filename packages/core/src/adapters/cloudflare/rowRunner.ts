@@ -152,7 +152,7 @@ export function updateMatchedRow(
  * actually issues.** A copy in the test would go on being measured after
  * the body moved on, reporting the plan of a statement nobody runs — which
  * is the failure the assertion exists to rule out. That there is a single
- * call site is not a reason to make it internal again.
+ * call site is not a reason to make it internal.
  */
 export function claimCandidatesQuery(descriptor: RowTableDescriptor): string {
   return `SELECT * FROM ${descriptor.table}

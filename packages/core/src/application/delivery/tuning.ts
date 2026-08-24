@@ -3,18 +3,28 @@ import { SystemError, SystemErrorCode } from "../errors";
 /**
  * Every operational value the delivery machinery reads, in one place.
  *
- * **The values are settled, and settled by derivation rather than by
- * measurement.** Each one is pinned either to a platform ceiling this
- * module records, or to the constraints {@link createDeliveryTuning}
- * enforces, or — for the three-tier job bound — to one past measurement,
- * the 3.4 ms per 1,000 rows recorded on #37, costed against the row count
- * a wake-up may touch; `docs/runtime_cloudflare.md` carries that
- * arithmetic. **What has not happened is a spike
- * on a real workload**, and it cannot: no `jobs.kind` handler is
- * registered yet, so there is nothing whose per-wake-up cost could be
- * timed. `spec/database/index.md` makes that the trigger — the spike runs
- * once the first handler lands, and these three are the values to
- * revisit then.
+ * **The values are settled, but not all by the same kind of reason.**
+ * Four kinds recur, and they are neither exhaustive nor disjoint: a
+ * platform ceiling this module records (the three queue ceilings, and the
+ * bind-parameter budget behind `jobsMaxRowsPerChunk`); participation in a
+ * constraint {@link createDeliveryTuning} enforces
+ * (`queueMaxRetryPeriodMs`, `dlqRetentionMs`, `resetTokenTtlMs`,
+ * `publishedRetentionMs` — a check bounds those four, it does not choose
+ * them, and today's declarations clear their bounds with room to spare);
+ * a copy of a real queue-consumer setting (the paragraph below); and, for
+ * tiers 1 and 2 of the three-tier job bound, one past measurement — the
+ * 3.4 ms per 1,000 rows recorded on #37, costed against the row count a
+ * wake-up may touch, with the arithmetic in `docs/runtime_cloudflare.md`.
+ * **A value matching none of them is a judgement about the shape the
+ * machinery has to have, not a derivation**, and what each such value was
+ * chosen for is in chapter 12 of that runbook, row by row.
+ *
+ * **What has not happened is a spike on a real workload**, and it cannot:
+ * no `jobs.kind` handler is registered yet, so there is nothing whose
+ * per-wake-up cost could be timed. `spec/database/index.md` makes that
+ * the trigger — the spike runs once the first handler lands, and tiers 1
+ * and 2 are the values to revisit then (tier 3 is the bind ceiling and
+ * moves only with SQLite).
  *
  * **What the count limits do not bound.** The claim `SELECT` scans the
  * runnable set and sorts the part of it that is due; neither is bounded
@@ -30,11 +40,15 @@ import { SystemError, SystemErrorCode } from "../errors";
  * `dlqMaxRetries` and `eventsMaxBatchTimeoutMs` also appear in the request
  * Worker's wrangler config (the events consumer's `max_retries` /
  * `dead_letter_queue` / `max_batch_timeout`), and the agreement between
- * the two is held by config review. `eventsRetryDelayMs` is the
- * counterpart of that consumer's `retry_delay`, which the config leaves
- * unset today; the declared `0` is the value the derivation below assumes
- * for it, and a config that starts setting `retry_delay` has to move this
- * one with it. `dlqRetentionMs` corresponds to the Queue's
+ * the two is held by
+ * `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts`,
+ * which compares the four declarations against every request-Worker
+ * config in the repository — the local `wrangler.toml` and both deploy
+ * templates. `eventsRetryDelayMs` is the counterpart of that consumer's
+ * `retry_delay`, which the config leaves unset today; the declared `0` is
+ * the value the derivation below assumes for it, and the same test reads
+ * the absent key as `0`, so a config that starts setting `retry_delay`
+ * turns the suite red until this one moves with it. `dlqRetentionMs` corresponds to the Queue's
  * `message_retention_period`, which is **not** a wrangler config key at
  * all — it is a Queue-resource setting reachable only through `wrangler
  * queues create/update --message-retention-period-secs`
@@ -51,8 +65,11 @@ import { SystemError, SystemErrorCode } from "../errors";
  * {@link createDeliveryTuning}'s third check rather than mirrored, and
  * the declared value is not a guarantee of what the platform will
  * actually take. The declared 300,000 ms stands against a floor of
- * 90,000 ms (`3 * (0 + 30,000)`), and the slack is margin for a
- * scheduler this module cannot see rather than a measurement of one.
+ * 90,000 ms (`3 * (0 + 30,000)`) — a number computed from the three
+ * declarations above rather than one of its own, which
+ * `__tests__/tuning.test.ts` recomputes and pins so that moving any of
+ * them cannot leave it behind — and the slack is margin for a scheduler
+ * this module cannot see rather than a measurement of one.
  *
  * **Queue value ranges are real** — checked against the `cli.js` of the
  * wrangler `apps/web` resolves and its scripts launch, 4.114.0. The tree
@@ -244,8 +261,11 @@ export const DELIVERY_TUNING_DEFAULTS: DeliveryTuning = {
  * maximum retry period plus the DLQ retention, and differ only in what
  * bounds it.
  *
- *  1. `< resetTokenTtl` — a functional requirement: a delivery that takes
- *     the whole budget must still carry a link that works.
+ *  1. `< resetTokenTtl` — a functional requirement, read against a
+ *     conservative upper bound: the second term is the worst-case age a
+ *     message can reach on its way to the DLQ handler, not time a
+ *     successful delivery spends. Holding the sum under the TTL is what
+ *     makes the link still work at the far end of that bound.
  *  2. `<= publishedRetention` — the send-materials guard requires the row
  *     to exist, so a delivery arriving after the prune removed it always
  *     misses.

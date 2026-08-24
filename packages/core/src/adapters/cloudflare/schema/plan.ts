@@ -62,9 +62,12 @@ export type MigrationStep<TKind extends MigrationSeedableJobKind> = Readonly<{
  *
  * Limit — what that rule covers is **adding new objects**. Changing the
  * definition of an existing index or table does not reach a DO that has
- * already run v1, because `IF NOT EXISTS` silently does nothing there
- * rather than re-applying; so once a single DO instance exists, a
- * definition change needs a v2 step of its own.
+ * already run v1, because the step itself never runs there: the gate
+ * skips every step whose `version` is `<= schema_version`, so the DDL is
+ * not issued at all. `IF NOT EXISTS` is what makes a first application
+ * re-runnable, not a way to carry a definition change to an existing DO
+ * — so once a single DO instance exists, a definition change needs a v2
+ * step of its own and `targetVersion` moved forward with it.
  */
 export type MigrationPlan<
   TKind extends MigrationSeedableJobKind = MigrationSeedableJobKind,
@@ -84,10 +87,14 @@ export type MigrationPlan<
  * index is usable, so without the leading column the leased minimum has
  * no equality to seek on and the planner answers it from
  * `*_completed_idx` instead. The runnable minima solve the mirror-image
- * problem from the query side, in `alarmSchedule.ts`. Which index each of
- * the Alarm's four statements ends up on is asserted in
- * `alarmSchedule.integration.test.ts`, and nowhere else can catch it —
- * a lost index changes the plan, not the answer.
+ * problem from the query side, in `alarmSchedule.ts`. That each index
+ * exists under the name declared here is pinned by
+ * `schema.integration.test.ts`, which compares the whole list of names;
+ * which index each of the Alarm's four statements ends up on is asserted
+ * in `alarmSchedule.integration.test.ts`, the only place a change that
+ * leaves the names and the count alone — a reworked column list or
+ * partial predicate — can be caught, because such a change costs the
+ * plan, not the answer.
  */
 export function applyAsyncWorkTables(sql: SqlStorage): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS jobs (

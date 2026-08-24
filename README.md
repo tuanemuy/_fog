@@ -52,7 +52,7 @@ The template targets **Cloudflare Workers + per-user SQLite-backed Durable Objec
 
 To target a different runtime (Bun, Fly Machines, etc.), add a new adapter group under `packages/core/src/adapters/{provider}/` and a paired entry point — the inward layers stay put.
 
-Operational guidance — deployment, secrets, schema migration, the Alarm, the operator paths, PITR and the production tuning values — is in [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md). The per-stage checklist also lives in the headers of `apps/web/wrangler.<stage>.toml.tpl` / `apps/web/wrangler.state.<stage>.toml.tpl`, and the secret-ownership table in [`apps/web/.dev.vars.example`](apps/web/.dev.vars.example).
+Operational guidance — deployment, secrets, schema migration, the Alarm, the operator paths, PITR and the production tuning values — is in [`docs/runtime_cloudflare.md`](docs/runtime_cloudflare.md). The per-stage checklist also lives in the header of `apps/web/wrangler.<stage>.toml.tpl`, and the secret-ownership table in [`apps/web/.dev.vars.example`](apps/web/.dev.vars.example).
 
 ## Requirements
 

@@ -280,22 +280,28 @@ pulumi -C infra/cloudflare/pulumi/routes -s <stage> up
 
 **Data is never rolled back.** Schema is forward-only; there are no down migrations.
 
-Code can be rolled back, but a DO whose `_meta.schema_version` is ahead of what the code understands **fails closed** (chapter 6). Therefore:
+Code can be rolled back, but a DO whose `_meta.schema_version` is ahead of what the code understands **fails closed** (chapter 6). The gate compares the stored version against the target declared by **the state Worker's own bundle** (`migrationGate.ts`), so both ways a DO can get ahead of its code are on that side: **rolling the state Worker back**, and the **propagation window of a state deploy**, where an object migrated by an isolate running the new bundle is next served by one still running the old. Therefore:
 
 > **A release that advances the schema is a release that cannot be rolled back.** Treat it as one-way at plan time, not at incident time.
+
+**A fail-closed DO also burns the messages already published from it.** The consumer picks one up and calls that DO's send-materials RPC; the RPC runs behind the migration gate, the gate answers `SystemError`, the consumer retries until `max_retries` is exhausted, and the message lands in the DLQ. **The DLQ handler acks it. There is no way to get it back.** The only exit is the user asking again.
 
 The fallback for a bad schema release is PITR (chapter 11), which restores **one DO at a time** and cannot restore several to a common point.
 
 ### 4.4 The skew window, and what it burns
 
-Deploys are not atomic across the two Workers, and the gap has a specific, unrecoverable consequence.
+Deploys are not atomic across the two Workers, and the deploy order decides which side is ahead.
 
-> **A release that advances the schema burns the messages already published at that moment.** A message sitting in the queue is picked up by the consumer, which calls the emitting DO's send-materials RPC; that RPC runs behind the migration gate, the gate answers `SystemError` because the DO is now ahead of the deployed code, the consumer retries until `max_retries` is exhausted, and the message lands in the DLQ. **The DLQ handler acks it. There is no way to get it back.** The only exit is the user asking again.
+> **The state Worker lands first, so the emitter runs ahead of the consumer.** A DO on the new bundle may publish an `event.type` — or a routing key — that the deployed request Worker cannot route. `handleEventsBatch` answers both with `message.retry()` rather than `ack()`, the retries are exhausted, and the message lands in the DLQ. **The DLQ handler acks it. There is no way to get it back.** The only exit is the user asking again.
+
+Retrying rather than acking is deliberate: an ack would discard a message against an at-least-once contract, and the DLQ is the disposition `spec/async/index.md` gives a consumer failure. The window stays open for exactly as long as the two deploys are apart, which is one more reason not to leave `deploy:<stage>:all` half-run.
+
+**The migration gate is not what burns a message in this window.** It compares against the target the state Worker's own bundle declares, so advancing the schema forward never puts a DO ahead of the code that owns it. The gate's two cases are in 4.3.
 
 The two directions are not symmetric, and confusing them is the common mistake:
 
-- **DO side** — a fail-closed DO does not relay either, so its `outbox_events` rows pile up. **That backlog is not lost delivery.** The rows are still there and flow on the first wake-up after the code catches up.
-- **Queue side** — a message that was already published is past the point where the DO can help. It is burned as described above.
+- **DO side** — a DO that is not relaying — a fail-closed one (4.3) — piles up `outbox_events` rows. **That backlog is not lost delivery.** The rows are still there and flow on the first wake-up after the code catches up.
+- **Queue side** — a message that was already published is past the point where the DO can help. It is burned, here and in 4.3 alike.
 
 Section 8.6 refers back to this paragraph rather than restating it.
 
@@ -319,7 +325,7 @@ Three settings govern production behaviour and **none of them can be read back f
 
 **`message_retention_period` does not bound how long a message sits in the DLQ.** It bounds how long the queue keeps a message *no consumer has taken*. A consumer **is** bound to the DLQ and it acks everything (8.6), so dwell time is set by how fast batches form. Raising this number buys an operator no time whatsoever; what it does is widen the worst-case age of a message on its way to the handler, which is what the two delivery constraints read it as.
 
-`queueMaxRetryPeriodMs` has no wrangler key of its own, so the declared value is **a budget, not a guarantee**. `createDeliveryTuning` only checks it covers `eventsMaxRetries * (eventsRetryDelayMs + eventsMaxBatchTimeoutMs)` — a floor of 90,000 ms against the declared 300,000. Whether the platform actually stops retrying inside that window is unverifiable here.
+`queueMaxRetryPeriodMs` has no wrangler key of its own, so the declared value is **a budget, not a guarantee**. `createDeliveryTuning` only checks it covers `eventsMaxRetries * (eventsRetryDelayMs + eventsMaxBatchTimeoutMs)` — a floor of 90,000 ms against the declared 300,000, **computed from today's declared values and not itself pinned anywhere**. Whether the platform actually stops retrying inside that window is unverifiable here.
 
 **Before the deploy, two of the three are settable** — the DLQ retention through `wrangler queues update`, and the WAF rule; both are Available. **The queue's maximum retry period is not a setting at all** and moves only when the three consumer values it derives from do. **After the deploy** none of them is readable from the repository, and `wrangler queues info <name>` — the one command that would show the first — needs a `CLOUDFLARE_API_TOKEN` and a provisioned queue. No Pulumi stack has been `up`ed (`Pulumi.<stage>.yaml` still carries `REPLACE_WITH_CF_ACCOUNT_ID`), so **there is no queue to ask** and the check is unavailable today. Once a stack is up, the command is the check.
 
@@ -329,7 +335,7 @@ Three settings govern production behaviour and **none of them can be read back f
 
 Each DO carries `_meta.schema_version`. On the first RPC of a wake-up the migration gate compares it to the target the code understands and applies the missing steps **inside one `transactionSync`, together with the version update** — "applied but the version did not move" is not representable. Steps are re-runnable (`CREATE TABLE IF NOT EXISTS`), but re-runnable is not bounded: a `CREATE INDEX` on a large table is idempotent and still may not finish in one input.
 
-**Until the first production deployment there is no v2.** Every slice extends v1 in place and `schema_version` stays at 1. Without that rule, one slice would add a v2 while another extended v1 and the fail-closed gate's expected maximum would diverge between them. **The only shape a schema change may take today is therefore: edit v1's DDL, add no migration step, and leave `schema_version` where it is.** **The premise is that no DO instance exists remotely** — there is no route that reaches one, so none has been created. That premise cannot be checked today (no credentials, no deployed stack), so it is recorded as an assumption rather than a verified fact. **If a v1 DO does turn out to exist, `CREATE INDEX IF NOT EXISTS` will not redefine its index and the new definition would never land**; the fix at that point is a v2 step, not an edit.
+**Until the first production deployment there is no v2.** Every slice extends v1 in place and `schema_version` stays at 1. Without that rule, one slice would add a v2 while another extended v1 and the fail-closed gate's expected maximum would diverge between them. **The only shape a schema change may take today is therefore: edit v1's DDL, add no migration step, and leave `schema_version` where it is.** **The premise is that no DO instance exists remotely** — there is no route that reaches one, so none has been created. That premise cannot be checked today (no credentials, no deployed stack), so it is recorded as an assumption rather than a verified fact. **If a v1 DO does turn out to exist, an edit to v1's DDL never reaches it: the gate skips every step whose `version` is at or below the stored `schema_version`, so the statement is not executed at all.** (`CREATE INDEX IF NOT EXISTS` is there to make the first application re-runnable, not to carry a changed definition to an object that already ran it.) The fix at that point is a v2 step and an advanced `targetVersion`, not an edit.
 
 ### Fail-closed
 
@@ -354,7 +360,7 @@ Recovery is simply deploying code that understands the version. Nothing needs to
 rm -rf apps/web/.wrangler/state
 ```
 
-**This is mandatory after any index-definition change.** `CREATE INDEX IF NOT EXISTS` does not redefine an index that already exists, so an initialised local DO keeps the old definition forever and `pnpm dev` silently runs the old plan.
+**This is mandatory after any index-definition change.** An initialised local DO already carries `schema_version = 1`, so the gate skips v1's step and the edited DDL is never issued against it — the object keeps the old definition forever and `pnpm dev` silently runs the old plan.
 
 **The `EXPLAIN QUERY PLAN` test is not affected by any of this.** `vitest.config.do.ts` sets no `miniflare.persist`, so the DO pool builds its objects in memory and reads zero bytes of `.wrangler/state`. If that test is red, local state is not the reason.
 
@@ -421,7 +427,9 @@ SELECT min(lease_until)  AS v FROM outbox_events
 
 **Only the runnable statements carry a redundant predicate, and they need it.** SQLite does not infer that `status = 'pending'` implies `*_runnable_idx`'s partial predicate `status IN ('pending','running')`, so the `IN` term is written out to satisfy the predicate syntactically. The leased statements need no such term because `*_lease_idx` leads on `status` — a column that is redundant with that index's own partial predicate and is there for exactly this reason.
 
-**Dropping either mechanism costs a plan, not an answer.** Remove the redundant term, or the leading column, or rename an index, and every statement still returns the right time; it just falls back to `*_completed_idx` and scans a status group. Nothing throws. **The only thing that notices is the `EXPLAIN QUERY PLAN` assertion in `packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts`**, which asserts the index *name* each statement resolves to. ("No `SCAN`" would not do: before this change all four answered from `*_completed_idx` with a `SEARCH`.)
+**Dropping either mechanism costs a plan, not an answer.** Remove the redundant term or the leading column and every statement still returns the right time; it just falls back to `*_completed_idx` and scans a status group. Nothing throws.
+
+That each index exists and is named as declared is pinned by `packages/core/src/adapters/cloudflare/__tests__/schema.integration.test.ts`, which compares the whole list, so a deletion or a rename turns that file red. **What only the `EXPLAIN QUERY PLAN` assertion in `packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts` catches is the change that keeps every name and the count and breaks the plan anyway** — an index's column list or partial predicate, or the runnable statements' redundant term — because it asserts the index *name* each statement resolves to. "No `SCAN`" would not do: the fallback to `*_completed_idx` is a `SEARCH` as well.
 
 **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS requires the lease to have expired, so a DO holding nothing but claimed rows would otherwise re-arm on a past `next_run_at`, wake, claim nothing, and re-arm on the same past time — spinning. On a leased row `next_run_at <= lease_until` always holds, so the four-way minimum agrees with the "count leased rows as `max(next_run_at, lease_until)`" reading.
 
@@ -450,6 +458,8 @@ Locally, read them from the DO's SQLite file (chapter 6). **In production none o
 
 ### 7.5 `sweep-reset-tokens` keeps a bucket armed
 
+**Reality: None ([#12](https://github.com/tuanemuy/fog/issues/12)).** This is a consequence of the design, not something observable today: the kind is declared, no handler is registered for it, and no usecase enqueues it — nothing below happens until the password-reset request path lands.
+
 `sweep-reset-tokens` is enqueued unconditionally on every password-reset request, whether or not the address is registered — the whole point of the throttle-window design is that a registered and an unregistered address produce identical writes.
 
 **The consequence is billing and observability, not correctness.** A bucket that has handled any reset request holds an armed Alarm and keeps waking until the sweep drains. Because Identity Directory DOs are shared by many users, a single active bucket can stay armed more or less continuously. Expect wake-up counts on Identity Directory objects to track reset traffic rather than registered-user counts.
@@ -471,7 +481,7 @@ That is why there are two operator paths, not one: **the DO's maintenance entrie
 
 ### 8.2 The operator path (design; not a procedure)
 
-> **Reality: None ([#80](https://github.com/tuanemuy/fog/issues/80)). Every entry described in 8.3–8.5 is unreachable — all seven of them, including the two that are implemented. There is no workaround.** `wrangler` has no command that calls a Durable Object RPC; the state Worker has no `fetch` handler (it 404s unconditionally); and the request Worker's only DO call is the local-only schema-version diagnostic. Outside a test process, no code path invokes them.
+> **Reality: None ([#80](https://github.com/tuanemuy/fog/issues/80)). Every entry described in 8.3–8.5 is unreachable — all seven of them, including the two that are implemented. There is no workaround.** `wrangler` has no command that calls a Durable Object RPC; the state Worker's `fetch` answers 404 unconditionally and routes nothing; and the request Worker's only DO call is the local-only schema-version diagnostic. Outside a test process, no code path invokes them.
 
 The design below is settled so that #80 implements a contract rather than inventing one. **Changing it means editing this section first.**
 
@@ -502,7 +512,7 @@ The design below is settled so that #80 implements a contract rather than invent
 `read-delivery-backlog` — name and contract settled:
 
 - **Reads only.** Writes no row, does not call `rearm()`.
-- **Behind the migration gate** (it goes through `enterRpc()`). **On a fail-closed DO this RPC itself answers `SystemError`** — it does not pass through and report zero. That property is what makes the next paragraph work, so do not describe the entry as "passing the gate", which reads both ways.
+- **Behind the migration gate** (it goes through `enterRpc()`). **On a fail-closed DO this RPC itself answers `SystemError`** — it does not pass through and report zero. That property is what makes the next paragraph work.
 - **Returns three values**: `pendingCount`, `publishingCount`, and `oldestCreatedAt` (the minimum `created_at` over `status IN ('pending','publishing')`, or `null`).
 - **Does not count `quarantined`.** Those are terminal and have their own listing.
 - Returns no `payload`, no `owner_token`, no `aggregate_id`, no `event.id`.
@@ -576,9 +586,9 @@ Writes the same four columns as the quarantine re-drive — `status = 'pending'`
 - **Remains**: the `published` row in the emitting DO, and the log line.
 - **The row cannot be used to recover it.** It is `published`, not `quarantined`, so `requeue-quarantined-event` does not apply to it and there is no DO-side entry that does.
 
-**The typical way a message ends up here is the deploy skew window** described in 4.4 — the send-materials RPC answers `SystemError` behind the migration gate and the consumer burns its retries. The user asking again is the only exit.
+**The typical way a message ends up here is the deploy skew window** described in 4.4 — the deployed consumer cannot route the type or the routing key and burns its retries. The other way is a fail-closed emitting DO (4.3), whose send-materials RPC answers `SystemError` behind the migration gate. In both, the user asking again is the only exit.
 
-`spec/async/index.md` names two operator paths for delivery. On the queue side that path has shrunk to reading a log. **The divergence is tracked in [#83](https://github.com/tuanemuy/fog/issues/83)**, which has to choose between retaining messages, using a pull consumer, or dropping the guarantee.
+**On the queue side an operator gets one log line and nothing else.** Reconsidering that design — retaining messages, using a pull consumer, or dropping the guarantee — is [#83](https://github.com/tuanemuy/fog/issues/83).
 
 Do not raise `message_retention_period` in response to any of this — see chapter 5 for why it buys nothing.
 
@@ -636,8 +646,9 @@ git grep -nE "logger\.(debug|info|warn|error)" -- packages/core/src apps/web/app
   | grep -E "message\.body|\bbody\b|payload|ownerToken|owner_token"
 # expected: no output
 
-# who reads a message body at all
-git grep -n "message.body" -- apps/web/app/worker
+# who reads a message body at all — the `.` is escaped, or the prose
+# "a message body" in the same file matches as a fifth hit
+git grep -n "message\.body" -- apps/web/app/worker
 # expected: the delivery path destructuring it in handleEventsBatch,
 # and otherwise only loggableIdentity(), which projects eventId and type
 ```
@@ -735,7 +746,7 @@ The `finalize-withdrawal` saga coordinates this. Partial failure is normal and i
 
 ### 11.3 Point-in-time recovery
 
-**Reality: None ([#81](https://github.com/tuanemuy/fog/issues/81)) for the mandatory steps.** Cloudflare's PITR itself is a platform feature, but **three of the four tables the mandatory steps have to touch do not exist yet** (`session_epoch`, `ai_client_connections`, `password_reset_tokens`), and there is no operator path to the fourth. **Running a restore today would leave revoked sessions, revoked connections and consumed reset tokens alive with no way to clear them.**
+**Reality: None ([#81](https://github.com/tuanemuy/fog/issues/81)) for the mandatory steps**, and the four are blocked for two different reasons. **Two of them have no storage to act on**: `ai_client_connections` is not a table anywhere in the tree, and `password_reset_tokens` belongs to [#12](https://github.com/tuanemuy/fog/issues/12). **The other two have their storage and no way to reach it**: `account.session_epoch` and `credential_mappings.failed_attempts` / `next_attempt_allowed_at` are columns of v1 schemas that exist today, and what is missing is an operator path that writes them ([#80](https://github.com/tuanemuy/fog/issues/80)). **Running a restore today would leave revoked sessions, revoked connections and consumed reset tokens alive with no way to clear them** — but only half of that is a schema problem.
 
 - **Retention: 30 days**, per Durable Object.
 - **The unit of recovery is one DO.** There is no way to restore several objects to a common instant.
@@ -745,10 +756,10 @@ The `finalize-withdrawal` saga coordinates this. Partial failure is normal and i
 
 | # | Object | Step | Why |
 | - | ------ | ---- | --- |
-| 1 | User Data DO | advance `session_epoch` to a monotonic value derived from the current time | restoring rolls it back and revoked sessions become valid again |
-| 2 | User Data DO | set every `ai_client_connections` row to `revoked` | same — revoked connections come back alive |
-| 3 | Identity Directory bucket | delete every row of `password_reset_tokens` | consumed and deleted reset tokens reappear |
-| 4 | Identity Directory bucket | set `failed_attempts` to 0 and clear `next_attempt_allowed_at` | the restore may reinstate a lockout the user has already served |
+| 1 | User Data DO — the `account.session_epoch` **column**, which exists | advance it to a monotonic value derived from the current time | restoring rolls it back and revoked sessions become valid again |
+| 2 | User Data DO — the `ai_client_connections` **table**, which does not exist | set every row to `revoked` | same — revoked connections come back alive |
+| 3 | Identity Directory bucket — the `password_reset_tokens` **table**, which does not exist ([#12](https://github.com/tuanemuy/fog/issues/12)) | delete every row | consumed and deleted reset tokens reappear |
+| 4 | Identity Directory bucket — the `credential_mappings.failed_attempts` and `.next_attempt_allowed_at` **columns**, which exist | set the first to 0 and clear the second | the restore may reinstate a lockout the user has already served |
 
 **The default is to cut everything.** If a step cannot be completed, revoke rather than leave it.
 
@@ -772,7 +783,7 @@ The `finalize-withdrawal` saga coordinates this. Partial failure is normal and i
 | operator | who executed, and when |
 | mandatory steps | which of the four ran, and their outcome |
 
-**This is a separate matter from the withdrawn-account prohibition below.** That one is an exception to a ban; this one is the ordinary procedure for a permitted restore.
+This is the ordinary procedure for a permitted restore. The withdrawn-account case in (d) is a ban with its own exception, approved on stricter terms.
 
 **(b) `reset_request_windows` rolls back as well, and its effect does not depend on ordering.** Restoring returns the throttle windows to a past state, so `claimWindow` answers `true` again for a window that had already been consumed. The consequence is a fresh reset token issued — **which replaces every unused token, killing the link already in the user's hands** — plus a second email. Steps 1–4 do not prevent this: it fires whether they ran before or after. **Reality: none — the table is unimplemented ([#12](https://github.com/tuanemuy/fog/issues/12))**, so there is nothing to clear today and nothing to roll back; when it lands, clearing it belongs with the four steps.
 
@@ -794,7 +805,9 @@ Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delive
 
 **Those two declarations are the source of truth; the tables below are a copy of them.** The limit that comes with the copy: **nothing compares the two mechanically.** Move a value in `tuning.ts` and this chapter goes stale in silence, so moving one means moving the other in the same change. The single exception is `dlqRetentionMs`, and even there the test (`wranglerConfig.test.ts`) pins the declaration against the `.tpl` headers, not against this document.
 
-**These are settled, and settled by derivation rather than by measurement.** No spike has run on a real workload and none can: **no `jobs.kind` handler is registered yet**, so there is nothing whose per-wake-up cost could be timed. That is the trigger — **the spike runs once the first handler lands** (tracked on [#12](https://github.com/tuanemuy/fog/issues/12); [#74](https://github.com/tuanemuy/fog/issues/74) would satisfy it too), and the three-tier job bound is what to revisit then.
+**These are settled, and what settles them takes four forms** — a platform ceiling, a constraint `createDeliveryTuning` checks at construction, the one measurement recorded on [#37](https://github.com/tuanemuy/fog/issues/37), and a copy of a value the wrangler config states. **A value that matches none of the four is a judgement made against the shape the machinery requires, and not a derivation**; the "What fixes it" column says which, one row at a time, and a row that gives a reason rather than a source is one of those judgements.
+
+**No value here comes from a spike on a real workload, and none can today**: **no `jobs.kind` handler is registered yet**, so there is nothing whose per-wake-up cost could be timed. That is the trigger — **the spike runs once the first handler lands** (tracked on [#12](https://github.com/tuanemuy/fog/issues/12); [#74](https://github.com/tuanemuy/fog/issues/74) would satisfy it too), and the three-tier job bound is what to revisit then.
 
 ### 12.1 Delivery
 
@@ -804,7 +817,7 @@ Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delive
 | `relayLeaseMs` | 60,000 | comfortably longer than one publish round trip, short enough that a DO reset is recovered within a minute |
 | `relayBackoffBaseMs` | 1,000 | one second is below the noise floor of a transient publish failure |
 | `relayBackoffMaxDelayMs` | 300,000 | the cap, and **it never binds at `relayMaxAttempts` = 5** — from a 1 s base the delay reaches 300,000 ms only at attempt 9. It is there to bound the curve if the attempt count is ever raised |
-| `relayMaxAttempts` | 5 | the delays actually taken are 2 s, 4 s, 8 s, 16 s, so a row reaches quarantine **≈ 30 s** after its first failed publish. Counted as the whole curve from attempt 0 — `1 + 2 + 4 + 8 + 16` — the run is 31 s, which is the form `createIdentityTuning` sums; its reservation-TTL floor of 62,000 ms is two of these runs |
+| `relayMaxAttempts` | 5 | the delays actually taken are 2 s, 4 s, 8 s, 16 s, so a row reaches quarantine **≈ 30 s** after its first failed publish. Counted as the whole curve from attempt 0 — `1 + 2 + 4 + 8 + 16` — the run is 31 s. `createIdentityTuning` sums a curve of exactly this form, but it sums the **jobs** one; see 12.2 |
 | `jobsMaxJobsPerPass` | 10 | tier 1 of the three-tier bound. **Derived, not measured**: 10 jobs × tier 2's 2,000 rows = 20,000 rows per wake-up ≈ 70 ms at the rate below, which sits well inside a Worker's CPU budget |
 | `jobsMaxChunkIterations` | 20 | tier 2. **Derived, not measured**: 20 iterations × tier 3's 100 rows = 2,000 rows per job ≈ 7 ms, taken from the 3.4 ms per 1,000 rows measured during the move to Durable Objects ([#37](https://github.com/tuanemuy/fog/issues/37)) |
 | `jobsMaxRowsPerChunk` | 100 | tier 3 — SQLite's 100-bind ceiling per statement. **A statement spending more than one bind per row divides this**: two columns per row means 50 rows, not 100 |
@@ -813,26 +826,26 @@ Every field of `DELIVERY_TUNING_DEFAULTS` (`packages/core/src/application/delive
 | `jobsBackoffMaxDelayMs` | 300,000 | same — a cap that does not bind at five attempts |
 | `jobsMaxAttempts` | 5 | same — 2 s, 4 s, 8 s, 16 s, so ≈ 30 s before the row turns `poison` (or enters its rollback stage) |
 | `failClosedRearmIntervalMs` | 300,000 | fixed interval, **no backoff** — the cause is deployment state and the DO must keep checking at a steady rate |
-| `publishedRetentionMs` | 86,400,000 | 24 h. Bounded below by constraint 2 |
+| `publishedRetentionMs` | 86,400,000 | 24 h. Participates in constraint 2 from above, which only requires it to reach 900,000 — a 96× margin, so the constraint does not fix the value |
 | `doneRetentionMs` | 86,400,000 | matched to `publishedRetentionMs`; two retentions that differ would need a reason |
 | `pruneMaxRowsPerPass` | 50 | inside the 100-bind ceiling with room for the sub-query form |
 | `eventsMaxRetries` | 3 | mirrors the events consumer's `max_retries` |
 | `dlqMaxRetries` | 1 | mirrors the DLQ consumer's `max_retries`; the DLQ has no DLQ, so a retry is one redelivery then permanent discard |
 | `eventsMaxBatchTimeoutMs` | 30,000 | mirrors `max_batch_timeout` |
 | `eventsRetryDelayMs` | 0 | the config leaves `retry_delay` unset; a config that starts setting it moves this with it |
-| `dlqRetentionMs` | 600,000 | the out-of-band `--message-retention-period-secs 600`. **Bounds undelivered backlog, not DLQ dwell time** (chapter 5) |
-| `queueMaxRetryPeriodMs` | 300,000 | a budget, not a setting — floor is 90,000 (`3 × (0 + 30,000)`), checked at construction |
-| `resetTokenTtlMs` | 3,600,000 | 1 h. Bounds constraint 1 from above |
-| `queueMaxBatchCount` | 100 | measured Cloudflare Queue ceiling |
-| `queueMaxBatchBytes` | 288,000 | measured Cloudflare Queue ceiling |
-| `queueMaxMessageBytes` | 128,000 | measured Cloudflare Queue ceiling; the only one that can bite today, since the relay publishes row by row |
+| `dlqRetentionMs` | 600,000 | the counterpart of the out-of-band `--message-retention-period-secs 600`. **The two are pinned to each other and neither fixes the value** — `wranglerConfig.test.ts` compares the template headers' seconds against this declaration, so ten minutes is a judgement. **Bounds undelivered backlog, not DLQ dwell time** (chapter 5) |
+| `queueMaxRetryPeriodMs` | 300,000 | a budget, not a setting — floor is 90,000 (`3 × (0 + 30,000)`), checked at construction. **That 90,000 is computed from today's declared values**: move `eventsMaxBatchTimeoutMs` or `eventsRetryDelayMs` and the floor moves while this figure goes stale in silence, because the check compares the expression and not the number |
+| `resetTokenTtlMs` | 3,600,000 | 1 h. Bounds constraint 1 from above, which only requires it to exceed 900,000 — a 4× margin, so the constraint does not fix the value |
+| `queueMaxBatchCount` | 100 | a constant of miniflare's queues broker (`MAX_MESSAGE_BATCH_COUNT`). **Unverified against the production Queue** |
+| `queueMaxBatchBytes` | 288,000 | the same broker's `MAX_MESSAGE_BATCH_SIZE`. **Unverified against the production Queue** |
+| `queueMaxMessageBytes` | 128,000 | the same broker's `MAX_MESSAGE_SIZE_BYTES`, **unverified against the production Queue**; the only one of the three that can bite today, since the relay publishes row by row |
 | `listQuarantinedEventsLimit` | 50 | page size for the quarantine and `poison` listings; keyset continuation (8.4) |
 
 ### 12.2 Identity
 
 | Field | Value | What fixes it |
 | ----- | ----- | ------------- |
-| `reservationTtlMs` | 3,600,000 | **derived** — must exceed two runs of the job backoff curve (forward progress, then the rollback that reads the reservation for its material). `createIdentityTuning` computes that floor and rejects a value at or below it |
+| `reservationTtlMs` | 3,600,000 | **bounded below, not derived** — it has to exceed two runs of the **job** backoff curve (forward progress, then the rollback that reads the reservation for its material), which `createIdentityTuning` sums into a floor of **62,000 ms** and rejects a value at or below. The relay curve carries the same three numbers today, so the two runs look alike; moving `jobsMaxAttempts` moves the floor and moving `relayMaxAttempts` does not. **The check is cleared 58× over, so it does not fix the value** |
 | `loginLockoutThreshold` | 5 | failures tolerated before any lockout; the failure at this count still leaves the next attempt immediate |
 | `loginLockoutBaseMs` | 30,000 | first lockout past the threshold, doubling thereafter |
 | `loginLockoutMaxMs` | 900,000 | **abuse rule (i), the ceiling** — an attacker throwing wrong passwords at a known address cannot push the owner's next attempt out indefinitely |
@@ -844,12 +857,12 @@ The four lockout values are chosen against the shape the domain requires, not ag
 
 **There are exactly two, and that is all of them.** Both share the left-hand side `queueMaxRetryPeriodMs + dlqRetentionMs`; only the bound differs.
 
-1. `< resetTokenTtlMs` — **a functional requirement**: a delivery that takes the whole budget must still carry a link that works.
+1. `< resetTokenTtlMs` — **a functional requirement**: a delivery that takes the whole budget must still carry a link that works. The left-hand side is a conservative upper bound — its second term is the worst-case age of a message on its way to the DLQ handler, not time a successful delivery spends.
 2. `<= publishedRetentionMs` — the send-materials guard requires the row to exist, so a delivery arriving after prune removed it always misses.
 
 `createDeliveryTuning` enforces both, plus the floor on `queueMaxRetryPeriodMs`. Writing only one lets the value-setter pick two numbers that cannot both hold, and the resulting permanent miss is close to undetectable in operation.
 
-**The throttle window's constraint is a third value, and it is outside this pair.** Do not write "there are three delivery constraints" — the enumeration above is a closed statement about *delivery* operating values, and the window is a different one.
+**The throttle window's constraint is a third value, and it is outside this pair.** The enumeration above is a closed statement about *delivery* operating values; the window's inequality is a different one, and it lives in 12.4.
 
 ### 12.4 Values with no reader yet
 
@@ -874,11 +887,11 @@ The claim `SELECT` reads the runnable set and sorts the part of it that is due:
 - **Scanning is proportional to the runnable set itself.** The leased status is a bind parameter, so the planner cannot use the partial index that would restrict on `next_run_at`, and the time predicate falls through to a residual filter rather than bounding the seek.
 - **Sorting is over "runnable ∧ due"**, which the count limit does not restrict either — the limit applies after the sort, to the rows taken.
 - **Neither is bounded by `jobsMaxJobsPerPass` or `relayMaxRowsPerPass`.**
-- **Making the Alarm re-arm a set of index seeks did not change this.** Chapter 7.2 removed a cost proportional to a status group from the re-arm; the claim's cost is a different statement and remains proportional to the backlog. **One wake-up is not independent of backlog size.**
+- **The Alarm's re-arm being a set of index seeks does not change this.** The re-arm and the claim are different statements: the re-arm costs four seeks, and the claim stays proportional to the backlog. **One wake-up is not independent of backlog size.**
 
 The sort is accepted deliberately: ordering by `next_run_at` is what stops rows left behind by a DO reset from starving behind a steady supply of `pending` rows. The trade is the opposite of the Alarm's, where decomposition avoided a sort.
 
-**No index name is given here.** Which index the claim actually resolves to disagrees with what `spec/database/index.md` asserts; that is tracked in [#84](https://github.com/tuanemuy/fog/issues/84), and writing a name into this document would settle as fact something under review. The *properties* above are measured and are what operations needs.
+**No index name is given here.** Which index the claim `SELECT` resolves to is [#84](https://github.com/tuanemuy/fog/issues/84)'s to settle, and writing a name into this document would settle as fact something under review. The *properties* above are measured and are what operations needs.
 
 ### 12.6 The per-query result-set ceiling
 
@@ -926,7 +939,7 @@ Enumerated from **every file under `spec/manual-tests/`** — `index.md`, `accou
 | 20 | Open a throttle window (clear `reset_request_windows`) | `account.md` (TC-44/45/46) | **None ([#12](https://github.com/tuanemuy/fog/issues/12))** — the table does not exist |
 | 21 | Fail a cross-DO RPC for one specific bucket | `account.md` (TC-47) | **Local only, and too coarse** — breaking `script_name` disables *all* DO calls, not one bucket |
 | 22 | Receive mail (a development mailbox) | `account.md` (many), `timeline.md` | **None ([#12](https://github.com/tuanemuy/fog/issues/12))** — nothing is sent, and the console adapter deliberately logs neither recipient nor token |
-| 23 | Shorten the reset-token TTL | `account.md` (TC-30) | **Local only** — edit `resetTokenTtlMs`; there is no env override |
+| 23 | Shorten the reset-token TTL | `account.md` (TC-30) | **Local only** — edit `resetTokenTtlMs`; there is no env override. **Editing it alone floors at 900,001 ms**, because constraint 1 (12.3) is checked at construction against `queueMaxRetryPeriodMs + dlqRetentionMs`; lowering those two as well — to 90,000 (their own floor) and 0 — takes the TTL down to 90,001 ms. Below that `createDeliveryTuning` throws `CONFIGURATION_ERROR` and the container never builds |
 | 24 | Produce an expired authorization URL | `account.md` (TC-25) | **None ([#13](https://github.com/tuanemuy/fog/issues/13))** |
 | 25 | Read and adjust the lockout settings | `account.md` (TC-40) | **Local only** — edit `IDENTITY_TUNING_DEFAULTS`; there is no env override |
 | 26 | A real MCP-capable AI client connected to the app | `ai.md` (all), `account.md`, `timeline.md`, `document.md` | **None ([#13](https://github.com/tuanemuy/fog/issues/13) / [#14](https://github.com/tuanemuy/fog/issues/14))** |
@@ -958,9 +971,9 @@ Enumerated from **every file under `spec/manual-tests/`** — `index.md`, `accou
 | No operator path exists — two implemented maintenance RPCs have no caller, and two more are unimplemented | [#80](https://github.com/tuanemuy/fog/issues/80) |
 | The `poison` operator path (list / requeue / delete) does not exist | [#74](https://github.com/tuanemuy/fog/issues/74) |
 | **Re-driving the DLQ does not exist** — the handler acks every message | [#83](https://github.com/tuanemuy/fog/issues/83) |
-| PITR's mandatory steps cannot be executed; three of the four tables are unimplemented | [#81](https://github.com/tuanemuy/fog/issues/81) |
+| PITR's mandatory steps cannot be executed — two of the four have no storage, and two have storage with no operator path to it | [#81](https://github.com/tuanemuy/fog/issues/81) |
 | Manual testing has no seeding, no forced Alarm, no backoff fast-forward | [#82](https://github.com/tuanemuy/fog/issues/82) |
-| The claim `SELECT` does not resolve to the runnable-set index, so `spec/database/index.md`'s assertion is currently false | [#84](https://github.com/tuanemuy/fog/issues/84) |
+| Which index the claim `SELECT` resolves to | [#84](https://github.com/tuanemuy/fog/issues/84) |
 | Stuck delivery is not actively notified | [#23](https://github.com/tuanemuy/fog/issues/23) |
 | No per-origin rate limiting | [#18](https://github.com/tuanemuy/fog/issues/18) |
 | **Fail-closed DOs cannot be found across the fleet** — DOs cannot be enumerated, `list-bucket-user-ids` is unimplemented, and the diagnostic route does not exist in production | [#74](https://github.com/tuanemuy/fog/issues/74) (the entry) / [#22](https://github.com/tuanemuy/fog/issues/22) (observability) |

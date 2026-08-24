@@ -16,14 +16,21 @@ function capture(fn: () => unknown): unknown {
   return undefined;
 }
 
+// The floor the third check puts under `queueMaxRetryPeriodMs`, computed
+// from the declared consumer settings — 3 × (0 + 30,000). Pinned from both
+// sides below, so that moving one of those declarations lands here rather
+// than leaving the number quoted in the JSDoc and the runbook behind.
+const QUEUE_RETRY_FLOOR_MS = 90_000;
+
 describe("createDeliveryTuning", () => {
   it("accepts the declared defaults", () => {
     const tuning = createDeliveryTuning();
     expect(tuning).toEqual(DELIVERY_TUNING_DEFAULTS);
   });
 
-  // Constraint 1 of 2: a functional requirement — a delivery that takes the
-  // whole budget must still carry a link that works.
+  // Constraint 1 of 2: a functional requirement read against a conservative
+  // upper bound — the second term is the worst-case age of a message on its
+  // way to the DLQ handler, and the link has to still work at the end of it.
   it("rejects a budget that reaches the reset-token TTL", () => {
     const error = capture(() =>
       createDeliveryTuning({
@@ -80,6 +87,24 @@ describe("createDeliveryTuning", () => {
       tuning.eventsMaxRetries *
         (tuning.eventsRetryDelayMs + tuning.eventsMaxBatchTimeoutMs),
     );
+  });
+
+  it("puts the declared consumer settings at the quoted floor", () => {
+    const tuning = createDeliveryTuning();
+    expect(
+      tuning.eventsMaxRetries *
+        (tuning.eventsRetryDelayMs + tuning.eventsMaxBatchTimeoutMs),
+    ).toBe(QUEUE_RETRY_FLOOR_MS);
+  });
+
+  it("rejects a retry period one millisecond below that floor", () => {
+    const error = capture(() =>
+      createDeliveryTuning({
+        queueMaxRetryPeriodMs: QUEUE_RETRY_FLOOR_MS - 1,
+      }),
+    );
+    expect(isSystemError(error)).toBe(true);
+    expect(isSystemError(error) && error.code).toBe("CONFIGURATION_ERROR");
   });
 
   it("accepts a budget that satisfies both constraints", () => {

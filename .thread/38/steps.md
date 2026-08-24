@@ -83,7 +83,7 @@ runbook 以外への変更は ADR-001 の線引きで3群（C1 / C2 / C3）に�
 ### 2. spec の最小訂正
 
 - **対象ファイル:** `spec/database/index.md` / `spec/inventory/adapter.md` / `spec/testcases/async/outboxDelivery.md` / `spec/inventory/test.md`
-- **変更内容:** ADR-017 の4点だけ。**行を足さない。全数列挙・全数表・制約2本のいずれも伸ばさない。**
+- **変更内容:** ADR-017 の4点だけ。**行を足さない。全数列挙・全数表・制約2本のいずれも伸ばさない。**（**着手時点の契約であり、最終範囲ではない** — レビュー中に ADR-029 が5点目、ADR-030 が6点目を足し、対象ファイルに `spec/usecases/identity.md` が加わって**6点・5ファイル・15 行**になった。**最終範囲の正本は ADR-030 の Consequences**。この手順書は据え置く）
   1. **索引定義のセルと用途セルを直す** — `spec/database/index.md:458` の `jobs_lease_idx` を `(status, lease_until) WHERE status = 'running'` へ、`:565` の `outbox_lease_idx` を `(status, lease_until) WHERE status = 'publishing'` へ。**同じ行の用途セルも「DO がリセットされた行の回収」から「Alarm の張り直し」へ揃える**（3周目 arch S-004）— `:471` が「回収用の `*_lease_idx` は Alarm の張り直しの材料であって、claim の入口ではない」と明示しており、回収そのものは claim の `SELECT` が行うので、用途セルだけが `:471` と食い違ったまま残る。**定義セルを触るのと同じ行の中の話であり、行は増えない**（C3 の規則の内側）。**セルの書き替えであって行の追加ではない**
   2. **断定に runnable 側だけの条件を並記する** — `spec/database/index.md:517`「4本はいずれも宣言済みの索引の先頭列等値 + 次の列の最小で引ける」と `spec/inventory/adapter.md:167` の `ADP-outbox-relay-001` にある同じ断定に、**runnable 側2本は部分索引の述語（`status IN (…)`）を構文的に満たす形で書く必要があること**を並記する（素朴に `WHERE status = 'pending'` とだけ書くとプランナは `*_completed_idx` を選ぶ）。**lease 側2本には条件を書かない** — (1) の再定義で無条件に真になるため
   3. **spike の記述を訂正する** — `spec/database/index.md:480` の「値は実装が spike で出して運用設計が確定する」を、「**spike は `jobs.kind` の handler が1つでも実装された時点で実施する。それまでの値はプラットフォーム上限からの導出である**」という形へ改める（ADR-008）

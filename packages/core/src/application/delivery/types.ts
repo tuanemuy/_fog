@@ -146,17 +146,20 @@ export type QuarantinedEventSummary = Readonly<{
  * page through a mass quarantine while re-drives are removing rows from
  * under them.
  *
- * **Limit: the order is only total because every quarantined row has a
- * `completed_at`.** A row reaching `quarantined` writes that column in
- * the same statement, so `NULL` cannot appear in this set — but the
- * column is nullable, and nothing outside that statement holds the rule.
- * A row that somehow carried `NULL` would fall outside the keyset
- * predicate entirely rather than sorting at either end, since every
- * comparison against it is UNKNOWN. **And the damage is not confined to
- * that row:** `listQuarantinedEvents` (`durableObjectBase.ts`) builds
- * this cursor with `completed_at ?? 0`, so a `NULL` on a page's last row
- * collapses `completedAt` to `0` and the next page restarts from the head
- * of the set instead of continuing past it.
+ * **The order is total only because every quarantined row has a
+ * `completed_at`, and that is held by the statements, not by the column
+ * type — the column is nullable.** Two statements are the whole of it.
+ * A row reaches `quarantined` only through `finalizeRow`
+ * (`rowRunner.ts`), whose single assignment list writes `status` and
+ * `completed_at` together, so no row can enter this set without one; and
+ * the only statement that writes `completed_at = NULL` back is the
+ * operator re-drive, which sets `status = 'pending'` in that same
+ * statement and therefore takes the row out of the set as it clears the
+ * column. That is why `listQuarantinedEvents` (`durableObjectBase.ts`)
+ * may read the column as non-null. **Limit: a third statement writing
+ * the status column would break it, and nothing here would notice** — a
+ * `NULL` would fall outside the keyset predicate entirely rather than
+ * sorting at either end, since every comparison against it is UNKNOWN.
  */
 export type QuarantinedEventCursor = Readonly<{
   completedAt: number;

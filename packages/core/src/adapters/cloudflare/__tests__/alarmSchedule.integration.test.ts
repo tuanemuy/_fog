@@ -108,14 +108,17 @@ describe("nextAlarmTime", () => {
   });
 });
 
-// **This is the only thing that detects a missing index.** Neither the
-// index definitions nor the redundant predicates are load-bearing for
-// correctness: drop either and every statement still answers, silently
-// falling back to `*_completed_idx` — a seek to the status group followed
-// by a scan of it. Nothing throws. Asserting the chosen index name is
-// therefore the whole of the protection, and it fails on a deleted index,
-// a renamed one, a changed partial predicate, and a deleted redundant
-// predicate alike.
+// **This is the only thing that detects a change breaking the plan while
+// leaving the index names and their count alone** — a reworked column
+// list or partial predicate, or a deleted redundant predicate. That the
+// indexes exist under their declared names is pinned separately, by
+// `schema.integration.test.ts` comparing the whole list of names.
+//
+// Neither the index definitions nor the redundant predicates are
+// load-bearing for correctness: drop either and every statement still
+// answers, silently falling back to `*_completed_idx` — a seek to the
+// status group followed by a scan of it. Nothing throws, so asserting the
+// chosen index name is the whole of the protection here.
 //
 // Asserting "no `SCAN`" cannot carry that on its own: the fallback to
 // `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds

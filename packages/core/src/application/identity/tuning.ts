@@ -14,12 +14,12 @@ import { SystemError, SystemErrorCode } from "../errors";
  * out, and the decay that lowers the counter as time passes — are policy
  * rather than storage, so the store does not hold them and this does.
  *
- * **The values are settled, and settled by derivation**, exactly as the
- * delivery tuning's are. `reservationTtlMs` is derived against a floor
- * rather than tracking one: {@link createIdentityTuning} computes that
+ * **The values are settled, but none of them is derived.**
+ * `reservationTtlMs` is a fixed literal checked against a floor rather
+ * than computed from one: {@link createIdentityTuning} computes that
  * floor from the delivery tuning's job curve and rejects a value at or
  * below it, so the floor moves with the curve while the declared value
- * is a fixed literal that only a person moves. **The declared 3,600,000
+ * moves only when a person moves it. **The declared 3,600,000
  * ms stands well clear of today's floor of 62,000 ms, so the curve has to
  * grow by a large factor before the check reacts at all.** The
  * four lockout values are chosen against the shape the domain requires —

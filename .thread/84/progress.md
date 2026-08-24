@@ -100,6 +100,57 @@ claim         : GREEN :: SEARCH outbox_events USING INDEX outbox_runnable_idx (s
 
 **残る限界（実測されたのはこの3点だけ）:** (i) 検知できないのは「選ばれた索引よりよい索引があったはずの場合」＝選ばれる索引名が変わらない変更（末尾列の追加など）、(ii) 空の DO・`sqlite_stat1` 無しで測っており、統計が入った状態のプランは測っていない、(iii) SQLite のバージョンに依存する。
 
+### 追記（レビュー3周目）— 列構成の組み替え・部分述語を広げる変更を、両アサーションについて測る
+
+上の表は**狭める変更**しか持たず、**列構成の組み替え／部分述語を広げる変更**については claim 側の probe 出力（「レビュー2周目の実測」節）しか残っていなかった。runbook 7.2 の表を「索引 × 変更の種類」へ拡張するにあたり、**未記録の4行**（`*_runnable_idx` × 2種の**再武装側**、`*_lease_idx` × 2種の**両側**）を測った。
+
+**測り方:** probe ではなく `schema/plan.ts` の DDL を1シナリオずつ書き換え、`rowRunner.integration.test.ts` と `alarmSchedule.integration.test.ts` の2ファイルを同時に走らせた（`pnpm test:integration:cf <2ファイル>`）。判定は各アサーションが実際に赤になるかどうかそのものである。**各シナリオの実行後に DDL は `git checkout` で元へ戻した。**
+
+ベースライン: `Test Files 2 passed (2) / Tests 14 passed (14)`。
+
+```
+### *_runnable_idx / 列構成を (next_run_at, status) へ組み替え
+× resolves 'jobs''s claim from 'jobs_runnable_idx'
+× resolves 'outbox_events''s claim from 'outbox_runnable_idx'
+× resolves the 'jobs, runnable minimum' from 'jobs_runnable_idx'
+× resolves the 'outbox_events, runnable minimum' from 'outbox_runnable_idx'
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_complete…' to contain 'jobs_runnable_idx'
+Test Files  2 failed (2) / Tests  4 failed | 10 passed (14)
+
+### *_runnable_idx / 部分述語を広げる（jobs: IN ('pending','running','done') / outbox_events: IN ('pending','publishing','published')）
+× resolves 'jobs''s claim from 'jobs_runnable_idx'
+× resolves 'outbox_events''s claim from 'outbox_runnable_idx'
+× resolves the 'jobs, runnable minimum' from 'jobs_runnable_idx'
+× resolves the 'outbox_events, runnable minimum' from 'outbox_runnable_idx'
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_complete…' to contain 'jobs_runnable_idx'
+Test Files  2 failed (2) / Tests  4 failed | 10 passed (14)
+
+### *_lease_idx / 列構成を (lease_until, status) へ組み替え
+× resolves the 'jobs, leased minimum' from 'jobs_lease_idx'
+× resolves the 'outbox_events, leased minimum' from 'outbox_lease_idx'
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_complete…' to contain 'jobs_lease_idx'
+Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
+（rowRunner.integration.test.ts は 2 ケースとも緑）
+
+### *_lease_idx / 部分述語を広げる（jobs: IN ('running','done') / outbox_events: IN ('publishing','published')）
+× resolves the 'jobs, leased minimum' from 'jobs_lease_idx'
+× resolves the 'outbox_events, leased minimum' from 'outbox_lease_idx'
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_complete…' to contain 'jobs_lease_idx'
+Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
+（rowRunner.integration.test.ts は 2 ケースとも緑）
+```
+
+**読み取れること（`jobs` / `outbox_events` で完全に一致した）:**
+
+| 索引 | 変更の種類 | 再武装アサーション | claim アサーション |
+|---|---|---|---|
+| `*_runnable_idx` | 列構成の組み替え | **赤** | **赤** |
+| `*_runnable_idx` | 部分述語の拡大 | **赤** | **赤** |
+| `*_lease_idx` | 列構成の組み替え | **赤** | 緑（claim はこの索引を読まない） |
+| `*_lease_idx` | 部分述語の拡大 | **赤** | 緑（同上） |
+
+**この4行は「索引を限定せずに『両方が赤になる』とは書けない」ことを示す。** 索引を限定しない断定を置かないという規律は ADR-009 が持つ。狭める3行（上の表）とあわせた7行が runbook 7.2 の表の全行であり、**同じ7シナリオを同じ手順で再実行して7行とも再現することを確認済みである。**
+
 ## レビュー2周目の実測
 
 ### 索引の削除・改名（`rowRunner.integration.test.ts:14-16` の帰属の裏取り）

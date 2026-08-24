@@ -18,8 +18,8 @@ import { initialiseBucket, nextBucket } from "./helpers";
 // plan to `*_completed_idx`, a rename leaves it naming the new spelling,
 // and neither satisfies the `toContain` below) — what the two do not
 // share is which one names the cause, and that one is
-// `schema.integration.test.ts`. A *narrowed* partial predicate is shared
-// ground too (measured the same way): `*_runnable_idx` narrowed to
+// `schema.integration.test.ts`. A *narrowed* partial predicate splits by
+// how it is spelled (measured the same way): `*_runnable_idx` narrowed to
 // `status = 'pending'` is caught here alone, while narrowed to
 // `status IN ('pending')` it turns the re-arm assertions in
 // `alarmSchedule.integration.test.ts` red as well.
@@ -94,10 +94,10 @@ describe("the claim SELECT seeks the runnable index", () => {
         // `next_run_at IS NOT NULL`) so that deleting that harmless
         // predicate does not turn this red. Scoped to the `SEARCH` lines
         // naming the expected index, because the column name also shows
-        // up on lines that say nothing about that seek — a temp B-tree
-        // for the `ORDER BY`, an automatic index, another `SEARCH` — and
-        // any wider match would pass on a plan where `next_run_at` had
-        // fallen through to a residual filter.
+        // up on lines that say nothing about that seek — an automatic
+        // index, another `SEARCH` — and any wider match would pass on a
+        // plan where `next_run_at` had fallen through to a residual
+        // filter.
         const searchLines = details.filter(
           (detail) => detail.includes("SEARCH") && detail.includes(index),
         );

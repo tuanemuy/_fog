@@ -16,7 +16,15 @@
 | `schema.integration.test.ts:51-58/案内の追随漏れ` | R2 | wont-fix | 段落の主語が "the Alarm's four-way minimum" に限定され、2本目を置いても偽にならない（ADR-006 基準3）。差分外の1ファイル拡大に見合わない。据え置き判定は ADR-006 の判定表に残す | 0 |
 | `schema/plan.ts:実測マトリクス/ドキュメント複製` | R1 | wont-fix | （R2: 再指摘なし。判定継承） | 0 |
 
+| `docs/runtime_cloudflare.md:439/未実測の断定` | R3 | fix | 「each of those two changes turns both assertions red」が索引を限定せず `*_lease_idx` について偽（両観点＋方針フェーズが独立に実測）。2周目の修正で入れた断定 | 0 |
+| `rowRunner.integration.test.ts:95-100/コメントの事実誤り` | R3 | fix | 「`USE TEMP B-TREE FOR ORDER BY` の行に列名が出る」が PR 自身の記録出力でも成立しない | 0 |
+| `docs/runtime_cloudflare.md:441/行番号参照` | R3 | fix | 参照 `:88-96` が説明対象の部分一致実装を含まない。行番号ごと落とした | 0 |
+| `rowRunner.integration.test.ts:21-25/断定の射程` | R3 | fix | 「shared ground too」が直後の自分の1例目（`= 'pending'` は claim 側だけ赤）と食い違う | 0 |
+
 R1: 新規 6 / fix 5 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: adapter 3 / docs 2
 R2: 新規 5 / fix 4 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: adapter 3 / docs 1
+R3: 新規 4 / fix 4 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: adapter 2 / docs 2
+R3 の構造的対処: 7.2 の検知性質を「索引 × 変更の種類」の表のセルとしてのみ述べる形へ移した（ADR-009）。索引を限定しない散文の断定が3ラウンド連続で偽になったループを断つため。

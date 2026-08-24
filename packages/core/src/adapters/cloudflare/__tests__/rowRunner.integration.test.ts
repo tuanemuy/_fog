@@ -10,9 +10,9 @@ import { initialiseBucket, nextBucket } from "./helpers";
 
 // **For the claim `SELECT`, this is the only thing that detects its plan
 // leaving `*_runnable_idx` while the index names and their count stay
-// alone** — a reworked column list, a widened partial predicate. That the
-// index exists under its declared name is pinned separately, by
-// `schema.integration.test.ts` comparing the whole list of names.
+// alone.** That the index exists under its declared name is pinned
+// separately, by `schema.integration.test.ts` comparing the whole list of
+// names.
 // Deleting or renaming the index turns that red **and this one too**
 // (measured on the DO pool, identical for both tables: a delete drops the
 // plan to `*_completed_idx`, a rename leaves it naming the new spelling,

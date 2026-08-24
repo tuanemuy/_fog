@@ -436,11 +436,9 @@ SELECT min(lease_until)  AS v FROM outbox_events
 
 **Dropping either mechanism costs a plan, not an answer.** Remove the redundant term or the leading column and every statement still returns the right time; it just falls back to `*_completed_idx` and scans a status group. Nothing throws.
 
-That each index exists and is named as declared is pinned by `packages/core/src/adapters/cloudflare/__tests__/schema.integration.test.ts`, which compares the whole list, so a deletion or a rename turns that file red. **What only an `EXPLAIN QUERY PLAN` assertion catches is the change that keeps every name and the count and breaks the plan anyway** — a reworked column list or a *widened* partial predicate — because it asserts the index *name* a statement resolves to. "No `SCAN`" would not do: the fallback to `*_completed_idx` is a `SEARCH` as well. **There are two such assertions, over different statements:** `__tests__/alarmSchedule.integration.test.ts` for the four re-arm minima above, and `__tests__/rowRunner.integration.test.ts` for the claim `SELECT` (12.5). **Which of the two goes red is per index and per kind of change — the table below is where that is stated.**
+That each index exists and is named as declared is pinned by `packages/core/src/adapters/cloudflare/__tests__/schema.integration.test.ts`, which compares the whole list, so a deletion or a rename turns that file red. **What only an `EXPLAIN QUERY PLAN` assertion catches is the change that keeps every name and the count and breaks the plan anyway** — a reworked column list or a *widened* partial predicate — because it asserts the index *name* a statement resolves to. "No `SCAN`" would not do: the fallback to `*_completed_idx` is a `SEARCH` as well. **There are two such assertions, over different statements:** `__tests__/alarmSchedule.integration.test.ts` for the four re-arm minima above, and `__tests__/rowRunner.integration.test.ts` for the claim `SELECT` (12.5).
 
-**A deleted redundant term is the re-arm assertion's alone.** A runnable minimum that loses its `AND status = 'pending'` falls to `*_completed_idx` as described above, and that assertion rejects it. The claim `SELECT` carries a redundant term of its own — `next_run_at IS NOT NULL` — and deleting it is deliberately outside the claim assertion's scope: that assertion matches `next_run_at` as a substring rather than as the full constraint list, precisely so that losing this harmless lower bound does not turn it red (`rowRunner.integration.test.ts`, in the comment on that assertion).
-
-**This section states which assertion catches what only as a cell of the table below. A kind of change with no row there is unmeasured, and nothing here asserts anything about it.** Measured on the DO pool, identically for `jobs` and `outbox_events`:
+**Which of the two goes red is stated only as a cell of the table below, never in prose.** A row is one index and one kind of change — and a change to a *statement* is one too, belonging to the index its seek hangs on. A kind of change with no row there is unmeasured against these two, and nothing here says which of them it would turn red. Measured on the DO pool, identically for `jobs` and `outbox_events`:
 
 | Index | Change | Re-arm assertion | Claim assertion |
 | ----- | ------ | ---------------- | --------------- |
@@ -448,13 +446,17 @@ That each index exists and is named as declared is pinned by `packages/core/src/
 | `*_runnable_idx` | widened partial predicate, a further status added | **red** | **red** |
 | `*_runnable_idx` | narrowed to `status = 'pending'` | green (the runnable minimum spells that same term, so it stays satisfied) | **red** (`IN ('pending','<leased>')` stops being satisfied; falls to `*_completed_idx`) |
 | `*_runnable_idx` | narrowed to `status IN ('pending')` | **red** (SQLite does not derive the one-element `IN` from the equality) | **red** |
+| `*_runnable_idx` | a column appended, to `(status, next_run_at, attempt)` | green — the chosen index name is unchanged (Limits) | green — same |
+| `*_runnable_idx` | the re-arm's runnable minimum drops its redundant `IN` term, leaving `WHERE status = 'pending'` | **red** (nothing is left to satisfy the partial predicate syntactically; it falls to `*_completed_idx`) | green — the claim spells an `IN` term of its own |
+| `*_runnable_idx` | the claim `SELECT` drops its redundant `next_run_at IS NOT NULL` | green — the re-arm minima carry no such term | green — deliberate: that assertion matches `next_run_at` as a substring rather than as the full constraint list, so losing this harmless lower bound does not turn it red |
 | `*_lease_idx` | reworked column list, to `(lease_until, status)` | **red** | green — the claim never reads this index |
 | `*_lease_idx` | widened partial predicate, a further status added | **red** | green — the claim never reads this index |
 | `*_lease_idx` | an added term, e.g. `AND lease_until IS NOT NULL` | **red** (the leased minimum spells the predicate's only term) | green — the claim never reads this index |
+| `*_lease_idx` | a column appended, to `(status, lease_until, attempt)` | green — the chosen index name is unchanged (Limits) | green — same, and the claim never reads this index |
 
-**No row above is green in both columns.**
+**Every row above is red in one column or the other except the three that are green in both, and the cells say why those three are:** two of them change nothing about the *chosen* index name, which is the whole of what is asserted, and the third is a term one of the two statements never carries and the other's assertion is deliberately written to tolerate.
 
-**Limits** — what is caught is only that the *chosen* index name is the expected one, so a change leaving that name the same (a column appended, say) passes; both assertions run against an empty DO with **no `sqlite_stat1`**, so the plan under gathered statistics is unmeasured; and the plan is SQLite's, hence dependent on the version workerd bundles.
+**Limits** — what is caught is only that the *chosen* index name is the expected one; both assertions run against an empty DO with **no `sqlite_stat1`**, so the plan under gathered statistics is unmeasured; and the plan is SQLite's, hence dependent on the version workerd bundles.
 
 **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS requires the lease to have expired, so a DO holding nothing but claimed rows would otherwise re-arm on a past `next_run_at`, wake, claim nothing, and re-arm on the same past time — spinning. On a leased row `next_run_at <= lease_until` always holds, so the four-way minimum agrees with the "count leased rows as `max(next_run_at, lease_until)`" reading.
 

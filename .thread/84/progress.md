@@ -151,6 +151,55 @@ Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
 
 **この4行は「索引を限定せずに『両方が赤になる』とは書けない」ことを示す。** 索引を限定しない断定を置かないという規律は ADR-009 が持つ。狭める3行（上の表）とあわせた7行が runbook 7.2 の表の全行であり、**同じ7シナリオを同じ手順で再実行して7行とも再現することを確認済みである。**
 
+### 追記（レビュー4周目）— 7.2 の散文の断定を表の行へ吸収するための4行を測る
+
+runbook 7.2 に残っていた散文の断定（「冗長述語の削除」「末尾列の追加」）を表の行として吸収するにあたり、**その4行を独立に実測した。** ADR-009 の「セルは実測に1対1で対応する」に従い、**各出力がどのセルに対応するかを併記する。**
+
+**測り方:** 前節と同じ — 1シナリオずつ `schema/plan.ts` の DDL または `alarmSchedule.ts` / `rowRunner.ts` の文を書き換え、`rowRunner.integration.test.ts` と `alarmSchedule.integration.test.ts` の2ファイルを同時に走らせた（`pnpm test:integration:cf <2ファイル>`）。判定は各アサーションが実際に赤になるかどうかそのもの。**各シナリオの実行後に `git checkout` で元へ戻した。**
+
+ベースライン: `Test Files 2 passed (2) / Tests 14 passed (14)`。
+
+```
+### 再武装の runnable 文が冗長項 `AND status IN ('pending','running')` を落とす（→ WHERE status = 'pending'）
+× resolves the 'jobs, runnable minimum' from 'jobs_runnable_idx'
+× resolves the 'outbox_events, runnable minimum' from 'outbox_runnable_idx'
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_complete…' to contain 'jobs_runnable_idx'
+Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
+（rowRunner.integration.test.ts は 2 ケースとも緑。alarmSchedule の挙動ケースも全緑＝答えは変わらない）
+
+### claim の SELECT が冗長項 `AND next_run_at IS NOT NULL` を落とす
+Test Files  2 passed (2) / Tests  14 passed (14)
+
+### *_runnable_idx に末尾列を追加（(status, next_run_at, attempt)）
+Test Files  2 passed (2) / Tests  14 passed (14)
+
+### *_lease_idx に末尾列を追加（(status, lease_until, attempt)）
+Test Files  2 passed (2) / Tests  14 passed (14)
+```
+
+**セルとの対応（`jobs` / `outbox_events` で完全に一致した）:**
+
+| 出力 | 対応する 7.2 の表の行 | 再武装アサーション | claim アサーション |
+|---|---|---|---|
+| 1本目 | `*_runnable_idx` / 「再武装の runnable 文が冗長な `IN` 項を落とす」 | **赤** | 緑 |
+| 2本目 | `*_runnable_idx` / 「claim の `SELECT` が冗長な `next_run_at IS NOT NULL` を落とす」 | 緑 | 緑 |
+| 3本目 | `*_runnable_idx` / 「末尾列を追加」 | 緑 | 緑 |
+| 4本目 | `*_lease_idx` / 「末尾列を追加」 | 緑 | 緑 |
+
+### 追記（レビュー4周目）— 削除した散文が名指ししていた項は、冗長な項ではなかった
+
+削除した `:441` の段落は「a runnable minimum that loses its `AND status = 'pending'`」が `*_completed_idx` へ落ちて再武装アサーションが落とす、と書いていた。**この綴りは実測に反する。** `AND status = 'pending'` は答えを決める項のほうであり、冗長なのは `:435` が書いているとおり `IN` 項のほうである。実際に `AND status = 'pending'` を落として測ると:
+
+```
+### 再武装の runnable 文から `AND status = 'pending'` を落とす（→ WHERE status IN ('pending','running')）
+× takes the minimum across both tables and both row states (TC-outboxDelivery-006)
+× counts a leased row by its lease, not its past due time (TC-outboxDelivery-007)
+AssertionError: expected 1000 to be 3000 / expected 1000 to be 8000
+Test Files  1 failed | 1 passed (2) / Tests  2 failed | 12 passed (14)
+```
+
+**EQP アサーションは4本とも緑のまま**（プランは `*_runnable_idx` を選び続ける）で、赤になったのは**再武装の挙動ケース2本**である — つまりこの変更は「プランではなく答え」を変える。`:437`（「dropping either mechanism costs a plan, not an answer」）が成り立つのは `IN` 項を落とす綴りのほうであり、表へ吸収する行はそちらで書いた。**表の行が `AND status = 'pending'` ではなく `IN` 項を名指しているのはこの実測による。**
+
 ## レビュー2周目の実測
 
 ### 索引の削除・改名（`rowRunner.integration.test.ts:14-16` の帰属の裏取り）

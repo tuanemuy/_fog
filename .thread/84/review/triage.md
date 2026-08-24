@@ -20,6 +20,9 @@
 | `rowRunner.integration.test.ts:95-100/コメントの事実誤り` | R3 | fix | 「`USE TEMP B-TREE FOR ORDER BY` の行に列名が出る」が PR 自身の記録出力でも成立しない | 0 |
 | `docs/runtime_cloudflare.md:441/行番号参照` | R3 | fix | 参照 `:88-96` が説明対象の部分一致実装を含まない。行番号ごと落とした | 0 |
 | `rowRunner.integration.test.ts:21-25/断定の射程` | R3 | fix | 「shared ground too」が直後の自分の1例目（`= 'pending'` は claim 側だけ赤）と食い違う | 0 |
+| `docs/runtime_cloudflare.md:441-443/規則の自己反証` | R4 | fix | ADR-009 の規則文が2行上の散文の断定によって偽になっている（導入コミット内で規則が破れた）。射程は `:457` の Limits にも及ぶ | 0 |
+| `.thread/84/progress.md:441の帰属/記録欠落` | R4 | fix | 表へ吸収する新セルの実測記録を残す義務（ADR-003 / ADR-009「セルは実測に1対1」） | 0 |
+| `rowRunner.integration.test.ts:11-13/断定の非対称` | R4 | fix | 「only」直後に名指しする2種は表で両列 red なのに、他3種だけ共検知を明記していて非対称 | 0 |
 
 R1: 新規 6 / fix 5 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: adapter 3 / docs 2
@@ -28,3 +31,6 @@ fix内訳: adapter 3 / docs 1
 R3: 新規 4 / fix 4 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: adapter 2 / docs 2
 R3 の構造的対処: 7.2 の検知性質を「索引 × 変更の種類」の表のセルとしてのみ述べる形へ移した（ADR-009）。索引を限定しない散文の断定が3ラウンド連続で偽になったループを断つため。
+R4: 新規 3 / fix 3 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: adapter 1 / docs 2
+R4 の裁定: ADR-009 の規則の射程は runbook 7.2 に限る（コード側コメントへ広げると R1 で wont-fix にした「正本1＋参照2」の再来になる）。両列 green の行も表に載せる（ガードが何を検知しないかは運用者に必要な事実）。

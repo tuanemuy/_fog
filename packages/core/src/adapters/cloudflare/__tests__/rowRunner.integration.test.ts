@@ -8,12 +8,22 @@ import {
 } from "../rowRunner";
 import { initialiseBucket, nextBucket } from "./helpers";
 
-// **This is the only thing that detects the claim `SELECT` losing
-// `*_runnable_idx`.** The fallback costs the plan, not the answer: the
-// same rows come back in the same order, nothing throws, and the only
-// visible difference is that the seek stops being bounded by
-// `next_run_at`. Asserting the chosen index name is the whole of the
-// protection.
+// **For the claim `SELECT`, this is the only thing that detects its plan
+// leaving `*_runnable_idx` while the index names and their count stay
+// alone** — a reworked column list, a widened partial predicate. That the
+// index exists under its declared name is pinned separately, by
+// `schema.integration.test.ts` comparing the whole list of names, so a
+// deleted or renamed index turns that red rather than this. A *narrowed*
+// partial predicate is shared ground (measured on the DO pool, identical
+// for both tables): `*_runnable_idx` narrowed to `status = 'pending'` is
+// caught here alone, while narrowed to `status IN ('pending')` it turns
+// the re-arm assertions in `alarmSchedule.integration.test.ts` red as
+// well.
+//
+// The fallback costs the plan, not the answer: the same rows come back in
+// the same order, nothing throws, and the only visible difference is that
+// the seek stops being bounded by `next_run_at`. Asserting the chosen
+// index name is the whole of the protection.
 //
 // Asserting "no `SCAN`" cannot carry that on its own: the fallback to
 // `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
@@ -79,13 +89,13 @@ describe("the claim SELECT seeks the runnable index", () => {
         // (`next_run_at>? AND next_run_at<?`, whose lower bound comes from
         // `next_run_at IS NOT NULL`) so that deleting that harmless
         // predicate does not turn this red. Scoped to the `SEARCH` lines
-        // because the column name also shows up on lines that say nothing
-        // about the seek — a temp B-tree for the `ORDER BY`, an automatic
-        // index — and matching against the joined plan would pass on a
-        // plan where `next_run_at` had fallen through to a residual
-        // filter.
-        const searchLines = details.filter((detail) =>
-          detail.includes("SEARCH"),
+        // naming the expected index, because the column name also shows
+        // up on lines that say nothing about that seek — a temp B-tree
+        // for the `ORDER BY`, an automatic index, another `SEARCH` — and
+        // any wider match would pass on a plan where `next_run_at` had
+        // fallen through to a residual filter.
+        const searchLines = details.filter(
+          (detail) => detail.includes("SEARCH") && detail.includes(index),
         );
         expect(searchLines.join("\n")).toContain("next_run_at");
       });

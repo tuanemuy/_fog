@@ -904,7 +904,7 @@ The claim `SELECT` reads the due part of the runnable set and sorts it:
 - **Scanning is proportional to "runnable ∧ due".** The statement spells the leased status as a literal, so it satisfies `*_runnable_idx`'s partial predicate syntactically and the planner seeks that index with `next_run_at` as an index constraint rather than a residual filter. A bind parameter there proves nothing about the value it will hold, which is why the literal is load-bearing — put a bind back and the plan falls to `*_completed_idx`, silently, with the same rows returned.
 - **Sorting is over "runnable ∧ due"** as well, which the count limit does not restrict — the limit applies after the sort, to the rows taken.
 - **Neither is bounded by `jobsMaxJobsPerPass` or `relayMaxRowsPerPass`.**
-- **The Alarm's re-arm being a set of index seeks does not change this.** The re-arm and the claim are different statements: the re-arm costs four seeks, and the claim stays proportional to the backlog. **One wake-up is not independent of backlog size.**
+- **The Alarm's re-arm being a set of index seeks does not change this.** The re-arm and the claim are different statements: the re-arm costs four seeks, and the claim stays proportional to "runnable ∧ due". **One wake-up is not independent of backlog size.**
 
 The sort is accepted deliberately: ordering by `next_run_at` is what stops rows left behind by a DO reset from starving behind a steady supply of `pending` rows. The trade is the opposite of the Alarm's, where decomposition avoided a sort.
 

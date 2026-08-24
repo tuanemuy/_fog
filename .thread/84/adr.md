@@ -204,7 +204,7 @@ claim 側が再武装側と違うのは2点 — 文が descriptor で決まる�
 | `docs/runtime_cloudflare.md:439` | 同趣旨 + 同じ Limit の一文 | 同上 → 是正（同じく削除と置き換えが要る） |
 | `docs/runtime_cloudflare.md:365` | 「**The** EQP **test** is not affected by any of this」 | **偽にはならない**（`miniflare.persist` 未設定という事実は2本に等しく掛かる）。単数形が事実と食い違うだけの**編集上の追随** → 同じ章を触るついでに複数形へ |
 | `__tests__/alarmSchedule.integration.test.ts:114-116`（同じ塊の Limit の一文） | 「narrowing a partial predicate is not detected: the statement spells `AND status='pending'` out」 | **基準2 — 本 Issue の変更と無関係に、現状すでに偽である。** この describe が測るのは runnable 2本だけでなく **leased 2本**も含む4文であり、実測では (i) `*_lease_idx` を狭める変更も (ii) `*_runnable_idx` を `IN ('pending')` の綴りへ狭める変更も、**この describe 自身が現に検知する**。「真になる機構は文が `AND status='pending'` を綴ることだ」という読みは、`= 'pending'` の綴りへ狭めた場合しか説明していない → **是正**（他の2箇所と同じ実測形へ置き換える。据え置くと、同じ PR の中で「この describe は狭める変更を検知しない」と「まさにその describe が落とす」が並ぶ） |
-| `spec/testcases/async/outboxDelivery.md:14` | 同型の一文（「部分述語を**狭める**変更だけは検知できない」） | **基準2 — こちらも現状すでに不正確である**（`TC-outboxDelivery-006` の射程は再武装4本＝2種の部分索引すべてであり、lease 側の狭めも `IN ('pending')` 形の狭めも現に検知される）→ **触らない。理由はこの一文が真だからではなく、`spec/` が本 Issue の射程外だから（AC-7）である。** 是正は spec 側整備の持ち分であり、**ADR-007 と同型に、spec を動かさない判断をここに残す。** 本 Issue の射程内で閉じられない乖離なので、plan.md「未解決事項」が引き継ぎ先を持つ |
+| `spec/testcases/async/outboxDelivery.md:14` | 同型の一文（「部分述語を**狭める**変更だけは検知できない」） | **基準2 — こちらも現状すでに不正確である**（`TC-outboxDelivery-006` の射程は再武装4本＝2種の部分索引すべてであり、lease 側の狭めも `IN ('pending')` 形の狭めも現に検知される）→ **触らない。理由はこの一文が真だからではなく、`spec/` が本 Issue の射程外だから（AC-7）である。** 是正は spec 側整備の持ち分であり、**ADR-007 と同型に、spec を動かさない判断をここに残す。** 本 Issue の射程内で閉じられない乖離なので、**追跡は Issue #87 が持つ**（plan.md「未解決事項」P-001 の引き継ぎ先） |
 | `alarmSchedule.ts:34-40` | 「The only thing that notices is the EQP assertion in `alarmSchedule.integration.test.ts`」 | **射程が「冗長述語を落とした場合」に限定されているので修正後も真** → **触らない** |
 
 **一律に「only を含む箇所を全部直す」という当て方はしない。** それは判定基準ではなく語の一致であり、5箇所目のように真のまま残るべき文まで動かす。
@@ -233,7 +233,7 @@ claim 側が再武装側と違うのは2点 — 文が descriptor で決まる�
 
 - **spec を動かさないこと自体は Issue の指示であり、かつ正しい。** 修正後は `:457` / `:564` / `:1026` / `:1029` の断定がそのまま真になるので**訂正が要らない**。持ち分の暗黙の変更ではなく、単に足していないだけである
 - **足すとしたらそれは spec 側の整備であって、本 Issue の射程ではない。** 再武装側が spec に発行形を持っているのは #38 がその文を spec に書いた結果であり、claim 側に同じものを起こすなら「どの発行形を spec の持ち分とするか」という別の判断が要る
-- **本 ADR がその照会先である。** 将来 spec 側を整備する Issue が来たとき、claim の発行形が抜けているのは見落としではなく判断であることをここから辿れる（ADR-004 が testcases について同じことをしているのと同型）
+- **本 ADR がその照会先である。** 将来 spec 側を整備する Issue が来たとき、claim の発行形が抜けているのは見落としではなく判断であることをここから辿れる（ADR-004 が testcases について同じことをしているのと同型）。**その spec 側整備は Issue #87 として起票済みであり、ADR-006 の判定表が残した `spec/testcases/async/outboxDelivery.md:14` の乖離とあわせて #87 が追跡する**
 
 ### Consequences
 

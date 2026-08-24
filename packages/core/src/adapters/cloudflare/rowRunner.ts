@@ -145,6 +145,21 @@ export function updateMatchedRow(
 }
 
 /**
+ * The candidate `SELECT` {@link claimRows} issues, as text.
+ *
+ * **Exported so the plan assertion measures the statement this module
+ * actually issues.** A copy in the test would go on being measured after
+ * the body moved on, reporting the plan of a statement nobody runs — which
+ * is the failure the assertion exists to rule out. That there is a single
+ * call site is not a reason to make it internal again.
+ */
+export function claimCandidatesQuery(descriptor: RowTableDescriptor): string {
+  return `SELECT * FROM ${descriptor.table}
+         WHERE status IN ('pending', '${descriptor.leasedStatus}') AND next_run_at IS NOT NULL AND next_run_at <= ?
+         ORDER BY next_run_at ASC LIMIT ?`;
+}
+
+/**
  * Claims up to `limit` runnable rows inside one `transactionSync`.
  *
  * The selection is the **runnable set** (`status` alone) intersected with
@@ -183,21 +198,6 @@ export function updateMatchedRow(
  * keeps its `status = ?` bind: it seeks by primary key, so no index choice
  * turns on it.
  */
-/**
- * The candidate `SELECT` {@link claimRows} issues, as text.
- *
- * **Exported so the plan assertion measures the statement this module
- * actually issues.** A copy in the test would go on being measured after
- * the body moved on, reporting the plan of a statement nobody runs — which
- * is the failure the assertion exists to rule out. That there is a single
- * call site is not a reason to make it internal again.
- */
-export function claimCandidatesQuery(descriptor: RowTableDescriptor): string {
-  return `SELECT * FROM ${descriptor.table}
-         WHERE status IN ('pending', '${descriptor.leasedStatus}') AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at ASC LIMIT ?`;
-}
-
 export function claimRows<TRow extends Record<string, SqlStorageValue>>(
   storage: DurableObjectStorage,
   descriptor: RowTableDescriptor,

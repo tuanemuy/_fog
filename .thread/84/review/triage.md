@@ -1,0 +1,13 @@
+# PR レビュー 指摘台帳 — Issue #84 / PR #86
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `rowRunner.ts:claimRows/JSDoc帰属` | R1 | fix | `claimCandidatesQuery` を JSDoc と宣言のあいだへ差し込み `claimRows` の doc が空（両観点が TS checker で実測。AC-13 未達） | 0 |
+| `.thread/84/plan.md:P-001/追跡漏れ` | R1 | fix | plan.md P-001 が課した spec 側整備 Issue を起票（#87）し、成果物から辿れる状態にする | 0 |
+| `rowRunner.integration.test.ts:next_run_at/アサーション強度` | R1 | fix | 部分一致が SEARCH 行全部の連結に掛かり期待索引名の行に限定されていない（AC-3） | 0 |
+| `rowRunner.integration.test.ts:10-11/断定の射程` | R1 | fix | 「only」が無限定で、実測では `IN ('pending')` 綴りなら再武装側も赤・改名なら `schema.integration.test.ts` が赤 | 0 |
+| `docs/runtime_cloudflare.md:907/未改訂の派生記述` | R1 | fix | 「proportional to the backlog」が3行上の `:904`「`runnable ∧ due` に比例」より強い形で残る | 0 |
+| `schema/plan.ts:実測マトリクス/ドキュメント複製` | R1 | wont-fix | 3箇所とも実測で真であり射程と読者が異なる（DDL の直上 / 自ファイルの限界表明 / 運用者向け）。正本1＋参照2は検証済みの重複を、移動・改名で静かに壊れる散文参照へ置き換えることになる。ADR-006 / AC-9 の per-site 是正を覆す新事実なし | 0 |
+
+R1: 新規 6 / fix 5 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: adapter 3 / docs 2

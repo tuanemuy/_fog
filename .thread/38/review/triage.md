@@ -196,3 +196,14 @@ fix内訳: runbook 6 / adapter 3 / application 4 / spec 2
 R4: 新規 8 / fix 7 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
 
 fix内訳: runbook 1 / adapter 1 / application 3 / spec 2
+
+---
+
+## R5（確認ラウンド）
+
+新規指摘ゼロ。全4観点がアクティブなまま Blocker 0 / Warning 0 を観測した。
+
+R5: 新規 0 / fix 0 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規指摘ゼロ）
+fix内訳: runbook 0 / adapter 0 / application 0 / spec 0
+
+**完了。** `fix` と仕分けた指摘がゼロのラウンドを観測したのでレビューループを終了する。

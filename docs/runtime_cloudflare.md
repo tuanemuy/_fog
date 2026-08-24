@@ -460,6 +460,8 @@ That each index exists and is named as declared is pinned by `packages/core/src/
 
 **Twelve of the fifteen rows above are red in one column or the other. The three that are green in both are the two appended-column rows and the claim's dropped `next_run_at IS NOT NULL`, and their cells say why.**
 
+**The same bar reaches the code.** A comment in `rowRunner.ts`, `schema/plan.ts` or either EQP test that states what a guard catches names an index or a statement together with the concrete spelling of the change — "narrowed to `status = 'pending'`", "puts the leased status back into a bind" — so that it resolves to one or more cells above, and never quantifies over a class of change ("narrowing", "any change", "this is the whole of the protection"): what such a sentence lacks is not truth but any way to measure it.
+
 **Limits** — both assertions run against an empty DO with **no `sqlite_stat1`**, so the plan under gathered statistics is unmeasured, and the plan is SQLite's, hence dependent on the version workerd bundles.
 
 **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS requires the lease to have expired, so a DO holding nothing but claimed rows would otherwise re-arm on a past `next_run_at`, wake, claim nothing, and re-arm on the same past time — spinning. On a leased row `next_run_at <= lease_until` always holds, so the four-way minimum agrees with the "count leased rows as `max(next_run_at, lease_until)`" reading.

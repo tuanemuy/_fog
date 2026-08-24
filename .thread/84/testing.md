@@ -67,10 +67,11 @@ git diff $(git merge-base main HEAD) -- <path>
 - **検証手段:** api
 - **目的:** 修正の本体（バインド → リテラル）が入っており、`claimRows` が渡すバインドが `now` / `limit` の2つだけになっていることを確認する
 - **手順:**
-  1. 発行文の形を見る
+  1. 発行文の形を見る（`WHERE` を付けて発行文だけに当てる。`status IN ('pending'` だけだと AC-13 の JSDoc が説明のために引用している2行も拾ってしまう）
 
      ```bash
-     git grep -n "status IN ('pending'" -- packages/core/src/adapters/cloudflare/rowRunner.ts
+     git grep -n "WHERE status IN" -- packages/core/src/adapters/cloudflare/rowRunner.ts
+     git grep -n "WHERE status IN ('pending', ?)" -- packages/core/src/adapters/cloudflare/rowRunner.ts
      ```
   2. `claimCandidatesQuery` の本体と `claimRows` の `exec` 呼び出しを読む
 
@@ -84,7 +85,7 @@ git diff $(git merge-base main HEAD) -- <path>
      git diff $(git merge-base main HEAD) -- packages/core/src/adapters/cloudflare/rowRunner.ts
      ```
 - **期待結果:**
-  - 手順1: `WHERE status IN ('pending', '${descriptor.leasedStatus}')` の形が **1 件**。着手前の形（`status IN ('pending', ?)`。着手前は `rowRunner.ts:177` の1件）が **0 件**
+  - 手順1: 1本目が `rowRunner.ts:159` の `WHERE status IN ('pending', '${descriptor.leasedStatus}')` **1 件だけ**。2本目（着手前の形。着手前は `rowRunner.ts:177` の1件）が **0 件**（exit 1）。**`WHERE` を落として `git grep -n "status IN ('pending'"` と打つと 3 件になるが、増分の `:192` / `:193` は AC-13 が要求して置いた JSDoc が旧形と索引の部分述語を引用している行であって発行文ではない** — 発行文かどうかは `claimCandidatesQuery` のテンプレートリテラル内にあるかで見分ける
   - 手順2: `claimCandidatesQuery(descriptor)` を渡す `sql.exec` のバインドが `options.now` / `options.limit` の **2 つだけ**で、`descriptor.leasedStatus` が引数に現れない
   - 手順3: claim の CAS（`UPDATE ... SET status = ?` 側）の `status` バインドは**そのまま残っている**（スコープ外。リテラル化は `SELECT` 1本だけ）
 - **確認ポイント:** `next_run_at IS NOT NULL AND next_run_at <= ?` と `ORDER BY next_run_at ASC LIMIT ?` が着手前と同じ形で残っていること（スコープ外の整理を巻き込んでいないこと）
@@ -121,10 +122,10 @@ git diff $(git merge-base main HEAD) -- <path>
 - **検証手段:** api
 - **目的:** `jobs` の claim が `jobs_runnable_idx` を、`outbox_events` の claim が `outbox_runnable_idx` を選ぶこと、および副条件（`SEARCH` 行が `next_run_at` を含む／`SCAN` を含まない）が機械的に確認されていることを見る
 - **手順:**
-  1. 新規テストを単体で走らせる
+  1. 新規テストを単体で走らせる（既定のレポーターは緑のときケース名を出さないので `--reporter=verbose` を付ける）
 
      ```bash
-     pnpm test:integration:cf packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts
+     pnpm test:integration:cf packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts --reporter=verbose
      ```
   2. アサーションの中身を読む
 
@@ -138,9 +139,9 @@ git diff $(git merge-base main HEAD) -- <path>
      git grep -n -B 4 -A 4 "next_run_at" -- packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts
      ```
 - **期待結果:**
-  - 手順1: `Test Files 1 passed (1)`。**2ケースとも実行されて緑**（skip でない）。ケース名に `jobs` / `outbox_events` の両方が現れる
-  - 手順2: 期待索引名 `jobs_runnable_idx` / `outbox_runnable_idx` が**テスト側**に現れる（production コードにテスト専用データを入れていない）。`INDEXED BY` が現れない
-  - 手順3: `next_run_at` の部分一致が、`SEARCH` を含む detail 行を抽出したうえで掛かっている（`filter` / `find` などで `SEARCH` 行を選んでから当てている）。**全 detail 行を `join` した文字列に当てていない**
+  - 手順1: `Test Files 1 passed (1)` / `Tests 2 passed (2)`。**2ケースとも実行されて緑**（skip でない）。verbose の2行が `resolves 'jobs''s claim from 'jobs_runnable_idx'` / `resolves 'outbox_events''s claim from 'outbox_runnable_idx'` で、`jobs` / `outbox_events` の両方が現れる
+  - 手順2: 期待索引名 `jobs_runnable_idx` / `outbox_runnable_idx` が**テスト側**に現れる（`it.each` のケース表 `:56` / `:60`。production コードにテスト専用データを入れていない）。`INDEXED BY` が現れない
+  - 手順3: 副条件が `SEARCH` を含む detail 行を抽出したうえで掛かっている — `details.filter((detail) => detail.includes("SEARCH") && detail.includes(index))` で `SEARCH` かつ期待索引名の行だけを選んでから当てている（`:99-102`）。**全 detail 行を `join` した文字列に当てていない**。当てている文字列は `next_run_at` ではなく **`next_run_at<`**（due の上限項の綴り。裸の `next_run_at` では `IS NOT NULL` 由来の下限だけでも満たされてしまうため狭めたもので、根拠は直上のコメント `:86-98` にある）
 - **確認ポイント:** `SCAN` 不在だけを見る形になっていないこと — 修正前の誤ったプラン（`*_completed_idx` へのフォールバック）も `SEARCH` なので、その形では修正前から緑になり何も守らない。**索引名の一致が primary、`SCAN` 不在は secondary** という位置づけがコメントで示されていること
 
 ### 4. アサーションが本体の発行文そのものを測っている（写しではない）
@@ -186,8 +187,8 @@ git diff $(git merge-base main HEAD) -- <path>
      git grep -n "completed_idx\|runnable_idx\|FAIL\|passed\|failed" -- .thread/84/progress.md
      ```
 - **期待結果:**
-  - 手順1: **1 件**（節見出しが `.thread/38/progress.md` の同名節と同じ形で存在する）
-  - 手順2: 節の中に (i) **2ケース分の失敗出力そのもの**、(ii) 失敗理由が「**`*_completed_idx` が返っていて期待索引名（`jobs_runnable_idx` / `outbox_runnable_idx`）を含まない**」であること、(iii) **ステップ3 後に同じ2ケースが緑になったこと**の3点が揃っている
+  - 手順1: **1 件**（`.thread/84/progress.md:3`。節見出しが `.thread/38/progress.md` の同名節と同じ形で存在する）
+  - 手順2: 出力は progress.md 全体に及ぶ（後続の実測記録の節も同じ語を含む）ので、**該当節 `:3-41` の範囲だけを読む**。節の中に (i) **2ケース分の失敗出力そのもの**、(ii) 失敗理由が「**`*_completed_idx` が返っていて期待索引名（`jobs_runnable_idx` / `outbox_runnable_idx`）を含まない**」であること、(iii) **ステップ3 後に同じ2ケースが緑になったこと**の3点が揃っている
 - **確認ポイント:** 失敗出力が `Wrong number of parameter bindings for SQL query.` になっていないこと — それはテストの不備であって検知力の証明ではない（赤の理由の取り違え）。**修正前のバインド数は3つ**（`leasedStatus` / `now` / `limit`）なので、ステップ2 時点の記録は3つ渡した状態のものであるはずである
 
 ### 6. spec が1文字も動いていない
@@ -210,7 +211,7 @@ git diff $(git merge-base main HEAD) -- <path>
 - **期待結果:**
   - 手順1: **出力が空**（未追跡ファイルも含めて `spec/` 配下に何も無い）。**`git diff --name-only` では判定しない** — インデックス済みの変更も未追跡ファイルも映さない
   - 手順2: **出力が空**
-  - 手順3: `spec/database/index.md:457` / `:564` / `:1026` / `:1029` に相当する4行が着手前と同じ本文で残っており、いずれも「claim が `*_runnable_idx` で実行可能集合を絞り込む」側に立っている（修正後はこれがそのまま真になる）
+  - 手順3: 出力は **8 行**（`:457` / `:471` / `:508` / `:510` / `:564` / `:1026` / `:1029` / `:1032`。うち claim を述べているのは `:457` / `:564` / `:1026` / `:1029` の4行で、残りは Alarm の張り直し側と索引定義の説明）。その4行が着手前と同じ本文で残っており、いずれも「claim が `*_runnable_idx` で実行可能集合を絞り込む」側に立っている（修正後はこれがそのまま真になる）
 - **確認ポイント:** `spec/testcases/` への新規テストケース追加や `spec/inventory/test.md` の更新が紛れ込んでいないこと（plan.md「スコープ / 含まれないもの」）。`spec/testcases/async/outboxDelivery.md:14` の同型の一文も**触っていない**こと（射程外。是正は別 Issue が受け取る）
 
 ### 7. runbook 12.5 が改訂され、`#84` の追跡が2箇所とも落ちている
@@ -227,8 +228,10 @@ git diff $(git merge-base main HEAD) -- <path>
   2. 12.5 の本文を読む
 
      ```bash
-     git grep -n -A 14 "12.5 What the count limits do not bound" -- docs/runtime_cloudflare.md
+     git grep -n -A 16 "12.5 What the count limits do not bound" -- docs/runtime_cloudflare.md
      ```
+
+     節は `:912`〜`:927` なので `-A 16` まで開く。**`-A 14` では `:927` の「`Two limits on that.`」が窓の外に出て、下の (v) が確認できない**
   3. 索引名と裏取りの所在が同じ場所に書かれていること
 
      ```bash
@@ -237,12 +240,12 @@ git diff $(git merge-base main HEAD) -- <path>
 - **期待結果:**
   - 手順1: **0 件**（着手前は `docs/runtime_cloudflare.md:901` と `:984` の 2 件）
   - 手順2: 次の5点をすべて満たす
-    - (i) 節の導入文（着手前 `:892` の `The claim SELECT reads the runnable set and sorts the part of it that is due:`）が「**実行可能集合 ∧ due** を読む」形へ差し替わっている
-    - (ii) 走査は `*_runnable_idx` により `next_run_at` が**索引制約として効く**と書かれている（着手前の bullet「The leased status is a bind parameter, so the planner cannot use the partial index …」が残っていない）
-    - (iii) **ソートは依然として件数上限で有界にならない**という結論（着手前 `:896` / `:897` の「`Neither is bounded by jobsMaxJobsPerPass or relayMaxRowsPerPass.`」「`One wake-up is not independent of backlog size.`」）がそのまま残っている
-    - (iv) 索引名（`jobs_runnable_idx` / `outbox_runnable_idx`）が書かれ、それを支えるのが `rowRunner.integration.test.ts` の EQP アサーションであることが**同じ場所に**書かれている
-    - (v) 限界が **2つ並記**されている — SQLite のバージョン依存であること、および**空の DO・`sqlite_stat1` 無しで測っており統計が入った状態のプランは測っていない**こと
-  - 手順3: `sqlite_stat1` / `ANALYZE` に触れた限界の記述が 12.5 に現れる
+    - (i) 節の導入文（`:916`。着手前 `:892` の `The claim SELECT reads the runnable set and sorts the part of it that is due:`）が「**実行可能集合 ∧ due** を読む」形へ差し替わっている — `The claim SELECT reads the due part of the runnable set and sorts it:`
+    - (ii) `:918` の bullet で、走査は `*_runnable_idx` により `next_run_at` が**索引制約として効く**と書かれている（着手前の bullet「The leased status is a bind parameter, so the planner cannot use the partial index …」が残っていない）
+    - (iii) **ソートは依然として件数上限で有界にならない**という結論（着手前 `:896` / `:897` の「`Neither is bounded by jobsMaxJobsPerPass or relayMaxRowsPerPass.`」「`One wake-up is not independent of backlog size.`」）が `:920` / `:921` にそのまま残っている
+    - (iv) `:925` に索引名（`jobs_runnable_idx` / `outbox_runnable_idx`）が書かれ、それを支えるのが `rowRunner.integration.test.ts` の EQP アサーションであることが**同じ段落に**書かれている
+    - (v) `:927`「`Two limits on that.`」で限界が **2つ並記**されている — SQLite のバージョン依存であること、および**空の DO・`sqlite_stat1` 無しで測っており統計が入った状態のプランは測っていない**こと
+  - 手順3: 出力は **20 行**（7.2 側が `:365` / `:424` / `:428` / `:435` / `:439` / `:445`〜`:455` / `:463`、12.5 側が `:918` / `:925` / `:927`）。うち `sqlite_stat1` / `ANALYZE` に触れた限界の記述が **12.5 の `:927` と 7.2 の `:463` の両方**に現れる
 - **確認ポイント:** **「1起床のコストが backlog サイズから独立した」と書いていないこと** — `LIMIT` は取得件数に掛かってソート対象に掛からないので、独立していないという結論は変わらない。着手前 `:899` の「ソートを受け入れるのは飢餓回避のため」の段落が残っていること
 
 ### 8. 「EQP テストは1本だけ」の4箇所と Limit の一文3箇所が実測形へ揃っている
@@ -262,30 +265,34 @@ git diff $(git merge-base main HEAD) -- <path>
      git grep -n "rowRunner.integration.test.ts" -- docs/runtime_cloudflare.md packages/core/src/adapters/cloudflare/schema/plan.ts packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts
      git grep -n "EXPLAIN QUERY PLAN" -- docs/runtime_cloudflare.md
      ```
-  3. 置き換え後の文言が3命題になっていること（3箇所を読む）
+  3. 置き換え後の文言を3箇所とも読む（**アンカーは各ブロック固有の1行に取る** — `applyAsyncWorkTables` や `TC-outboxDelivery-006` を検索語にすると、当たるのが関数宣言・ケース名の側なので JSDoc / コメント本体が窓に入らない）
 
      ```bash
-     git grep -n -B 2 -A 12 "applyAsyncWorkTables" -- packages/core/src/adapters/cloudflare/schema/plan.ts
-     git grep -n -B 6 -A 6 "TC-outboxDelivery-006" -- packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts
+     # コード側2箇所（3命題の散文）
+     git grep -n -A 19 "Measured on the DO pool, identically for both tables" -- packages/core/src/adapters/cloudflare/schema/plan.ts
+     git grep -n -B 1 -A 10 "depends on how the narrowing is spelled" -- packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts
+     # runbook 7.2 側（散文ではなく表。ADR-009 / ADR-010）
+     git grep -n -A 22 "Which of the two goes red is stated only as a cell of the table below" -- docs/runtime_cloudflare.md
      ```
   4. 実測の記録があり、文言がそれと一致していること
 
      ```bash
      git grep -n "ステップ5 の「置き換え文の実測」の記録" -- .thread/84/progress.md
      ```
-  5. 触らない5箇所目が据え置かれていること
+  5. 触らない5箇所目が据え置かれていること（**`The only thing that notices` を検索語にしない** — JSDoc の折り返しで `:37` が `… nothing thrown. The` で終わり `:38` が `only thing that notices …` で始まるので、行内に存在せず 0 件になる）
 
      ```bash
-     git grep -n -B 3 -A 6 "The only thing that notices" -- packages/core/src/adapters/cloudflare/alarmSchedule.ts
+     git grep -n -A 6 "Scope of the protection" -- packages/core/src/adapters/cloudflare/alarmSchedule.ts
      ```
 - **期待結果:**
   - 手順1: **0 件**（着手前は 3 件 — `docs/runtime_cloudflare.md:439` / `alarmSchedule.integration.test.ts:114` / `schema/plan.ts:97`）
   - 手順2: `rowRunner.integration.test.ts` への参照が **3 ファイルすべて**に現れる。runbook 側の「`The EXPLAIN QUERY PLAN test`」（着手前 `:365` の単数形）が複数形へ直り、`:439` の「`What only the EQP assertion in alarmSchedule.integration.test.ts catches …`」が**再武装の4本についての射程**であると明示されている
-  - 手順3: 3箇所とも、書かれているのが次の3命題だけである
+  - 手順3: **コード側2箇所**（`schema/plan.ts:101-119` / `alarmSchedule.integration.test.ts:117-127`）に、書かれているのが次の3命題だけである
     - (i) `*_runnable_idx` の部分述語を **`status = 'pending'` の形へ狭めた**場合 — 再武装アサーションは検知せず、`rowRunner.integration.test.ts` の claim アサーションが落とす
     - (ii) 同じ述語を **`status IN ('pending')` の形へ狭めた**場合 — **両方が落ちる**
     - (iii) `*_lease_idx` の部分述語に項を足して狭めた場合 — `alarmSchedule.integration.test.ts` 自身が落とす
     - あわせて「**検知するアサーションの顔ぶれは狭め方の綴りに依存する**」形になっており、**「狭める変更は検知できない」とも「狭める変更は必ず claim 側が検知する」とも書かれていない**
+    - **3箇所目の runbook 7.2（`:441-463`）だけは散文ではなく「索引 × 変更の種類」の15行の表**である（ADR-009 / ADR-010 が「7.2 はセルのみで述べ、散文で断定しない」と確定させた結果）。上の3命題は表の `narrowed to status = 'pending'`（`:449`）/ `narrowed to status IN ('pending')`（`:450`）/ `*_lease_idx` の `an added term`（`:458`）の3行に対応する。表の直前 `:441` に「**どちらが赤になるかは表のセルとしてのみ述べ、散文では述べない**」と書かれており、直後 `:461` の総括と `:463` の Limits まで含めて読む
   - 手順4: 節が **1 件**存在し、`jobs` / `outbox_events` の両表について狭め方3形 × アサーション2本の赤／緑が記録されている。**手順3 で読んだ文言がこの出力と一致している**
   - 手順5: `alarmSchedule.ts:34-40` 相当の一文が**そのまま残っている**（射程が「冗長述語を落とした場合」に限定されているので修正後も真）
 - **確認ポイント:** 残る限界として書いてよいのは (i) 選ばれる索引名が変わらない変更（末尾列の追加など）は検知できない、(ii) 空の DO・`sqlite_stat1` 無しで測っている、(iii) SQLite のバージョンに依存する — の3点だけであること。**再武装側の言葉を claim 側へ書き写していないこと**（claim の文は実行可能集合そのものを綴るので、含意の向きが逆になり断定が偽になる）
@@ -395,26 +402,29 @@ git diff $(git merge-base main HEAD) -- <path>
 - **検証手段:** api
 - **目的:** 置いたアサーションが本 Issue の**再発そのもの**を検知することを、修正後のツリー上で分離して観測する
 - **手順:**
-  1. **改変前に対象ファイルをコピーして退避する**（`git checkout` は同ファイルの未コミット変更ごと捨てるので使わない）
+  1. **改変前に対象ファイルをコピーして退避する**（`git checkout` は同ファイルの未コミット変更ごと捨てるので使わない）。**手順4 でテスト側も書き換えるので、退避は2本とも取る**
 
      ```bash
      cp packages/core/src/adapters/cloudflare/rowRunner.ts /tmp/rowRunner.ts.bak
+     cp packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts /tmp/rowRunner.integration.test.ts.bak
      ```
   2. `claimCandidatesQuery` の `'${descriptor.leasedStatus}'` を `?` へ戻し、`claimRows` の `exec` に `descriptor.leasedStatus` のバインドを**先頭に**足す
   3. ```bash
      pnpm test:integration:cf packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts
      ```
   4. さらにテスト側のダミー値を3つへ揃えたうえで同じコマンドを再実行し、赤の理由を読む
-  5. 退避したコピーから戻し、テスト側も元へ戻して緑に復帰することを確認する
+  5. 退避したコピーから2本とも戻し、緑に復帰することと**作業ツリーに差分が残っていない**ことを確認する
 
      ```bash
      cp /tmp/rowRunner.ts.bak packages/core/src/adapters/cloudflare/rowRunner.ts
+     cp /tmp/rowRunner.integration.test.ts.bak packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts
+     git status --porcelain packages/
      pnpm test:integration:cf packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts
      ```
 - **期待結果:**
-  - 手順3: **2ケースとも赤**。理由は `Wrong number of parameter bindings for SQL query.`（本体の `?` が3つに戻り、テストが渡す2つと合わない）
-  - 手順4: **2ケースとも赤**で、理由が「**`jobs_completed_idx` / `outbox_completed_idx` が返っていて期待索引名を含まない**」に変わる。これが AC-5 の記録と同じ形の失敗である
-  - 手順5: **2ケースとも緑**に戻る
+  - 手順3: **2ケースとも赤**。理由は `Error: Wrong number of parameter bindings for SQL query.`（本体の `?` が3つに戻り、テストが渡す2つと合わない）。落ちる位置は `rowRunner.integration.test.ts:74` の `.exec<{ detail: string }>(` — **アサーション行（`:84`）に到達していない**
+  - 手順4: **2ケースとも赤**で、理由が `AssertionError: expected 'SEARCH jobs USING INDEX jobs_complete…' to contain 'jobs_runnable_idx'`（`outbox_events` 側も同型）に変わり、落ちる位置が `:84` の `expect(plan).toContain(index)` へ移る。これが AC-5 の記録と同じ形の失敗である
+  - 手順5: `git status --porcelain packages/` が**空**で、**2ケースとも緑**（`Test Files 1 passed (1)` / `Tests 2 passed (2)`）に戻る
 - **確認ポイント:** 手順4 で `SCAN` 不在の条件は**赤にならない**（フォールバック先も `SEARCH` である）。**索引名の条件だけが落ちる**ことを確認する — これが「`SCAN` 不在は単独では何も守らない」の実地の裏取りである
 
 ### 3. 一時ファイル・DDL・ローカル state の副作用が残っていないこと
@@ -433,7 +443,7 @@ git diff $(git merge-base main HEAD) -- <path>
      git grep -n "console.log" -- packages/core/src/adapters/cloudflare
      ```
 - **期待結果:**
-  - 手順1: 未追跡ファイルが本 Issue の成果物（`.thread/84/` と新規テスト1本）だけで、**probe / 一時テストが1つも残っていない**。DO プールの include（`packages/core/src/adapters/cloudflare/**/*.integration.test.ts`）に一致するファイルは追加設定なしで `pnpm test` に拾われるので、残すと調査用の出力が恒久化する
+  - 手順1: 出力に現れる変更・未追跡が `.thread/84/` 配下（レビューの中間成果物。Phase 7 で削除される）だけで、**`packages/` 配下が1行も現れない** — probe / 一時テストが1つも残っていない。新規テスト `rowRunner.integration.test.ts` はステップ2 の時点でコミット済みなので、ここには未追跡としては現れない。DO プールの include（`packages/core/src/adapters/cloudflare/**/*.integration.test.ts`）に一致するファイルは追加設定なしで `pnpm test` に拾われるので、残すと調査用の出力が恒久化する
   - 手順2: 差分が **JSDoc のみ**で、`CREATE TABLE` / `CREATE INDEX` の文字列が1文字も変わっていない
   - 手順3: 新規テストと本体に調査用の `console.log` が残っていない
 - **確認ポイント:** DDL が動いていない以上、**`rm -rf apps/web/.wrangler/state` は不要である**（runbook 6章の手順を「索引定義を変えた」と誤読して要求しない）。逆に DDL の差分が出ていたら、それはスコープ外の変更が入った徴候である

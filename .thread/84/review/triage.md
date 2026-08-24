@@ -57,3 +57,23 @@ R7: 新規 4 / fix 4 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方�
 fix内訳: adapter 3 / docs 1（7.2 の表に実測行を3つ追加。docs 側の fix は R5 以来）
 R7 の突き合わせ: 規則（ADR-009 / ADR-010）と実在の記述を1文・1セルずつ対にして照合した（コード側4ブロック49文 + 7.2 散文23文 + 7.2 の表60セル = 132件）。判別式の対象は16文で、**許可16 / 禁止0 = 不一致ゼロ**（上記1件を閉じた後）。7.2 の60セルは未実測ゼロ、散文に索引非限定の検知断定ゼロ。7.2 へ足した3行は「claim の `SELECT` が leased status をバインドへ戻す」（再武装=緑 / claim=赤。`rowRunner.ts:196-198` の解決先）と、上記の削除・改名の2行である（実測は `.thread/84/progress.md` レビュー7周目の2節）。
 R7 の裁定: 方向 (B) を採用。「規則をコードに合わせて緩める」形に見えるが、(i) R1→R6 の反転原因は負の全称であってマトリクスではない、(ii) ADR-010 の Context/Consequences は元から負の全称限定、(iii) 禁じるべき本質は真偽ではなく検証可能性（(index, 綴り) に解決できない文は原理的に測れない）— の3点で後退ではないと判定した。R6 のコミットメッセージ「8箇所から物理的に落とす」は履歴で訂正できないため、ADR-010 の追記に「その文は負の全称についてのみ真」と記録する。
+
+R8: 新規 0 / fix 0 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 指摘ゼロ）
+fix内訳: adapter 0→完了候補 / docs 休止（R5 以降）
+R8 は adapter 観点が DO プール上で変異9パターンを走らせ、EQP アサーション3本の検知力と docs 記述の一致を独立に確認したうえでの指摘ゼロ。休止観点があるため、次ラウンドは General Review 1体の確認ラウンドとする。
+
+| `.thread/84/testing.md:確認項目/期待値の追随漏れ` | R9 | fix-editorial | 8ラウンドのレビューでコードが変わり、grep の期待件数・検索語・レポーター指定が最終状態と食い違って偽の赤を出す状態だった。全15 `api` 項目を実行して期待値を実測へ揃えた（修正 diff は testing.md の行に閉じる） | 0 |
+
+R9: 新規 2 / fix 0 / fix-editorial 2 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規2件が独立・同一ファイル内の期待値訂正で fix-editorial）
+fix内訳: general 0（fix ゼロ）/ adapter 休止 / docs 休止
+R9 は休止観点を含む確認ラウンド（General Review 1体）。**受け入れ基準 AC-1〜AC-13 の 13件すべてが満たされていることを1件ずつ検証**し、Blocker ゼロ。`fix` ゼロのラウンドを観測したのでレビューループ完了。
+
+## 完了宣言
+
+R9: 新規 2 / fix 0 / fix-editorial 2 / wont-fix 0 / defer 0 / 継承 0
+→ **APPROVED**（`fix` ゼロ。`fix-editorial` 2件は適用済みで品質ゲート緑）
+
+- 全9ラウンド。初回ブロッカー 3件（重複を畳んで 2件）
+- 見送り: wont-fix 2件（`schema.integration.test.ts:51-58/案内の追随漏れ`、`rowRunner.integration.test.ts:90/not.toContain("SCAN") の形骸化`）/ defer 0件
+- R1 の wont-fix 1件（`schema/plan.ts:実測マトリクス/ドキュメント複製`）は R6 で前提が崩れ fix に反転済み
+- 起票: #87（`spec/testcases/async/outboxDelivery.md` の同型の断定。plan.md の未解決事項 P-001 の引き継ぎ先）

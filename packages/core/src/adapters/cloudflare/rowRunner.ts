@@ -30,10 +30,11 @@ import { isCodedError } from "@repo/core/lib/error";
  * interpolated into SQL. They come from this closed descriptor and never
  * from input, which is what keeps that safe. **What carries that safety is
  * the literal unions below, not a runtime check** — there is none, and
- * none is wanted: widening any of these fields to `string` would let a
+ * none is wanted: widening any of those three to `string` would let a
  * value that never passed through this file reach a statement, so such a
  * change breaks the reason interpolation is allowed at the same moment it
- * is made.
+ * is made. `completedStatus` and `failedStatus` are passed as bind
+ * parameters everywhere they are used, so they carry none of that.
  */
 export type RowTableDescriptor = Readonly<{
   table: "jobs" | "outbox_events";
@@ -189,8 +190,8 @@ export function claimCandidatesQuery(descriptor: RowTableDescriptor): string {
  * a partial index is usable by matching the statement's terms against the
  * index predicate syntactically; a bind parameter proves nothing about the
  * value it will hold, so `status IN ('pending', ?)` cannot satisfy
- * `*_runnable_idx`'s `status IN ('pending','running')` and the planner
- * falls back to `*_completed_idx` — a seek to a status group, with
+ * `*_runnable_idx`'s `status IN ('pending','<leasedStatus>')` and the
+ * planner falls back to `*_completed_idx` — a seek to a status group, with
  * `next_run_at` demoted from an index constraint to a residual filter.
  * Nothing throws when that happens and the same rows come back in the same
  * order, so **the only thing that notices is the `EXPLAIN QUERY PLAN`

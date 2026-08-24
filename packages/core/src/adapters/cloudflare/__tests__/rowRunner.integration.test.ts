@@ -12,13 +12,17 @@ import { initialiseBucket, nextBucket } from "./helpers";
 // leaving `*_runnable_idx` while the index names and their count stay
 // alone** — a reworked column list, a widened partial predicate. That the
 // index exists under its declared name is pinned separately, by
-// `schema.integration.test.ts` comparing the whole list of names, so a
-// deleted or renamed index turns that red rather than this. A *narrowed*
-// partial predicate is shared ground (measured on the DO pool, identical
-// for both tables): `*_runnable_idx` narrowed to `status = 'pending'` is
-// caught here alone, while narrowed to `status IN ('pending')` it turns
-// the re-arm assertions in `alarmSchedule.integration.test.ts` red as
-// well.
+// `schema.integration.test.ts` comparing the whole list of names.
+// Deleting or renaming the index turns that red **and this one too**
+// (measured on the DO pool, identical for both tables: a delete drops the
+// plan to `*_completed_idx`, a rename leaves it naming the new spelling,
+// and neither satisfies the `toContain` below) — what the two do not
+// share is which one names the cause, and that one is
+// `schema.integration.test.ts`. A *narrowed* partial predicate is shared
+// ground too (measured the same way): `*_runnable_idx` narrowed to
+// `status = 'pending'` is caught here alone, while narrowed to
+// `status IN ('pending')` it turns the re-arm assertions in
+// `alarmSchedule.integration.test.ts` red as well.
 //
 // The fallback costs the plan, not the answer: the same rows come back in
 // the same order, nothing throws, and the only visible difference is that

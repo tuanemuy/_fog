@@ -5,3 +5,4 @@
 | Key | 判定 | Issue番号 |
 |---|---|---|
 | `schema/plan.ts:実測マトリクス/ドキュメント複製` | wont-fix | — |
+| `schema.integration.test.ts:51-58/案内の追随漏れ` | wont-fix | — |

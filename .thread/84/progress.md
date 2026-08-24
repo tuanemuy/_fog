@@ -99,3 +99,44 @@ claim         : GREEN :: SEARCH outbox_events USING INDEX outbox_runnable_idx (s
 **書ける結論:** 検知するアサーションの顔ぶれは**狭め方の綴りに依存する**。実測した3つの綴りのいずれについても少なくとも1本が落ちるので、**「狭める変更がどのアサーションからも検知されない」という限界は、実測した綴りの範囲では残らない。** 「狭める変更は検知できない」とも「狭める変更は必ず claim 側が検知する」とも書けない — どちらも上の表に反する。
 
 **残る限界（実測されたのはこの3点だけ）:** (i) 検知できないのは「選ばれた索引よりよい索引があったはずの場合」＝選ばれる索引名が変わらない変更（末尾列の追加など）、(ii) 空の DO・`sqlite_stat1` 無しで測っており、統計が入った状態のプランは測っていない、(iii) SQLite のバージョンに依存する。
+
+## レビュー2周目の実測
+
+### 索引の削除・改名（`rowRunner.integration.test.ts:14-16` の帰属の裏取り）
+
+**測り方:** DO プール上で初期化済みの Identity Directory DO に対し、`*_runnable_idx` を `DROP INDEX`（削除）または `DROP INDEX` + `*_runnable_v2` として同一定義で作り直し（改名）、`claimCandidatesQuery(descriptor)`（バインド2つ）に `EXPLAIN QUERY PLAN` を掛けた。GREEN / RED は `rowRunner.integration.test.ts` の3アサーションそのもの（期待索引名を含む／`SCAN` を含まない／期待索引名の `SEARCH` 行が `next_run_at` を含む）を probe 内で評価した値である。**probe は記録後に削除した。**
+
+```
+jobs / baseline: GREEN :: SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+outbox_events / baseline: GREEN :: SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+jobs / deleted (index dropped): RED :: SEARCH jobs USING INDEX jobs_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY
+outbox_events / deleted (index dropped): RED :: SEARCH outbox_events USING INDEX outbox_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY
+jobs / renamed to *_runnable_v2: RED :: SEARCH jobs USING INDEX jobs_runnable_v2 (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+outbox_events / renamed to *_runnable_v2: RED :: SEARCH outbox_events USING INDEX outbox_runnable_v2 (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+```
+
+**4通り（`jobs` / `outbox_events` × 削除 / 改名）すべてで claim 側も RED。** 削除ではプランが `*_completed_idx` へ落ち、改名ではプランが新しい名前を名乗るので、どちらも `toContain(<期待索引名>)` が不成立になる。したがって「削除・改名は `schema.integration.test.ts` を赤にし本テストは赤にしない」は偽であり、**両方が赤になる**。原因を名指しできるのは名前の一覧全体を比較する `schema.integration.test.ts` の側だけである。
+
+### 冗長述語（`AND next_run_at IS NOT NULL`）の削除
+
+`claimCandidatesQuery` からこの項だけを落とした状態で本テストを実行:
+
+```
+Test Files  1 passed (1)
+     Tests  2 passed (2)
+```
+
+**緑。claim 側では冗長述語の削除は検知されない**（`rowRunner.integration.test.ts:88-91` が `next_run_at` を部分一致で書いているのは、まさにこの変更で落ちないようにするため）。測定後に述語は元へ戻した。
+
+### 列構成の組み替え・部分述語を広げる変更
+
+同じ probe で、`*_runnable_idx` を `(next_run_at, status)` へ組み替えた場合と、部分述語を広げた場合（`jobs` は `IN ('pending','running','done')`、`outbox_events` は `IN ('pending','publishing','published')`）を測った:
+
+```
+jobs / column list reworked to (next_run_at, status): RED :: SEARCH jobs USING INDEX jobs_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY
+outbox_events / column list reworked to (next_run_at, status): RED :: SEARCH outbox_events USING INDEX outbox_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY
+jobs / partial predicate widened: RED :: SEARCH jobs USING INDEX jobs_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY
+outbox_events / partial predicate widened: RED :: SEARCH outbox_events USING INDEX outbox_completed_idx (status=?) | USE TEMP B-TREE FOR ORDER BY
+```
+
+**両表とも RED。** 「列構成の組み替え」「部分述語を広げる変更」は claim 側でも検知される。

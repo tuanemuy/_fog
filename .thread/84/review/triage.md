@@ -9,5 +9,14 @@
 | `docs/runtime_cloudflare.md:907/未改訂の派生記述` | R1 | fix | 「proportional to the backlog」が3行上の `:904`「`runnable ∧ due` に比例」より強い形で残る | 0 |
 | `schema/plan.ts:実測マトリクス/ドキュメント複製` | R1 | wont-fix | 3箇所とも実測で真であり射程と読者が異なる（DDL の直上 / 自ファイルの限界表明 / 運用者向け）。正本1＋参照2は検証済みの重複を、移動・改名で静かに壊れる散文参照へ置き換えることになる。ADR-006 / AC-9 の per-site 是正を覆す新事実なし | 0 |
 
+| `rowRunner.integration.test.ts:14-16/断定の帰属` | R2 | fix | 「削除・改名では本テストは赤にならない」が実測で偽（両観点＋方針フェーズが独立に DO プールで4通り実測、すべて赤）。1周目の修正で入れた断定 | 0 |
+| `rowRunner.ts:RowTableDescriptor/JSDoc の射程` | R2 | fix | 補間されるのは `table` / `keyColumn` / `leasedStatus` の3つだけで、`completedStatus` / `failedStatus` はバインド。射程過大が ADR-002 の担保を弱める | 0 |
+| `docs/runtime_cloudflare.md:439/射程の広げすぎ` | R2 | fix | `next_run_at IS NOT NULL` を削除して実測すると claim 側は2ケースとも緑 — 「deleted redundant term」は claim に掛からない | 0 |
+| `rowRunner.ts:191-193/1表ぶんの述語` | R2 | fix | 2表共有の JSDoc が述語を `jobs` の実体で書いており `outbox_events` について字面が偽 | 0 |
+| `schema.integration.test.ts:51-58/案内の追随漏れ` | R2 | wont-fix | 段落の主語が "the Alarm's four-way minimum" に限定され、2本目を置いても偽にならない（ADR-006 基準3）。差分外の1ファイル拡大に見合わない。据え置き判定は ADR-006 の判定表に残す | 0 |
+| `schema/plan.ts:実測マトリクス/ドキュメント複製` | R1 | wont-fix | （R2: 再指摘なし。判定継承） | 0 |
+
 R1: 新規 6 / fix 5 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: adapter 3 / docs 2
+R2: 新規 5 / fix 4 / fix-editorial 0 / wont-fix 1 / defer 0 / 継承 0（方針フェーズ: 実施）
+fix内訳: adapter 3 / docs 1

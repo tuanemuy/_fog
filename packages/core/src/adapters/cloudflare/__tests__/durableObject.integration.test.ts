@@ -86,7 +86,7 @@ function seedPublished(
 // The seam #12 fills with the real tables. Injecting it is what lets the
 // `send` branch — the guard's sufficient condition — be measured at the
 // contract level here, while `EmptyResetMailMaterialSource` keeps the
-// production answer at `nothing-to-send` (ADR-002).
+// production answer at `nothing-to-send`.
 function withMaterialFor(
   instance: IdentityDirectoryDurableObject,
   tokenId: string,

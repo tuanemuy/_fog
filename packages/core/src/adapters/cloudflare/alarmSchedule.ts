@@ -15,18 +15,22 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
  * index keyed on that expression, which does not exist, so it would scan
  * both runnable sets together on every wake-up.
  *
- * **Limit: none of the four is a seek to the minimum.** Measured with
- * `EXPLAIN QUERY PLAN` on SQLite 3.51 against the three indexes
- * `spec/database/index.md` declares per table, the planner does not infer
- * that `status = 'pending'` implies the partial predicate of
- * `*_runnable_idx` (`status IN ('pending','running')`), so it answers all
- * four from `*_completed_idx (status, completed_at)` — a seek to the
- * status group followed by a scan of it. The leased minima would resolve
- * as a covering scan of `*_lease_idx` were `*_completed_idx` absent, and
- * the `pending` minima would have no index at all. Each statement is
- * therefore proportional to the size of one status group rather than
- * constant, and `rearm()` runs on every wake-up and after every write that
- * adds a runnable row.
+ * **Only the runnable minima carry a redundant predicate, and they have
+ * to.** The planner does not infer that `status = 'pending'` implies
+ * `*_runnable_idx`'s partial predicate `status IN ('pending','running')`,
+ * so it will not use that index unless the statement satisfies the
+ * predicate syntactically — hence the `IN` term written out alongside the
+ * equality that actually selects. The leased minima need no such term
+ * because `*_lease_idx` leads on `status`, which gives the equality a
+ * column to seek on directly.
+ *
+ * **Scope of the protection: dropping either mechanism costs a plan, not
+ * an answer.** Without the redundant term the runnable minima fall back
+ * to `*_completed_idx (status, completed_at)` — a seek to the status
+ * group followed by a scan of it — silently, with nothing thrown. The
+ * only thing that notices is the `EXPLAIN QUERY PLAN` assertion in
+ * `alarmSchedule.integration.test.ts`, which is why the four statements
+ * are exported rather than inlined.
  *
  * **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS
  * requires the lease to have expired, so a DO left holding nothing but
@@ -42,25 +46,21 @@ function readMin(storage: DurableObjectStorage, query: string): number | null {
  * folding it in would let a DO holding only not-yet-due rows satisfy the
  * `deleteAlarm()` condition and never wake again.
  */
+export const ALARM_MINIMUM_QUERIES = [
+  `SELECT min(next_run_at) AS v FROM jobs
+     WHERE status IN ('pending','running') AND status = 'pending'`,
+  `SELECT min(lease_until) AS v FROM jobs
+     WHERE status = 'running'`,
+  `SELECT min(next_run_at) AS v FROM outbox_events
+     WHERE status IN ('pending','publishing') AND status = 'pending'`,
+  `SELECT min(lease_until) AS v FROM outbox_events
+     WHERE status = 'publishing'`,
+] as const;
+
 export function nextAlarmTime(storage: DurableObjectStorage): number | null {
-  const candidates = [
-    readMin(
-      storage,
-      "SELECT min(next_run_at) AS v FROM jobs WHERE status = 'pending'",
-    ),
-    readMin(
-      storage,
-      "SELECT min(lease_until) AS v FROM jobs WHERE status = 'running'",
-    ),
-    readMin(
-      storage,
-      "SELECT min(next_run_at) AS v FROM outbox_events WHERE status = 'pending'",
-    ),
-    readMin(
-      storage,
-      "SELECT min(lease_until) AS v FROM outbox_events WHERE status = 'publishing'",
-    ),
-  ].filter((value): value is number => value !== null);
+  const candidates = ALARM_MINIMUM_QUERIES.map((query) =>
+    readMin(storage, query),
+  ).filter((value): value is number => value !== null);
 
   if (candidates.length === 0) return null;
   return Math.min(...candidates);

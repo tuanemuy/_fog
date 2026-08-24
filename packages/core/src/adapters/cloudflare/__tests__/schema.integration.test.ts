@@ -49,8 +49,13 @@ function columnCount(storage: DurableObjectStorage, table: string): number {
 // every slice extends v1 in place and `schema_version` stays at 1.
 //
 // The three indexes per asynchronous-work table are also the premise of
-// the Alarm's four-way minimum: each of its four statements is a seek
-// only because they exist.
+// the Alarm's four-way minimum, and the two halves of that premise are
+// not the same: the leased minima are seeks because `*_lease_idx` leads
+// on `status`, while the runnable minima are seeks only because their
+// statements spell the partial predicate of `*_runnable_idx` out. This
+// file pins that the indexes exist and are named as declared; which plan
+// each statement actually gets is asserted in
+// `alarmSchedule.integration.test.ts`.
 describe("User Data DO schema v1", () => {
   it("creates exactly the seven tables and seven indexes, with the declared column counts", async () => {
     const userId = nextUserId();

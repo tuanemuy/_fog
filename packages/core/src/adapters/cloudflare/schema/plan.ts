@@ -71,6 +71,17 @@ export type MigrationPlan<
  * DDL shared by both DO classes: the two asynchronous-work tables and
  * their three indexes each. The Alarm multiplexes both tables, so both
  * classes carry both.
+ *
+ * **The `status` column of `*_lease_idx` is redundant with that index's
+ * own partial predicate, and is there anyway.** SQLite does not use a
+ * partial index's predicate to satisfy a `WHERE` term, only to decide the
+ * index is usable, so without the leading column the leased minimum has
+ * no equality to seek on and the planner answers it from
+ * `*_completed_idx` instead. The runnable minima solve the mirror-image
+ * problem from the query side, in `alarmSchedule.ts`. Which index each of
+ * the Alarm's four statements ends up on is asserted in
+ * `alarmSchedule.integration.test.ts`, and nowhere else can catch it —
+ * a lost index changes the plan, not the answer.
  */
 export function applyAsyncWorkTables(sql: SqlStorage): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
@@ -90,7 +101,7 @@ export function applyAsyncWorkTables(sql: SqlStorage): void {
     `CREATE INDEX IF NOT EXISTS jobs_runnable_idx ON jobs (status, next_run_at) WHERE status IN ('pending','running')`,
   );
   sql.exec(
-    `CREATE INDEX IF NOT EXISTS jobs_lease_idx ON jobs (lease_until) WHERE status = 'running'`,
+    `CREATE INDEX IF NOT EXISTS jobs_lease_idx ON jobs (status, lease_until) WHERE status = 'running'`,
   );
   sql.exec(
     "CREATE INDEX IF NOT EXISTS jobs_completed_idx ON jobs (status, completed_at)",
@@ -119,7 +130,7 @@ export function applyAsyncWorkTables(sql: SqlStorage): void {
     `CREATE INDEX IF NOT EXISTS outbox_runnable_idx ON outbox_events (status, next_run_at) WHERE status IN ('pending','publishing')`,
   );
   sql.exec(
-    `CREATE INDEX IF NOT EXISTS outbox_lease_idx ON outbox_events (lease_until) WHERE status = 'publishing'`,
+    `CREATE INDEX IF NOT EXISTS outbox_lease_idx ON outbox_events (status, lease_until) WHERE status = 'publishing'`,
   );
   sql.exec(
     "CREATE INDEX IF NOT EXISTS outbox_completed_idx ON outbox_events (status, completed_at)",

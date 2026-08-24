@@ -6,7 +6,12 @@ import {
   type PasswordResetRequestedEvent,
 } from "@repo/core/domain/identity/passwordResetRequested";
 import { describe, expect, it } from "vitest";
-import { hasRunnableRows, nextAlarmTime, rearm } from "../alarmSchedule";
+import {
+  ALARM_MINIMUM_QUERIES,
+  hasRunnableRows,
+  nextAlarmTime,
+  rearm,
+} from "../alarmSchedule";
 import { initialiseBucket, nextBucket, seamOf } from "./helpers";
 
 const FAR_FUTURE = Date.now() + 3_600_000;
@@ -99,6 +104,51 @@ describe("nextAlarmTime", () => {
       seedJob(state.storage, "j-future", "pending", FAR_FUTURE, null);
       expect(hasRunnableRows(state.storage)).toBe(true);
       expect(nextAlarmTime(state.storage)).toBe(FAR_FUTURE);
+    });
+  });
+});
+
+// **This is the only thing that detects a missing index.** Neither the
+// index definitions nor the redundant predicates are load-bearing for
+// correctness: drop either and every statement still answers, silently
+// falling back to `*_completed_idx` — a seek to the status group followed
+// by a scan of it. Nothing throws. Asserting the chosen index name is
+// therefore the whole of the protection, and it fails on a deleted index,
+// a renamed one, a changed partial predicate, and a deleted redundant
+// predicate alike.
+//
+// Asserting "no `SCAN`" would not do: before this issue's fix all four
+// answered from `*_completed_idx` with a `SEARCH`, so that assertion was
+// already green against the plan it exists to reject.
+describe("the Alarm's four minima are index seeks", () => {
+  // Paired by position with `ALARM_MINIMUM_QUERIES`, which is exported so
+  // the plan is measured against the text the module actually issues
+  // rather than a copy that can drift.
+  const expected = [
+    ["jobs, runnable minimum", "jobs_runnable_idx"],
+    ["jobs, leased minimum", "jobs_lease_idx"],
+    ["outbox_events, runnable minimum", "outbox_runnable_idx"],
+    ["outbox_events, leased minimum", "outbox_lease_idx"],
+  ] as const;
+
+  it.each(
+    expected.map(([label, index], position) => ({ label, index, position })),
+  )("resolves the $label from $index", async ({ index, position }) => {
+    const stub = await initialiseBucket(nextBucket());
+    const query = ALARM_MINIMUM_QUERIES[position];
+    if (query === undefined) throw new Error("query count changed");
+
+    await runInDurableObject(stub, (_instance, state) => {
+      // workerd's `SqlStorage.exec` checks the bind count even for
+      // `EXPLAIN QUERY PLAN`; all four statements are parameterless.
+      const plan = state.storage.sql
+        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+        .toArray()
+        .map((row) => row.detail)
+        .join("\n");
+
+      expect(plan).toContain(index);
+      expect(plan).not.toContain("SCAN");
     });
   });
 });

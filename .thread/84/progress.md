@@ -240,3 +240,39 @@ outbox_events / partial predicate widened: RED :: SEARCH outbox_events USING IND
 ```
 
 **両表とも RED。** 「列構成の組み替え」「部分述語を広げる変更」は claim 側でも検知される。
+
+## レビュー5周目の実測 — 補助条件を `next_run_at<` へ狭めた後の検知力（B-001）
+
+**測り方:** `rowRunner.integration.test.ts` の補助条件を `toContain("next_run_at")` から `toContain("next_run_at<")` へ狭めた状態で、`claimCandidatesQuery` の `WHERE` 句を3通りに書き換えて `pnpm test:integration:cf packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts` を走らせた。プラン文字列は `details` を一時的に `console.log` して採取した（採取後に削除。本体の書き換えはいずれも実行後に `git checkout` で復元した）。
+
+```
+### control（現状） :: 緑（Test Files 1 passed (1) / Tests 2 passed (2)）
+SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+
+### `AND next_run_at IS NOT NULL` を削除 :: 緑（Test Files 1 passed (1) / Tests 2 passed (2)）
+SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at<?) | USE TEMP B-TREE FOR ORDER BY
+
+### due を索引制約から外す（`next_run_at <= ?` を `attempt <= ?` へ差し替え） :: 赤（Test Files 1 failed (1) / Tests 2 failed (2)）
+SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>?) | USE TEMP B-TREE FOR ORDER BY
+SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>?) | USE TEMP B-TREE FOR ORDER BY
+
+AssertionError: expected 'SEARCH jobs USING INDEX jobs_runnable…' to contain 'next_run_at<'
+  Expected: "next_run_at<"
+  Received: "SEARCH jobs USING INDEX jobs_runnable_idx (status=? AND next_run_at>?)"
+AssertionError: expected 'SEARCH outbox_events USING INDEX outb…' to contain 'next_run_at<'
+  Expected: "next_run_at<"
+  Received: "SEARCH outbox_events USING INDEX outbox_runnable_idx (status=? AND next_run_at>?)"
+```
+
+狭めた後は **control と `IS NOT NULL` 削除で緑、due を索引制約から外した形でのみ2ケースとも赤** になる。
+
+対照として、補助条件を狭める前の `toContain("next_run_at")` のまま、同じ「due を索引制約から外す」書き換えを本体へ入れて走らせると:
+
+```
+Test Files  1 passed (1)
+     Tests  2 passed (2)
+```
+
+**緑。** プランに残る下限 `next_run_at>?` だけで部分一致が成立するため、狭める前の綴りはこの書き換えを検知しない（B-001 の指摘そのもの）。この対照も実行後に本体・テストとも元へ戻した。

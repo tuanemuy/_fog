@@ -89,19 +89,24 @@ describe("the claim SELECT seeks the runnable index", () => {
         expect(plan).toContain(index);
         expect(plan).not.toContain("SCAN");
 
-        // Written as a substring rather than the full constraint list
-        // (`next_run_at>? AND next_run_at<?`, whose lower bound comes from
-        // `next_run_at IS NOT NULL`) so that deleting that harmless
-        // predicate does not turn this red. Scoped to the `SEARCH` lines
-        // naming the expected index, because the column name also shows
-        // up on lines that say nothing about that seek — an automatic
-        // index, another `SEARCH` — and any wider match would pass on a
-        // plan where `next_run_at` had fallen through to a residual
-        // filter.
+        // Matches the upper bound alone — `next_run_at<`, which is how the
+        // plan spells the `next_run_at <= ?` term — rather than the full
+        // constraint list (`next_run_at>? AND next_run_at<?`), so deleting
+        // the redundant `next_run_at IS NOT NULL` that the lower bound
+        // comes from does not turn this red (measured on the DO pool: that
+        // deletion leaves `status=? AND next_run_at<?`). A bare
+        // `next_run_at` would not do — the lower bound satisfies it on its
+        // own, so demoting the due term to a residual filter stayed green
+        // (measured the same way: `status=? AND next_run_at>?`). Scoped to
+        // the `SEARCH` lines naming the expected index, because the column
+        // name also shows up on lines that say nothing about that seek —
+        // an automatic index, another `SEARCH` — and any wider match would
+        // pass on a plan where `next_run_at` had fallen through to a
+        // residual filter.
         const searchLines = details.filter(
           (detail) => detail.includes("SEARCH") && detail.includes(index),
         );
-        expect(searchLines.join("\n")).toContain("next_run_at");
+        expect(searchLines.join("\n")).toContain("next_run_at<");
       });
     },
   );

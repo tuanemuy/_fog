@@ -448,7 +448,7 @@ That each index exists and is named as declared is pinned by `packages/core/src/
 | `*_runnable_idx` | narrowed to `status IN ('pending')` | **red** (SQLite does not derive the one-element `IN` from the equality) | **red** |
 | `*_runnable_idx` | a column appended, to `(status, next_run_at, attempt)` | green — the chosen index name is unchanged (Limits) | green — same |
 | `*_runnable_idx` | the re-arm's runnable minimum drops its redundant `IN` term, leaving `WHERE status = 'pending'` | **red** (nothing is left to satisfy the partial predicate syntactically; it falls to `*_completed_idx`) | green — the claim spells an `IN` term of its own |
-| `*_runnable_idx` | the claim `SELECT` drops its redundant `next_run_at IS NOT NULL` | green — the re-arm minima carry no such term | green — deliberate: that assertion matches `next_run_at` as a substring rather than as the full constraint list, so losing this harmless lower bound does not turn it red |
+| `*_runnable_idx` | the claim `SELECT` drops its redundant `next_run_at IS NOT NULL` | green — the re-arm minima carry no such term | green — deliberate: that assertion matches `next_run_at<` — the due upper bound alone — rather than the full constraint list, so losing this harmless lower bound does not turn it red |
 | `*_lease_idx` | reworked column list, to `(lease_until, status)` | **red** | green — the claim never reads this index |
 | `*_lease_idx` | widened partial predicate, a further status added | **red** | green — the claim never reads this index |
 | `*_lease_idx` | an added term, e.g. `AND lease_until IS NOT NULL` | **red** (the leased minimum spells the predicate's only term) | green — the claim never reads this index |

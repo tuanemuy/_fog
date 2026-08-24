@@ -34,3 +34,8 @@ R3 の構造的対処: 7.2 の検知性質を「索引 × 変更の種類」の�
 R4: 新規 3 / fix 3 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 実施）
 fix内訳: adapter 1 / docs 2
 R4 の裁定: ADR-009 の規則の射程は runbook 7.2 に限る（コード側コメントへ広げると R1 で wont-fix にした「正本1＋参照2」の再来になる）。両列 green の行も表に載せる（ガードが何を検知しないかは運用者に必要な事実）。
+| `rowRunner.integration.test.ts:92-101/検知力の欠落` | R5 | fix | 補助条件の部分一致が下限（`IS NOT NULL` 由来）だけで満たされ、due の上限脱落を検知していなかった。docs 12.5 が名指しした保証を支えていない。照合語を `next_run_at<` へ狭めた | 0 |
+| `docs/runtime_cloudflare.md:451/照合語の引用` | R5 | fix-editorial | 上記の狭めに伴い表のセルが引用する綴りが古くなった（判定は不変） | 0 |
+
+R5: 新規 2 / fix 1 / fix-editorial 1 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 省略 — 新規は独立した1件で fix、追随1件は綴りの同期）
+fix内訳: adapter 1 / docs 0→休止

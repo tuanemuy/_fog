@@ -443,7 +443,7 @@ git diff $(git merge-base main HEAD) -- <path>
      git grep -n "console.log" -- packages/core/src/adapters/cloudflare
      ```
 - **期待結果:**
-  - 手順1: 出力に現れる変更・未追跡が `.thread/84/` 配下（レビューの中間成果物。Phase 7 で削除される）だけで、**`packages/` 配下が1行も現れない** — probe / 一時テストが1つも残っていない。新規テスト `rowRunner.integration.test.ts` はステップ2 の時点でコミット済みなので、ここには未追跡としては現れない。DO プールの include（`packages/core/src/adapters/cloudflare/**/*.integration.test.ts`）に一致するファイルは追加設定なしで `pnpm test` に拾われるので、残すと調査用の出力が恒久化する
+  - 手順1: **出力が空であること** — probe / 一時テストが1つも残っていない。新規テスト `rowRunner.integration.test.ts` はステップ2 の時点でコミット済みなので、ここには未追跡としては現れない。`.thread/84/` 配下（レビューの中間成果物）もコミット済みなので未追跡としては現れない。DO プールの include（`packages/core/src/adapters/cloudflare/**/*.integration.test.ts`）に一致するファイルは追加設定なしで `pnpm test` に拾われるので、`packages/` 配下に1行でも現れたら残すと調査用の出力が恒久化する
   - 手順2: 差分が **JSDoc のみ**で、`CREATE TABLE` / `CREATE INDEX` の文字列が1文字も変わっていない
   - 手順3: 新規テストと本体に調査用の `console.log` が残っていない
 - **確認ポイント:** DDL が動いていない以上、**`rm -rf apps/web/.wrangler/state` は不要である**（runbook 6章の手順を「索引定義を変えた」と誤読して要求しない）。逆に DDL の差分が出ていたら、それはスコープ外の変更が入った徴候である

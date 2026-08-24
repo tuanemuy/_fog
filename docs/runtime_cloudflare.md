@@ -362,7 +362,7 @@ rm -rf apps/web/.wrangler/state
 
 **This is mandatory after any index-definition change.** An initialised local DO already carries `schema_version = 1`, so the gate skips v1's step and the edited DDL is never issued against it — the object keeps the old definition forever and `pnpm dev` silently runs the old plan.
 
-**The `EXPLAIN QUERY PLAN` test is not affected by any of this.** `vitest.config.do.ts` sets no `miniflare.persist`, so the DO pool builds its objects in memory and reads zero bytes of `.wrangler/state`. If that test is red, local state is not the reason.
+**The `EXPLAIN QUERY PLAN` tests are not affected by any of this** — there are two, `alarmSchedule.integration.test.ts` for the Alarm's re-arm minima and `rowRunner.integration.test.ts` for the claim `SELECT`. `vitest.config.do.ts` sets no `miniflare.persist`, so the DO pool builds its objects in memory and reads zero bytes of `.wrangler/state`. If either is red, local state is not the reason.
 
 ### Reading what is inside a DO
 
@@ -436,7 +436,17 @@ SELECT min(lease_until)  AS v FROM outbox_events
 
 **Dropping either mechanism costs a plan, not an answer.** Remove the redundant term or the leading column and every statement still returns the right time; it just falls back to `*_completed_idx` and scans a status group. Nothing throws.
 
-That each index exists and is named as declared is pinned by `packages/core/src/adapters/cloudflare/__tests__/schema.integration.test.ts`, which compares the whole list, so a deletion or a rename turns that file red. **What only the `EXPLAIN QUERY PLAN` assertion in `packages/core/src/adapters/cloudflare/__tests__/alarmSchedule.integration.test.ts` catches is the change that keeps every name and the count and breaks the plan anyway** — a reworked column list, a *widened* partial predicate, or a deleted redundant term — because it asserts the index *name* each statement resolves to. "No `SCAN`" would not do: the fallback to `*_completed_idx` is a `SEARCH` as well. **Limit — narrowing a partial predicate is not caught**: the statement spells `AND status = 'pending'` out, so a predicate narrowed to that stays syntactically satisfied and the index goes on being chosen.
+That each index exists and is named as declared is pinned by `packages/core/src/adapters/cloudflare/__tests__/schema.integration.test.ts`, which compares the whole list, so a deletion or a rename turns that file red. **What only an `EXPLAIN QUERY PLAN` assertion catches is the change that keeps every name and the count and breaks the plan anyway** — a reworked column list, a *widened* partial predicate, or a deleted redundant term — because it asserts the index *name* a statement resolves to. "No `SCAN`" would not do: the fallback to `*_completed_idx` is a `SEARCH` as well. **There are two such assertions, over different statements:** `__tests__/alarmSchedule.integration.test.ts` for the four re-arm minima above, and `__tests__/rowRunner.integration.test.ts` for the claim `SELECT` (12.5).
+
+**Which of the two catches a *narrowed* partial predicate depends on how the narrowing is spelled.** Measured on the DO pool, identically for `jobs` and `outbox_events`:
+
+| Narrowing | Re-arm assertion | Claim assertion |
+| --------- | ---------------- | --------------- |
+| `*_runnable_idx` → `status = 'pending'` | **green — not caught** (the runnable statement spells that same term, so it stays satisfied) | **red** (`IN ('pending','<leased>')` stops being satisfied; falls to `*_completed_idx`) |
+| `*_runnable_idx` → `status IN ('pending')` | **red** (SQLite does not derive the one-element `IN` from the equality) | **red** |
+| `*_lease_idx` → an added term, e.g. `AND lease_until IS NOT NULL` | **red** (the leased statement spells the predicate's only term) | green — the claim never reads this index |
+
+So neither "narrowing is not caught" nor "the claim assertion always catches narrowing" is true; **for every spelling measured, at least one of the two turns red.** **Limits** — what is caught is only that the *chosen* index name is the expected one, so a change leaving that name the same (a column appended, say) passes; both assertions run against an empty DO with **no `sqlite_stat1`**, so the plan under gathered statistics is unmeasured; and the plan is SQLite's, hence dependent on the version workerd bundles.
 
 **Leased rows count by `lease_until`, not `next_run_at`.** The claim CAS requires the lease to have expired, so a DO holding nothing but claimed rows would otherwise re-arm on a past `next_run_at`, wake, claim nothing, and re-arm on the same past time — spinning. On a leased row `next_run_at <= lease_until` always holds, so the four-way minimum agrees with the "count leased rows as `max(next_run_at, lease_until)`" reading.
 
@@ -889,16 +899,18 @@ The four lockout values are chosen against the shape the domain requires, not ag
 
 The per-pass limits cap **how many rows are taken from the result**, not how much work produced it.
 
-The claim `SELECT` reads the runnable set and sorts the part of it that is due:
+The claim `SELECT` reads the due part of the runnable set and sorts it:
 
-- **Scanning is proportional to the runnable set itself.** The leased status is a bind parameter, so the planner cannot use the partial index that would restrict on `next_run_at`, and the time predicate falls through to a residual filter rather than bounding the seek.
-- **Sorting is over "runnable ∧ due"**, which the count limit does not restrict either — the limit applies after the sort, to the rows taken.
+- **Scanning is proportional to "runnable ∧ due".** The statement spells the leased status as a literal, so it satisfies `*_runnable_idx`'s partial predicate syntactically and the planner seeks that index with `next_run_at` as an index constraint rather than a residual filter. A bind parameter there proves nothing about the value it will hold, which is why the literal is load-bearing — put a bind back and the plan falls to `*_completed_idx`, silently, with the same rows returned.
+- **Sorting is over "runnable ∧ due"** as well, which the count limit does not restrict — the limit applies after the sort, to the rows taken.
 - **Neither is bounded by `jobsMaxJobsPerPass` or `relayMaxRowsPerPass`.**
 - **The Alarm's re-arm being a set of index seeks does not change this.** The re-arm and the claim are different statements: the re-arm costs four seeks, and the claim stays proportional to the backlog. **One wake-up is not independent of backlog size.**
 
 The sort is accepted deliberately: ordering by `next_run_at` is what stops rows left behind by a DO reset from starving behind a steady supply of `pending` rows. The trade is the opposite of the Alarm's, where decomposition avoided a sort.
 
-**No index name is given here.** Which index the claim `SELECT` resolves to is [#84](https://github.com/tuanemuy/fog/issues/84)'s to settle, and writing a name into this document would settle as fact something under review. The *properties* above are measured and are what operations needs.
+**The index is `jobs_runnable_idx` / `outbox_runnable_idx`.** The name can be written here because something turns red when it stops being true: the `EXPLAIN QUERY PLAN` assertion in `packages/core/src/adapters/cloudflare/__tests__/rowRunner.integration.test.ts`, which measures the statement the module itself issues and asserts both the index name and that `next_run_at` is an index constraint.
+
+**Two limits on that.** The plan is SQLite's, so the choice can change if the version workerd bundles does — the same assertion is what would report it. And the assertion measures an **empty DO with no `sqlite_stat1`**, so the plan under gathered statistics is not measured; nothing in this repository runs `ANALYZE`, which is what keeps the measured plan the one that runs.
 
 ### 12.6 The per-query result-set ceiling
 
@@ -981,7 +993,6 @@ Enumerated from **every file under `spec/manual-tests/`** — `index.md`, `accou
 | **The DLQ's one log line is not retained in production** — no wrangler config declares `[observability]`, so Workers Logs is off and only a live `wrangler tail` sees it | [#22](https://github.com/tuanemuy/fog/issues/22) |
 | PITR's mandatory steps cannot be executed — two of the four have no storage, and two have storage with no operator path to it | [#81](https://github.com/tuanemuy/fog/issues/81) |
 | Manual testing has no seeding, no forced Alarm, no backoff fast-forward | [#82](https://github.com/tuanemuy/fog/issues/82) |
-| Which index the claim `SELECT` resolves to | [#84](https://github.com/tuanemuy/fog/issues/84) |
 | Stuck delivery is not actively notified | [#23](https://github.com/tuanemuy/fog/issues/23) |
 | No per-origin rate limiting | [#18](https://github.com/tuanemuy/fog/issues/18) |
 | **Fail-closed DOs cannot be found across the fleet** — DOs cannot be enumerated, `list-bucket-user-ids` is unimplemented, and the diagnostic route does not exist in production | [#74](https://github.com/tuanemuy/fog/issues/74) (the entry) / [#22](https://github.com/tuanemuy/fog/issues/22) (observability) |

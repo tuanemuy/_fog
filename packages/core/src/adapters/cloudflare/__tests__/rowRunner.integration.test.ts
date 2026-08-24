@@ -1,0 +1,94 @@
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import {
+  claimCandidatesQuery,
+  JOBS_TABLE,
+  OUTBOX_TABLE,
+  type RowTableDescriptor,
+} from "../rowRunner";
+import { initialiseBucket, nextBucket } from "./helpers";
+
+// **This is the only thing that detects the claim `SELECT` losing
+// `*_runnable_idx`.** The fallback costs the plan, not the answer: the
+// same rows come back in the same order, nothing throws, and the only
+// visible difference is that the seek stops being bounded by
+// `next_run_at`. Asserting the chosen index name is the whole of the
+// protection.
+//
+// Asserting "no `SCAN`" cannot carry that on its own: the fallback to
+// `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
+// for the very plan this exists to reject. It is kept below as a
+// secondary condition only.
+//
+// **The bind count here follows whatever the body emits.** If this fails
+// with `Wrong number of parameter bindings for SQL query.`, suspect the
+// body first — a leased status turned back into a bind parameter puts a
+// third `?` into the statement, and that error, not a mismatched index
+// name, is the first red a regression produces. Adding a dummy value to
+// make it pass would settle the complaint without ever reaching the
+// assertions.
+//
+// Limits:
+//
+//  1. What is not detected is the case where a better index existed than
+//     the one chosen — the assertion only says the chosen name is the
+//     expected one, so a change that leaves that name alone (a column
+//     appended to the index, say) passes.
+//  2. It is measured on an empty DO with no `sqlite_stat1`, which is why
+//     the plan does not depend on row counts. The plan under gathered
+//     statistics is not measured; adding `ANALYZE` anywhere would break
+//     that premise silently.
+//  3. The plan is SQLite's, so it depends on the version workerd bundles.
+describe("the claim SELECT seeks the runnable index", () => {
+  const expected: readonly {
+    table: string;
+    descriptor: RowTableDescriptor;
+    index: string;
+  }[] = [
+    { table: "jobs", descriptor: JOBS_TABLE, index: "jobs_runnable_idx" },
+    {
+      table: "outbox_events",
+      descriptor: OUTBOX_TABLE,
+      index: "outbox_runnable_idx",
+    },
+  ];
+
+  it.each(expected)(
+    "resolves $table's claim from $index",
+    async ({ descriptor, index }) => {
+      const stub = await initialiseBucket(nextBucket());
+
+      await runInDurableObject(stub, (_instance, state) => {
+        // workerd's `SqlStorage.exec` checks the bind count even for
+        // `EXPLAIN QUERY PLAN`. The values themselves do not reach the
+        // planner, so only their shape matters.
+        const details = state.storage.sql
+          .exec<{ detail: string }>(
+            `EXPLAIN QUERY PLAN ${claimCandidatesQuery(descriptor)}`,
+            0,
+            1,
+          )
+          .toArray()
+          .map((row) => row.detail);
+        const plan = details.join("\n");
+
+        expect(plan).toContain(index);
+        expect(plan).not.toContain("SCAN");
+
+        // Written as a substring rather than the full constraint list
+        // (`next_run_at>? AND next_run_at<?`, whose lower bound comes from
+        // `next_run_at IS NOT NULL`) so that deleting that harmless
+        // predicate does not turn this red. Scoped to the `SEARCH` lines
+        // because the column name also shows up on lines that say nothing
+        // about the seek — a temp B-tree for the `ORDER BY`, an automatic
+        // index — and matching against the joined plan would pass on a
+        // plan where `next_run_at` had fallen through to a residual
+        // filter.
+        const searchLines = details.filter((detail) =>
+          detail.includes("SEARCH"),
+        );
+        expect(searchLines.join("\n")).toContain("next_run_at");
+      });
+    },
+  );
+});

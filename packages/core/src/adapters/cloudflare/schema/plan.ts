@@ -89,15 +89,36 @@ export type MigrationPlan<
  * `*_completed_idx` instead. The runnable minima solve the mirror-image
  * problem from the query side, in `alarmSchedule.ts`. That each index
  * exists under the name declared here is pinned by
- * `schema.integration.test.ts`, which compares the whole list of names;
- * which index each of the Alarm's four statements ends up on is asserted
- * in `alarmSchedule.integration.test.ts`, the only place a change that
- * leaves the names and the count alone — a reworked column list, or a
- * widened partial predicate — can be caught, because such a change costs
- * the plan, not the answer. Limit — narrowing a partial predicate is not
- * caught: the statement spells `AND status = 'pending'` out, so the
- * narrowed predicate stays syntactically satisfied and the index goes on
- * being chosen.
+ * `schema.integration.test.ts`, which compares the whole list of names. A
+ * change that leaves the names and the count alone — a reworked column
+ * list, or a widened partial predicate — costs the plan and not the
+ * answer, so only an `EXPLAIN QUERY PLAN` assertion catches it. There are
+ * **two**, covering different statements: `alarmSchedule.integration.test.ts`
+ * for the Alarm's four re-arm minima, and `rowRunner.integration.test.ts`
+ * for the claim `SELECT`.
+ *
+ * **Which of the two catches a *narrowed* partial predicate depends on how
+ * the narrowing is spelled** (measured on the DO pool, identical for both
+ * tables):
+ *
+ *  - `*_runnable_idx` narrowed to `status = 'pending'` — the re-arm's
+ *    runnable statement spells that same term out, so it stays
+ *    syntactically satisfied and **the re-arm assertion does not catch
+ *    it**. The claim spells `status IN ('pending','<leasedStatus>')`,
+ *    which no longer is, so it falls to `*_completed_idx` and
+ *    `rowRunner.integration.test.ts` turns red.
+ *  - The same predicate narrowed to `status IN ('pending')` — SQLite does
+ *    not derive the one-element `IN` from the equality either, so the
+ *    re-arm statement falls too and **both** assertions turn red.
+ *  - `*_lease_idx` narrowed by an added term (`AND lease_until IS NOT NULL`)
+ *    — the leased statements spell the predicate's only term, so they
+ *    stop satisfying it and `alarmSchedule.integration.test.ts` turns red
+ *    on its own. The claim never reads this index.
+ *
+ * Limits — what is not caught is a change that leaves the *chosen index
+ * name* the same (a column appended, say); both assertions measure an
+ * empty DO with no `sqlite_stat1`, so the plan under gathered statistics
+ * is unmeasured; and the plan is SQLite's, hence version-dependent.
  */
 export function applyAsyncWorkTables(sql: SqlStorage): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS jobs (

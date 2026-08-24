@@ -108,14 +108,26 @@ describe("nextAlarmTime", () => {
   });
 });
 
-// **This is the only thing that detects a change breaking the plan while
-// leaving the index names and their count alone** — a reworked column
-// list, a widened partial predicate, or a deleted redundant predicate.
-// Limit — narrowing a partial predicate is not detected: the statement
-// spells `AND status = 'pending'` out, so the narrowed predicate stays
-// syntactically satisfied and the index goes on being chosen. That the
-// indexes exist under their declared names is pinned separately, by
+// **For the four re-arm minima, this is the only thing that detects a
+// change breaking the plan while leaving the index names and their count
+// alone** — a reworked column list, a widened partial predicate, or a
+// deleted redundant predicate. The claim `SELECT` is a different
+// statement and has an assertion of its own, in
+// `rowRunner.integration.test.ts`. That the indexes exist under their
+// declared names is pinned separately again, by
 // `schema.integration.test.ts` comparing the whole list of names.
+//
+// **Which of the two assertions catches a *narrowed* partial predicate
+// depends on how the narrowing is spelled** (measured on the DO pool,
+// identical for both tables): `*_runnable_idx` narrowed to
+// `status = 'pending'` is **not** caught here — the runnable statements
+// below spell that same term out, so it stays syntactically satisfied —
+// and is caught by the claim assertion, whose `IN` term stops being
+// satisfied. Narrowed to `status IN ('pending')` instead, SQLite does not
+// derive the one-element `IN` from the equality, so both assertions turn
+// red. `*_lease_idx` narrowed by an added term is caught here alone: the
+// leased statements spell the predicate's only term, and the claim never
+// reads that index.
 //
 // Neither the index definitions nor the redundant predicates are
 // load-bearing for correctness: drop either and every statement still
@@ -127,6 +139,11 @@ describe("nextAlarmTime", () => {
 // `*_completed_idx` is itself a `SEARCH`, so the absence of `SCAN` holds
 // for the very plan this exists to reject. It is kept below as a
 // secondary condition only.
+//
+// Limits — what is not detected is a change that leaves the *chosen index
+// name* the same (a column appended, say); this measures an empty DO with
+// no `sqlite_stat1`, so the plan under gathered statistics is unmeasured;
+// and the plan is SQLite's, hence version-dependent.
 describe("the Alarm's four minima are index seeks (TC-outboxDelivery-006)", () => {
   // Paired by position with `ALARM_MINIMUM_QUERIES`, which is exported so
   // the plan is measured against the text the module actually issues

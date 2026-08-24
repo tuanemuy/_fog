@@ -13,8 +13,9 @@ import { UserDataDurableObject } from "@repo/core/adapters/cloudflare/userDataDu
  * **The Outbox relay has no entry point of its own.** It runs inside each
  * Durable Object's `alarm()`, ahead of the local-job pass, on this side.
  *
- * There is no `fetch` handler: this Worker is reached only through the
- * Durable Object namespace bindings the request Worker holds.
+ * The `fetch` handler answers 404 unconditionally and routes nothing:
+ * this Worker is reached only through the Durable Object namespace
+ * bindings the request Worker holds.
  */
 export { IdentityDirectoryDurableObject, UserDataDurableObject };
 

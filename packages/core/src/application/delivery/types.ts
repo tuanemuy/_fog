@@ -141,9 +141,30 @@ export type QuarantinedEventSummary = Readonly<{
 /**
  * Continuation cursor for `list-quarantined-events`, ordered by
  * `completed_at` ascending (the only order `outbox_completed_idx`
- * resolves without a sort). **Provisional**: the spec leaves the page
- * size and the shape of the continuation (cursor vs offset) to the
- * operations design (#38), so this may change.
+ * resolves without a sort). The keyset shape is settled: an offset would
+ * skip rows during the case this listing exists for, since operators
+ * page through a mass quarantine while re-drives are removing rows from
+ * under them.
+ *
+ * **The order is total only because every quarantined row has a
+ * `completed_at`, and that is held by the statements, not by the column
+ * type — the column is nullable.** Two statements are the whole of it.
+ * A row reaches `quarantined` only through `finalizeRow`
+ * (`rowRunner.ts`), whose single assignment list writes `status` and
+ * `completed_at` together, so no row can enter this set without one; and
+ * the only statement that writes `completed_at = NULL` back is the
+ * operator re-drive, which sets `status = 'pending'` in that same
+ * statement and therefore takes the row out of the set as it clears the
+ * column. The invariant therefore holds, and `listQuarantinedEvents`
+ * (`durableObjectBase.ts`) still reads the column through `?? 0`: the
+ * column is nullable, so the read has to be total, and what keeps the
+ * `NULL` branch unreachable is those two statements rather than the type.
+ * **Limit: that `?? 0` is a total read, not a recovery.** A third
+ * statement writing the status column would break the invariant and
+ * nothing here would notice — a `NULL` falls outside the keyset predicate
+ * entirely rather than sorting at either end, since every comparison
+ * against it is UNKNOWN, and one in the last row of a page collapses the
+ * cursor to `0`, which hands the next page the whole set from the start.
  */
 export type QuarantinedEventCursor = Readonly<{
   completedAt: number;

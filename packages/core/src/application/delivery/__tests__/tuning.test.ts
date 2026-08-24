@@ -16,14 +16,25 @@ function capture(fn: () => unknown): unknown {
   return undefined;
 }
 
+// The floor the third check puts under `queueMaxRetryPeriodMs`, computed
+// from the declared consumer settings — 3 × (0 + 30,000). Pinned from both
+// sides below, so that moving one of those declarations lands here rather
+// than leaving the number quoted in the JSDoc and the runbook behind.
+// Which side of the floor is inclusive is deliberately left unpinned: the
+// two tests below fix the number and the rejection below it, and whether
+// exactly the floor is accepted changes no operator action and no design
+// decision.
+const QUEUE_RETRY_FLOOR_MS = 90_000;
+
 describe("createDeliveryTuning", () => {
   it("accepts the declared defaults", () => {
     const tuning = createDeliveryTuning();
     expect(tuning).toEqual(DELIVERY_TUNING_DEFAULTS);
   });
 
-  // Constraint 1 of 2: a functional requirement — re-driving from the DLQ
-  // late in its stay must still deliver a link that works.
+  // Constraint 1 of 2: a functional requirement read against a conservative
+  // upper bound — the second term is the worst-case age of a message on its
+  // way to the DLQ handler, and the link has to still work at the end of it.
   it("rejects a budget that reaches the reset-token TTL", () => {
     const error = capture(() =>
       createDeliveryTuning({
@@ -36,8 +47,8 @@ describe("createDeliveryTuning", () => {
     expect(isSystemError(error) && error.code).toBe("CONFIGURATION_ERROR");
   });
 
-  // Constraint 2 of 2: the call guard requires the row to exist, so a
-  // re-drive after the prune removed it can only ever miss.
+  // Constraint 2 of 2: the send-materials guard requires the row to exist, so
+  // a delivery arriving after the prune removed it can only ever miss.
   it("rejects a budget that exceeds the published retention", () => {
     const error = capture(() =>
       createDeliveryTuning({
@@ -80,6 +91,24 @@ describe("createDeliveryTuning", () => {
       tuning.eventsMaxRetries *
         (tuning.eventsRetryDelayMs + tuning.eventsMaxBatchTimeoutMs),
     );
+  });
+
+  it("puts the declared consumer settings at the quoted floor", () => {
+    const tuning = createDeliveryTuning();
+    expect(
+      tuning.eventsMaxRetries *
+        (tuning.eventsRetryDelayMs + tuning.eventsMaxBatchTimeoutMs),
+    ).toBe(QUEUE_RETRY_FLOOR_MS);
+  });
+
+  it("rejects a retry period one millisecond below that floor", () => {
+    const error = capture(() =>
+      createDeliveryTuning({
+        queueMaxRetryPeriodMs: QUEUE_RETRY_FLOOR_MS - 1,
+      }),
+    );
+    expect(isSystemError(error)).toBe(true);
+    expect(isSystemError(error) && error.code).toBe("CONFIGURATION_ERROR");
   });
 
   it("accepts a budget that satisfies both constraints", () => {

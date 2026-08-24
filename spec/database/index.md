@@ -455,7 +455,7 @@ Alarm ジョブの多重化テーブル。1 DO につき Alarm は1本しか持�
 | 名前 | 定義 | 用途 |
 |---|---|---|
 | `jobs_runnable_idx` | (`status`, `next_run_at`) WHERE `status IN ('pending','running')` | claim（実行可能集合の絞り込み。`next_run_at` の昇順はこの索引では解けずソートが要る）と Alarm の張り直し |
-| `jobs_lease_idx` | (`lease_until`) WHERE `status = 'running'` | DO がリセットされたジョブの回収 |
+| `jobs_lease_idx` | (`status`, `lease_until`) WHERE `status = 'running'` | Alarm の張り直し（leased 行の `min(lease_until)`）。**先頭列は部分述語と冗長だが必須である** — 部分索引の述語は `WHERE` の項を消化しないので、先頭列が無いと等値でシークできず `jobs_completed_idx` に落ちる |
 | `jobs_completed_idx` | (`status`, `completed_at`) | `done` の prune（保持期間を過ぎた行を有界に削除する）と、`poison` の一覧（`list-poisoned-jobs`。`completed_at` 昇順がこの索引で解ける） |
 
 - **この表に外部 I/O を伴う `kind` は存在しない。** local job はすべて DO ローカルで完結する。**この表の行はネットワークに出ない**と読んでよい
@@ -468,7 +468,7 @@ Alarm ジョブの多重化テーブル。1 DO につき Alarm は1本しか持�
   - **(3) `status = 'done'` の行を `pending` へ戻すのは、再武装する5種（`purge-trash` / `sweep-reservations` / `sweep-reset-tokens` / `sweep-orphan-mapping` / `rotate-encryption`）に限る。戻すときは (2) と同じく `completed_at` を `NULL` にする。残る6種は `done` の行を復活させず、何も書かずに成功を返す。** 5種を復帰させるのは、定数 `operation_key` を持つこれらが1回完走した時点で prune の保持期間ぶん再投入を受け付けなくなるからである（平常時はどれも必ず `done` へ落ちるので、投入点からの復帰が唯一の再起動手段になる）。残る6種の `done` は「その `operation_key` が表す一回分の仕事が完了した」という意味なので、**同じキーの再投入は新しい仕事ではなく重複依頼である** — 復活させると、たとえば `resume-credential-change` の重複依頼や `finalize-withdrawal` の二重投入が、完了済みの saga を起こし直して起床回数と書き込み行数を依頼回数に比例させる。**`payload_digest` の一致では5種と6種を分けられない**（5種は投入点が毎回同じ payload を渡すので digest も一致する）
   - **3つの射程は外部からの再投入だけである。** ジョブ自身が完了時に行う再スケジュール（後述の再武装）には (1) を適用しない — 適用すると次の期限が現在の `next_run_at` より後のときに何も書けず、`done` に落ちて二度と起きなくなる
 - **claim と完了は CAS で行う。** `UPDATE jobs SET status='running', lease_until=?, owner_token=? WHERE operation_key=? AND (status='pending' OR (status='running' AND lease_until < ?))` の 0 行更新を「他が持っている」とみなす。**第2の選言に `status='running'` を必ず含める**（落とすと `done` / `poison` の行が過去の `lease_until` を保持したまま再 claim の対象になる）。完了も `WHERE operation_key=? AND owner_token=?` の CAS。**`outbox_events` の claim / finalize も同じ形の CAS であり、述語キーは `id` である**（`jobs` の `operation_key` に対応する位置。`UPDATE outbox_events SET status='publishing', lease_until=?, owner_token=? WHERE id=? AND (status='pending' OR (status='publishing' AND lease_until < ?))` と `WHERE id=? AND owner_token=?`。値域が `publishing` に変わるだけ）
-  - **「上限件数まで claim」の実装形を確定させる。** `UPDATE ... LIMIT` / `DELETE ... LIMIT` は `SQLITE_ENABLE_UPDATE_DELETE_LIMIT` を有効にしたビルドでしか使えず、**DO の SQLite で使える保証が無い**ので、これを前提にした書き方をしない。**実行可能集合を `next_run_at` の昇順で上限件数だけ `SELECT` し、行ごとの CAS を1文ずつ発行する**（0 行更新の行は他が持っているものとして飛ばす）。**「索引順」と書かない** — 実行可能集合の索引（`jobs_runnable_idx` / `outbox_runnable_idx`）は `(status, next_run_at)` なので**索引順は `status` 主・`next_run_at` 従**であり、`pending` の行が lease 満了済みの `running` / `publishing` の行より必ず先に並ぶ。`pending` が供給され続けるかぎり lease 満了行が索引順の後ろで飢え続け、**DO reset で生じた行がいつまでも回収されない**（回収用の `jobs_lease_idx` / `outbox_lease_idx` は Alarm の張り直しの材料であって、claim の入口ではない）。**`status` が2値なので、この順序は宣言済みの索引だけでは1本のシークにならず、実行可能集合ぶんのソートが要る。** これは Alarm の張り直しを4本の min へ分解したのと同じ種類のコスト判断であり、**あちらは分解でソートを避けたが、こちらは順序が正しさ（飢餓の回避）に効くのでソートを受け入れる**。件数上限は取得件数に掛かるのであってソート対象には掛からないので、**実行可能集合が大きい DO では毎起床このソートが載る**ことを運用値（件数上限）の材料に含める。**この `SELECT` の述語は「実行可能集合 ∧ `next_run_at <= now`」である** — 実行可能集合そのものは `status` だけで定義され、時刻の条件は claim の選択にだけ掛かる（後述の「Alarm の多重化」が正本）。**掛け忘れると backoff が無効化される**（上の CAS は `status` と `lease_until` しか見ないので、`next_run_at` を先送りした行がその場で再実行される）。`WHERE id IN (?, …)` のような一括形へまとめる場合は、**件数上限を 100 bind parameter の内側に収める**（CLAUDE.md「Storage limits」。bulk insert を chunk するのと同じ制約であり、素朴に展開すると bind の上限が件数上限の実質的な天井になる）
+  - **「上限件数まで claim」の実装形を確定させる。** `UPDATE ... LIMIT` / `DELETE ... LIMIT` は `SQLITE_ENABLE_UPDATE_DELETE_LIMIT` を有効にしたビルドでしか使えず、**DO の SQLite で使える保証が無い**ので、これを前提にした書き方をしない。**実行可能集合を `next_run_at` の昇順で上限件数だけ `SELECT` し、行ごとの CAS を1文ずつ発行する**（0 行更新の行は他が持っているものとして飛ばす）。**「索引順」と書かない** — 実行可能集合の索引（`jobs_runnable_idx` / `outbox_runnable_idx`）は `(status, next_run_at)` なので**索引順は `status` 主・`next_run_at` 従**であり、`pending` の行が lease 満了済みの `running` / `publishing` の行より必ず先に並ぶ。`pending` が供給され続けるかぎり lease 満了行が索引順の後ろで飢え続け、**DO reset で生じた行がいつまでも回収されない**（`jobs_lease_idx` / `outbox_lease_idx` は Alarm の張り直しの材料であって、claim の入口ではない）。**`status` が2値なので、この順序は宣言済みの索引だけでは1本のシークにならず、実行可能集合ぶんのソートが要る。** これは Alarm の張り直しを4本の min へ分解したのと同じ種類のコスト判断であり、**あちらは分解でソートを避けたが、こちらは順序が正しさ（飢餓の回避）に効くのでソートを受け入れる**。件数上限は取得件数に掛かるのであってソート対象には掛からないので、**実行可能集合が大きい DO では毎起床このソートが載る**ことを運用値（件数上限）の材料に含める。**この `SELECT` の述語は「実行可能集合 ∧ `next_run_at <= now`」である** — 実行可能集合そのものは `status` だけで定義され、時刻の条件は claim の選択にだけ掛かる（後述の「Alarm の多重化」が正本）。**掛け忘れると backoff が無効化される**（上の CAS は `status` と `lease_until` しか見ないので、`next_run_at` を先送りした行がその場で再実行される）。`WHERE id IN (?, …)` のような一括形へまとめる場合は、**件数上限を 100 bind parameter の内側に収める**（CLAUDE.md「Storage limits」。bulk insert を chunk するのと同じ制約であり、素朴に展開すると bind の上限が件数上限の実質的な天井になる）
   - **Alarm の張り直しは、この CAS の第2選言と対で読む。** claim が `lease_until` の満了を要求する以上、**lease 中の行（`running` / `publishing`）は `max(next_run_at, lease_until)` で算入する。** 過去の `next_run_at` を持つ leased 行だけが残った状態で `next_run_at` をそのまま採ると、「起床 → 1行も claim できない → 同じ過去時刻へ張り直す」の空転になる。**この規則は `jobs` と `outbox_events` の両方に同じ形で掛かる**（後述の「Alarm の多重化」）
 - **backoff と終端。** 失敗時は `attempt` を進めて指数バックオフで `next_run_at` を先送りする。上限を超えたら `status='poison'` にして `terminal_reason` を残し、ホットパスの索引から外す（**その行に後始末の段が実在する場合だけは、`poison` の前に終端モードを1段挟む**。次のバレット）。**`done` / `poison` のどちらへ落とすときも、同じトランザクションで `completed_at` に現在時刻を書き、`lease_until` / `owner_token` / `next_run_at` を `NULL` にする**
   - **`terminal_reason` は終端状態でしか載らない列ではない。** cross-DO saga の前進ジョブのうち後始末（自動回収）を持つ3種は、前進不能が確定した時点で**`status` を `pending` に保ったまま `terminal_reason` を書いて終端モードへ入る**（`attempt` を 0 に戻し、`next_run_at` は**通常の backoff 規則が `attempt = 0` について定める値**とし — **突入のための待ちを1つも挟まず、新しい運用値も置かない** — `lease_until` / `owner_token` を解放し、**`completed_at` は書かない**）。以後その行は、**後始末の段が実在するあいだは**前進を1段も実行せず後始末の段だけを実行し、後始末が完走したら `done`、**焼き切れるか材料を見失ったら** `poison` へ落ちる（**行の状態が差し替わって段が消えた場合と再投入された場合は前進から再開する** — 段の選択規則の正本は recovery/index.md）。**`status IN ('pending','running')` かつ `terminal_reason IS NOT NULL` が終端モードの定義であり、その全数と段の順序の正本は [recovery/index.md](../recovery/index.md) である**（本ファイルは書く列だけを定める）。**突入の書き込みが起きるのは後始末の段が実在するときだけである** — 判定は `kind` 単位ではなく行の状態も見る（`resume-credential-change` は `change_state='pending'` のときだけ突入する）。**どの段を実行するかは `terminal_reason` の有無ではなく「後始末の段が実在するか」で決まる**ので、`requeue-poisoned-job` と収束規則 (2) が `terminal_reason` を残したまま `pending` へ戻した行は、段が実在しなければ前進から再開する
@@ -477,7 +477,7 @@ Alarm ジョブの多重化テーブル。1 DO につき Alarm は1本しか持�
   - **`outbox_events` には例外が1つある。** backoff と終端の規約そのものは共有するが、**`outbox_events` は終端（`published` / `quarantined`）へ落とすときも `owner_token` を `NULL` にしない** — 送信材料 RPC の呼び出しガードの照合材料として終端後も残すためである。`NULL` にする列は `lease_until` / `next_run_at` の2つだけになる（後述の `outbox_events` の節と async/index.md「呼び出しガード」）
 - **終端は一様である。** 前進不能が確定したジョブは、後始末を持つなら終端モードを経て、持たないならその場で `terminal_reason` を残して `poison` にし、operator 経路へエスカレーションする（後述）。**「黙って中間状態を残す」は選ばない。** 材料の寿命のうち **実装が落としてはならない前方互換点3本は本ファイルが各テーブルの節で持つ** — `account.caller_token`（消すのは退会の完走時だけ）/ `operations.target_locators`（後始末が完了しても空にしない）/ `credential_mappings` のコーディネーター予約行（後始末の最終段が `jobs` 行を終端へ落とすのと同じ `transactionSync` で消す）。**巻き戻し（自動回収）の具体 — 段の順序・原子性境界・終端モードの印の意味・後始末の再試行上限・材料の寿命の導出 — の正本は [recovery/index.md](../recovery/index.md) である**ので、本ファイルには書かない
   - **`outbox_events` の行はこの3本に加えない。3本のままである。** prune が触るのは**保持期間を過ぎた `published` の行だけ**で、**`quarantined` の行は恒久的に残る**ので、「終端の後始末に要る材料を prune が消す」経路が存在しない。**据え置きであることを明記する** — 書かないと、3本という数が改訂で取り残されたのか意図的なのかを判別できない
-- **1回の起動で触る量は件数だけで有界にする。** 経過時間では測らない（`Date.now()` はコード実行中に進まない）。ジョブ件数・チャンク反復回数・1チャンクの行数の3階層の上限を置き、値は実装が spike で出して運用設計が確定する。**relay パスは独立した件数上限を持つ**（上限を共有すると片方の滞留がもう片方を飢えさせる。後述の「Alarm の多重化」）
+- **1回の起動で触る量は件数だけで有界にする。** 経過時間では測らない（`Date.now()` はコード実行中に進まない）。ジョブ件数・チャンク反復回数・1チャンクの行数の3階層の上限を置く。**spike は `jobs.kind` の handler が1つでも実装された時点で実施する。それまでの値はプラットフォーム上限と1件の過去実測からの導出であって実走行の測定ではない。** **relay パスは独立した件数上限を持つ**（上限を共有すると片方の滞留がもう片方を飢えさせる。後述の「Alarm の多重化」）
 - **チャンク反復回数の上限に達したら、その時点の進捗をコミットするのと同じトランザクションで `status` を `pending` へ戻し、`lease_until` / `owner_token` を解放して次の起床へ回す**（解放した行は同じ起動の中では再 claim しない。しないと上限を置いた意味が消える）。**したがって「残件が空になるまで回す」と書かれたフェーズもこの上限の内側にある** — 空になるまでというのは**フェーズの順序の規定であって、1回の起床で終わることの規定ではない**。該当するのは `purge-trash` の再計算フェーズで、**削除フェーズへ進むのは再計算の残件が空になった起床でだけである**（有限回の起床で空になる根拠は `user_settings` の項の自己消尽する作業述語が持つ）
 - **prune 専用の `kind` は置かない。** ジョブランナーが1回の起動の末尾で、保持期間を過ぎた `done` を上限件数だけ削除する（`jobs_completed_idx` から引く）。**`outbox_events` の prune も同じ末尾処理に載せる**（`outbox_completed_idx` から引き、`published` を削除して `quarantined` は残す）
   - **終端行しか残っていない DO は起きないので、保持期間を過ぎた `done` 行も次の投入まで残る**（`outbox_events` の `published` と同じ性質。prune はジョブランナーの起動末尾でしか走らず、実行可能集合が空の DO は定義上 `deleteAlarm()` 済みである）。**`poison` を恒久保持にしたことでこの状態は珍しくなくなる** — `poison` 行を持つ DO は実行可能集合が空のまま起きないので、同じ DO の `done` 行も残る。10 GB の見積りにはこの分を含める
@@ -505,16 +505,16 @@ Alarm ジョブの多重化テーブル。1 DO につき Alarm は1本しか持�
 
 ```text
 setAlarm( min(
-    min(jobs.next_run_at)          WHERE status = 'pending',      -- jobs_runnable_idx
-    min(jobs.lease_until)          WHERE status = 'running',      -- jobs_lease_idx
-    min(outbox_events.next_run_at) WHERE status = 'pending',      -- outbox_runnable_idx
-    min(outbox_events.lease_until) WHERE status = 'publishing'    -- outbox_lease_idx
+    min(jobs.next_run_at)          WHERE status IN ('pending','running')   AND status = 'pending',  -- jobs_runnable_idx
+    min(jobs.lease_until)          WHERE status = 'running',                                        -- jobs_lease_idx
+    min(outbox_events.next_run_at) WHERE status IN ('pending','publishing') AND status = 'pending', -- outbox_runnable_idx
+    min(outbox_events.lease_until) WHERE status = 'publishing'                                      -- outbox_lease_idx
 ) )
 両表の実行可能集合（jobs: pending / running、outbox_events: pending / publishing）が
 両方とも空のときだけ deleteAlarm()
 ```
 
-- **式は4本の min の合成として書く。索引で解ける形にするためである。** 4本はいずれも宣言済みの索引の先頭列等値 + 次の列の最小で引ける（上のコードブロックの注記が対応を示す）。`min(max(next_run_at, lease_until))` を1本の SQL として発行すると**式を key にした索引が無いので実行可能集合の全走査になり、そのコストが backlog の件数に比例して毎起床かかる。**
+- **式は4本の min の合成として書く。索引で解ける形にするためである。** 4本はいずれも宣言済みの索引の先頭列等値 + 次の列の最小で引ける（上のコードブロックの注記が対応を示す）。**ただし runnable 側の2本は、部分索引の述語（`status IN (…)`）を構文的に満たす形で書かないとその索引が選ばれない** — プランナは `status = 'pending'` が述語を含意することを推論しないので、素朴に `WHERE status = 'pending'` とだけ書くと `*_completed_idx` に落ちる。**lease 側の2本にはこの条件が要らない**（索引定義の先頭列が等値を受けるため）。`min(max(next_run_at, lease_until))` を1本の SQL として発行すると**式を key にした索引が無いので実行可能集合の全走査になり、そのコストが backlog の件数に比例して毎起床かかる。**
 - **4本の合成が「lease 中の行は `max(next_run_at, lease_until)` で算入する」と一致する根拠は、leased 行では `next_run_at ≤ lease_until` が常に成り立つことである**（claim の時点で `next_run_at` は過去、`lease_until` は未来なので、`max` は必ず `lease_until` を採る）。したがって leased 行を `lease_until` だけで数え、`pending` の行を `next_run_at` だけで数えれば、両者の最小は式の値と等しい。
 - **lease の算入規則を明示するのは、claim の CAS が `lease_until` の満了を要求するからである**（上の claim の項）。算入しないと、過去の `next_run_at` を持つ leased 行だけが残った状態で空振り起床を繰り返す。**`jobs` 側にも同じ形で掛かる。**
 - **「実行可能集合」は `status` だけで定義する**（`jobs` は `pending` / `running`、`outbox_events` は `pending` / `publishing`）。**`next_run_at <= now` を集合の定義に入れず、claim の選択述語としてだけ掛ける** — 定義に入れると、まだ時刻の来ていない行しか残っていない DO で `deleteAlarm()` の条件（両表の実行可能集合が空）が成立し、二度と起きなくなる。逆に claim 側で掛け忘れると backoff が無効化される（上の claim の項）。**この区別は `jobs` と `outbox_events` の両方に同じ形で掛かる。**
@@ -562,7 +562,7 @@ DO ローカル Outbox のイベント行。**業務データの書き込み・F
 | 名前 | 定義 | 用途 |
 |---|---|---|
 | `outbox_runnable_idx` | (`status`, `next_run_at`) WHERE `status IN ('pending','publishing')` | relay の claim（実行可能集合の絞り込み。`next_run_at` の昇順はこの索引では解けずソートが要る）と Alarm の張り直し |
-| `outbox_lease_idx` | (`lease_until`) WHERE `status = 'publishing'` | DO がリセットされた行の回収 |
+| `outbox_lease_idx` | (`status`, `lease_until`) WHERE `status = 'publishing'` | Alarm の張り直し（leased 行の `min(lease_until)`）。**先頭列は部分述語と冗長だが必須である** — 部分索引の述語は `WHERE` の項を消化しないので、先頭列が無いと等値でシークできず `outbox_completed_idx` に落ちる |
 | `outbox_completed_idx` | (`status`, `completed_at`) | 保持期間を過ぎた `published` の prune |
 
 **3本である**（`jobs` の3本と1対1で対応する）。**部分 UNIQUE 索引は置かない** — `dedupe_key` を置かないので dedupe のための索引が要らない。
@@ -1024,12 +1024,12 @@ account.caller_token        ──→ credential_mappings.caller_token（同じ�
 | リセットトークンの期限切れ掃除（`sweep-reset-tokens`） | `prt_expires_idx` |
 | スロットル窓の期限切れ掃除（`sweep-reset-tokens` の第2の目的） | `rrw_expires_idx` |
 | ジョブの claim（実行可能集合を `next_run_at` の昇順で上限件数まで） | `jobs_runnable_idx`（集合の絞り込みまで。`status` が2値なので順序は索引では解けず、実行可能集合ぶんのソートが要る。`jobs` の claim の項） |
-| lease 満了の `running` 行の回収 | `jobs_lease_idx` |
+| lease 満了の `running` 行の回収 | 上の「ジョブの claim」と同じ経路（実行可能集合の `SELECT` と主キー CAS）で拾う。**`lease_until` を絞り込みに使わないので専用の索引を持たない** — `jobs_lease_idx` は Alarm の張り直しの材料であって claim の入口ではない（`jobs` の claim の項） |
 | 完了ジョブ（`done`）の prune と、終端ジョブ（`poison`）の一覧（`list-poisoned-jobs`。`completed_at` 昇順・件数上限） | `jobs_completed_idx`（**`poison` の一覧もこの索引で解けてソートが要らない** — prune 専用の部分索引へ縮めるとこの経路が解けなくなる。`outbox_completed_idx` と同じ形である） |
 | relay の claim（実行可能集合を `next_run_at` の昇順で上限件数まで） | `outbox_runnable_idx`（同上。ソートが要る点も `jobs` と同じ） |
-| lease 満了の `publishing` 行の回収 | `outbox_lease_idx` |
+| lease 満了の `publishing` 行の回収 | 上の「relay の claim」と同じ経路（同上）。**`outbox_lease_idx` も Alarm の張り直しの材料であって claim の入口ではない** |
 | 配送済み（`published`）イベントの prune | `outbox_completed_idx` |
-| Alarm の張り直し（4本の min の合成。「Alarm の多重化」） | `jobs_runnable_idx`（`status='pending'` の `min(next_run_at)`）/ `jobs_lease_idx`（`status='running'` の `min(lease_until)`）/ `outbox_runnable_idx`（`status='pending'` の `min(next_run_at)`）/ `outbox_lease_idx`（`status='publishing'` の `min(lease_until)`） |
+| Alarm の張り直し（4本の min の合成。「Alarm の多重化」） | `jobs_runnable_idx`（`status IN ('pending','running') AND status='pending'` の `min(next_run_at)`。**素朴に `status='pending'` とだけ書くと選ばれない** — 発行形の正本は「Alarm の多重化」）/ `jobs_lease_idx`（`status='running'` の `min(lease_until)`）/ `outbox_runnable_idx`（`status IN ('pending','publishing') AND status='pending'` の `min(next_run_at)`。同上）/ `outbox_lease_idx`（`status='publishing'` の `min(lease_until)`） |
 | bucket 内の `userId` 列挙（運用の診断経路） | `cm_user_idx` |
 | スロットル窓の判定と計上（`claimWindow`） | `reset_request_windows` の PK (`window_key`) |
 | 隔離イベントの一覧（`list-quarantined-events`。`completed_at` 昇順・件数上限） | `outbox_completed_idx`（`status='quarantined'` の等値 + `completed_at` 順。**この順序は宣言済みの索引で解けてソートが要らない** — 「operator 専用 maintenance 経路」。prune 専用の部分索引へ縮めるとこの経路が解けなくなる） |

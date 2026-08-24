@@ -3,24 +3,63 @@ import { SystemError, SystemErrorCode } from "../errors";
 /**
  * Every operational value the delivery machinery reads, in one place.
  *
- * **Values here are provisional** — declarations, not measurements.
- * `spec/database/index.md` leaves the operating values to #38.
+ * **The values are settled, but not all by the same kind of reason.**
+ * Four kinds recur, and they are neither exhaustive nor disjoint: a
+ * platform ceiling this module records (the bind-parameter budget behind
+ * `jobsMaxRowsPerChunk`, which is SQLite's own, and the three queue
+ * ceilings, which are read off the local broker and unverified against
+ * the production Queue); participation in a
+ * constraint {@link createDeliveryTuning} enforces
+ * (`queueMaxRetryPeriodMs`, `dlqRetentionMs`, `resetTokenTtlMs`,
+ * `publishedRetentionMs` — a check bounds those four, it does not choose
+ * them, and today's declarations clear their bounds with room to spare);
+ * a copy of a real queue-consumer setting (the paragraph below); and, for
+ * tiers 1 and 2 of the three-tier job bound, one past measurement — the
+ * 3.4 ms per 1,000 rows recorded on #37, costed against the row count a
+ * wake-up may touch, with the arithmetic in `docs/runtime_cloudflare.md`.
+ * **A value matching none of them is a judgement about the shape the
+ * machinery has to have, not a derivation**, and what each such value was
+ * chosen for is in chapter 12 of that runbook, row by row.
+ *
+ * **What has not happened is a spike on a real workload**, and it cannot:
+ * no `jobs.kind` handler is registered yet, so there is nothing whose
+ * per-wake-up cost could be timed. `spec/database/index.md` makes that
+ * the trigger — the spike runs once the first handler lands, and tiers 1
+ * and 2 are the values to revisit then (tier 3 is the bind ceiling and
+ * moves only with SQLite).
+ *
+ * **What the count limits do not bound.** The claim `SELECT` scans the
+ * runnable set and sorts the part of it that is due; neither is bounded
+ * by `jobsMaxJobsPerPass` or `relayMaxRowsPerPass`, which cap only how
+ * many rows are taken from the result. A DO with a large backlog pays
+ * that on every wake-up, and re-arming the Alarm as index seeks does not
+ * change it. The rationale for accepting the sort (it is what stops rows
+ * left behind by a DO reset from starving) is in
+ * `spec/database/index.md`, and the operational consequence is recorded
+ * in `docs/runtime_cloudflare.md`.
  *
  * **Where a declared value meets the real setting.** `eventsMaxRetries`,
- * `dlqMaxRetries` and `eventsMaxBatchTimeoutMs` also appear in the request
- * Worker's wrangler config (the events consumer's `max_retries` /
- * `dead_letter_queue` / `max_batch_timeout`), and the agreement between
- * the two is held by config review. `eventsRetryDelayMs` is the
- * counterpart of that consumer's `retry_delay`, which the config leaves
- * unset today; the declared `0` is the value the derivation below assumes
- * for it, and a config that starts setting `retry_delay` has to move this
- * one with it. `dlqRetentionMs` corresponds to the Queue's
+ * `eventsMaxBatchTimeoutMs` and `dlqMaxRetries` also appear in the request
+ * Worker's wrangler config — the first two as the events consumer's
+ * `max_retries` / `max_batch_timeout`, the third as the **DLQ consumer's
+ * own `max_retries`**, a separate consumer block. The agreement between
+ * the declarations and the config is held by
+ * `apps/web/app/worker/cloudflare/__tests__/wranglerConfig.test.ts`,
+ * which compares the four declarations against every request-Worker
+ * config in the repository — the local `wrangler.toml` and both deploy
+ * templates. `eventsRetryDelayMs` is the counterpart of that consumer's
+ * `retry_delay`, which the config leaves unset today; the declared `0` is
+ * the value the derivation below assumes for it, and the same test reads
+ * the absent key as `0`, so a config that starts setting `retry_delay`
+ * turns the suite red until this one moves with it. `dlqRetentionMs` corresponds to the Queue's
  * `message_retention_period`, which is **not** a wrangler config key at
  * all — it is a Queue-resource setting reachable only through `wrangler
  * queues create/update --message-retention-period-secs`
  * (`@pulumi/cloudflare`'s `QueueArgs` takes `accountId` / `name` and
- * nothing else), so that one stays an out-of-band operational step for
- * #38.
+ * nothing else), so that one is an out-of-band operational step — it is
+ * carried in the deploy templates' headers and in
+ * `docs/runtime_cloudflare.md`, and nothing here can observe whether it
+ * was run.
  *
  * **`queueMaxRetryPeriodMs` has no config key of its own.** No wrangler
  * or Queue-resource setting states how long the platform keeps retrying a
@@ -28,7 +67,12 @@ import { SystemError, SystemErrorCode } from "../errors";
  * is therefore bounded from below by
  * {@link createDeliveryTuning}'s third check rather than mirrored, and
  * the declared value is not a guarantee of what the platform will
- * actually take — the slack above the floor is the margin #38 sets.
+ * actually take. The declared 300,000 ms stands against a floor of
+ * 90,000 ms (`3 * (0 + 30,000)`) — a number computed from the three
+ * declarations above rather than one of its own, which
+ * `__tests__/tuning.test.ts` recomputes and pins so that moving any of
+ * them cannot leave it behind — and the slack is margin for a scheduler
+ * this module cannot see rather than a measurement of one.
  *
  * **Queue value ranges are real** — checked against the `cli.js` of the
  * wrangler `apps/web` resolves and its scripts launch, 4.114.0. The tree
@@ -63,7 +107,16 @@ export type DeliveryTuning = Readonly<{
    * what makes that rule implementable.
    */
   jobsMaxChunkIterations: number;
-  /** Tier 3: rows one chunk may touch. */
+  /**
+   * Tier 3: rows one chunk may touch.
+   *
+   * **The value is the bind-parameter ceiling, so a statement that spends
+   * more than one bind per row divides it.** 100 is SQLite's limit on
+   * binds per statement, and it is a per-statement budget rather than a
+   * row count: a chunk whose statement writes two columns per row fits
+   * 50 rows, not 100. Sub-queries carrying their own `LIMIT` spend no
+   * binds per row and are unaffected.
+   */
   jobsMaxRowsPerChunk: number;
   jobsLeaseMs: number;
   jobsBackoffBaseMs: number;
@@ -81,7 +134,13 @@ export type DeliveryTuning = Readonly<{
   /** Retention of normally-terminated rows; the abnormal ones are kept forever. */
   publishedRetentionMs: number;
   doneRetentionMs: number;
-  /** Rows one prune sweep may delete (kept inside the 100-bind ceiling). */
+  /**
+   * Rows one prune sweep may delete — a judgement about how much a single
+   * transaction may remove at once. **Unlike `jobsMaxRowsPerChunk` above,
+   * no bind ceiling reaches this value**: the sweep is one `DELETE … WHERE
+   * key IN (SELECT … LIMIT ?)`, which spends three binds whatever the row
+   * count.
+   */
   pruneMaxRowsPerPass: number;
 
   /** Declared counterparts of the request Worker's queue-consumer config. */
@@ -117,6 +176,16 @@ export type DeliveryTuning = Readonly<{
    * resource ended up set to, is observable nowhere in this repository, so
    * the checks in {@link createDeliveryTuning} still hold over the declared
    * values only.
+   *
+   * **Limit: what this bounds is undelivered backlog, not how long a
+   * message sits in the DLQ.** `message_retention_period` caps how long
+   * the queue keeps a message no consumer has taken. A consumer *is*
+   * bound to the DLQ, and `handleDlqBatch` acks every message it is
+   * handed, so dwell time is set by how fast batches form and is
+   * unrelated to this number. Both constraints below still read it as
+   * the worst-case age of a message on its way to the handler, which is
+   * what they need; nothing here buys an operator time to act on a
+   * message.
    */
   dlqRetentionMs: number;
   /**
@@ -128,19 +197,27 @@ export type DeliveryTuning = Readonly<{
   resetTokenTtlMs: number;
 
   /**
-   * Measured Cloudflare Queue ceilings (miniflare's queues broker:
-   * `MAX_MESSAGE_BATCH_COUNT` / `MAX_MESSAGE_BATCH_SIZE` /
-   * `MAX_MESSAGE_SIZE_BYTES`). Only the per-message one can bite today
-   * because the relay publishes row by row, but all three are carried so
-   * that a future move to `sendBatch` cannot overlook a ceiling.
+   * Queue ceilings read off miniflare's queues broker constants
+   * (`MAX_MESSAGE_BATCH_COUNT` / `MAX_MESSAGE_BATCH_SIZE` /
+   * `MAX_MESSAGE_SIZE_BYTES`). **Limit: unverified against the production
+   * Queue** — nothing in this repository observes what the platform
+   * enforces, so all three stand on the local broker only. Only the
+   * per-message one can bite today because the relay publishes row by
+   * row, but all three are carried so that a future move to `sendBatch`
+   * cannot overlook a ceiling.
    */
   queueMaxBatchCount: number;
   queueMaxBatchBytes: number;
   queueMaxMessageBytes: number;
 
   /**
-   * Page size of `list-quarantined-events`. **Provisional** — the spec
-   * assigns the real value and the shape of the continuation to #38.
+   * Page size of `list-quarantined-events`, and of the `poison` listing
+   * that mirrors it.
+   *
+   * The continuation is a keyset cursor on `(completed_at, id)`, not an
+   * offset: a mass quarantine is the case this page size exists for, and
+   * rows leaving the set between pages would make an offset skip the
+   * rows that shifted down.
    */
   listQuarantinedEventsLimit: number;
 }>;
@@ -196,10 +273,17 @@ export const DELIVERY_TUNING_DEFAULTS: DeliveryTuning = {
  * maximum retry period plus the DLQ retention, and differ only in what
  * bounds it.
  *
- *  1. `< resetTokenTtl` — a functional requirement: re-driving from the
- *     DLQ late in its stay must still deliver a link that works.
- *  2. `<= publishedRetention` — the call guard requires the row to
- *     exist, so a DLQ re-drive after the prune removed it always misses.
+ *  1. `< resetTokenTtl` — a functional requirement: what has to hold is
+ *     that the **last events-queue retry** still finds the token live,
+ *     that retry being the last attempt that carries the link at all.
+ *     The sum is a conservative stand-in for that window. Its second
+ *     term is the worst-case age a message can reach on its way to the
+ *     DLQ handler — margin added on top, not time a delivery spends —
+ *     and **the DLQ leg carries no delivery**: `handleDlqBatch` logs the
+ *     message's identity, acks, and sends nothing.
+ *  2. `<= publishedRetention` — the send-materials guard requires the row
+ *     to exist, so a delivery arriving after the prune removed it always
+ *     misses.
  *
  * Writing only one of them lets the value-setter pick two numbers that
  * cannot both hold, and the resulting permanent miss is close to

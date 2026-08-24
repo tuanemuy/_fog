@@ -59,6 +59,15 @@ export type MigrationStep<TKind extends MigrationSeedableJobKind> = Readonly<{
  * deploy. Without that rule one slice would add a v2 while another
  * extended v1, and the fail-closed gate's expected maximum would diverge
  * between them.
+ *
+ * Limit — what that rule covers is **adding new objects**. Changing the
+ * definition of an existing index or table does not reach a DO that has
+ * already run v1, because the step itself never runs there: the gate
+ * skips every step whose `version` is `<= schema_version`, so the DDL is
+ * not issued at all. `IF NOT EXISTS` is what makes a first application
+ * re-runnable, not a way to carry a definition change to an existing DO
+ * — so once a single DO instance exists, a definition change needs a v2
+ * step of its own and `targetVersion` moved forward with it.
  */
 export type MigrationPlan<
   TKind extends MigrationSeedableJobKind = MigrationSeedableJobKind,
@@ -71,6 +80,24 @@ export type MigrationPlan<
  * DDL shared by both DO classes: the two asynchronous-work tables and
  * their three indexes each. The Alarm multiplexes both tables, so both
  * classes carry both.
+ *
+ * **The `status` column of `*_lease_idx` is redundant with that index's
+ * own partial predicate, and is there anyway.** SQLite does not use a
+ * partial index's predicate to satisfy a `WHERE` term, only to decide the
+ * index is usable, so without the leading column the leased minimum has
+ * no equality to seek on and the planner answers it from
+ * `*_completed_idx` instead. The runnable minima solve the mirror-image
+ * problem from the query side, in `alarmSchedule.ts`. That each index
+ * exists under the name declared here is pinned by
+ * `schema.integration.test.ts`, which compares the whole list of names;
+ * which index each of the Alarm's four statements ends up on is asserted
+ * in `alarmSchedule.integration.test.ts`, the only place a change that
+ * leaves the names and the count alone — a reworked column list, or a
+ * widened partial predicate — can be caught, because such a change costs
+ * the plan, not the answer. Limit — narrowing a partial predicate is not
+ * caught: the statement spells `AND status = 'pending'` out, so the
+ * narrowed predicate stays syntactically satisfied and the index goes on
+ * being chosen.
  */
 export function applyAsyncWorkTables(sql: SqlStorage): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
@@ -90,7 +117,7 @@ export function applyAsyncWorkTables(sql: SqlStorage): void {
     `CREATE INDEX IF NOT EXISTS jobs_runnable_idx ON jobs (status, next_run_at) WHERE status IN ('pending','running')`,
   );
   sql.exec(
-    `CREATE INDEX IF NOT EXISTS jobs_lease_idx ON jobs (lease_until) WHERE status = 'running'`,
+    `CREATE INDEX IF NOT EXISTS jobs_lease_idx ON jobs (status, lease_until) WHERE status = 'running'`,
   );
   sql.exec(
     "CREATE INDEX IF NOT EXISTS jobs_completed_idx ON jobs (status, completed_at)",
@@ -119,7 +146,7 @@ export function applyAsyncWorkTables(sql: SqlStorage): void {
     `CREATE INDEX IF NOT EXISTS outbox_runnable_idx ON outbox_events (status, next_run_at) WHERE status IN ('pending','publishing')`,
   );
   sql.exec(
-    `CREATE INDEX IF NOT EXISTS outbox_lease_idx ON outbox_events (lease_until) WHERE status = 'publishing'`,
+    `CREATE INDEX IF NOT EXISTS outbox_lease_idx ON outbox_events (status, lease_until) WHERE status = 'publishing'`,
   );
   sql.exec(
     "CREATE INDEX IF NOT EXISTS outbox_completed_idx ON outbox_events (status, completed_at)",

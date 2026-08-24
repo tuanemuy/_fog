@@ -86,7 +86,7 @@ function seedPublished(
 // The seam #12 fills with the real tables. Injecting it is what lets the
 // `send` branch — the guard's sufficient condition — be measured at the
 // contract level here, while `EmptyResetMailMaterialSource` keeps the
-// production answer at `nothing-to-send` (ADR-002).
+// production answer at `nothing-to-send`.
 function withMaterialFor(
   instance: IdentityDirectoryDurableObject,
   tokenId: string,
@@ -475,8 +475,11 @@ describe("operator entry: list-quarantined-events", () => {
       for (let i = 0; i < 4; i += 1) {
         seedQuarantined(state.storage, `p${i}`, 1_000 + i);
       }
-      // The page size is provisional (#38 sets the real one), so the test
-      // shrinks it rather than depending on the declared value.
+      // What is under test is that paging happens at the declared limit,
+      // whatever it is — so the test overrides the limit instead of
+      // seeding 50 rows against the declared one. Reading the declared
+      // value here would tie an assertion about behaviour to a number
+      // operations is free to move.
       const patched = instance as unknown as {
         config: { tuningOverrides?: Record<string, number> };
       };
@@ -898,9 +901,11 @@ function publishedCount(storage: DurableObjectStorage): number {
 /**
  * Installs a job handler and, optionally, narrower per-pass limits.
  *
- * The declared limits are provisional (#38 sets the real ones), so the
- * tests below shrink them rather than seeding the declared number of
- * rows. `cachedTuning` is cleared because the entry caches on first use.
+ * The tests below shrink the per-pass limits rather than seeding the
+ * declared number of rows: what they assert is that a pass stops at its
+ * limit, which is true of any limit, and seeding against the declared
+ * one would make them fail whenever operations moves it.
+ * `cachedTuning` is cleared because the entry caches on first use.
  */
 function patchRunner(
   instance: IdentityDirectoryDurableObject,

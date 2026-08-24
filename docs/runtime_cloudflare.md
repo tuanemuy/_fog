@@ -385,13 +385,20 @@ for f in apps/web/.wrangler/state/v3/do/*/*.sqlite; do
 done
 ```
 
-Measured output on a development machine: sixteen Identity Directory files named `dir:g1:b0` … `dir:g1:b15`, and one User Data file named with the user's `userId` verbatim. (`metadata.sqlite` in each directory is miniflare's own and holds `_cf_ALARM`; it has no `__miniflare_do_name`.)
+**One file exists per bucket a stub has been selected for, and none for the rest.** The directory is not pre-populated: a single sign-up on fresh state prints one Identity Directory line — whichever bucket that address hashed into, `dir:g1:b0` … `dir:g1:b15` — and one User Data line named with the user's `userId` verbatim. Sixteen Identity Directory files is what the sweep prints against a state where every bucket has had a stub selected for it, which takes many accounts. (`metadata.sqlite` in each directory is miniflare's own and holds `_cf_ALARM`; it has no `__miniflare_do_name`, so the sweep prints its line with an empty name field.)
 
-**A file may contain nothing but `__miniflare_do_name`.** That is the normal state of a DO that was addressed but never passed through the migration gate — the bucket exists because a stub was selected for it, and no business table has been created. **Do not read an empty file as "the migration failed".** To see `jobs`, `outbox_events`, `_meta` and the domain tables you have to drive an operation that enters the gate — signing up or logging in is enough:
+Two states look like damage and are not:
+
+- **Right after `rm -rf apps/web/.wrangler/state` there is no `<hash>.sqlite` at all.** `pnpm dev` recreates each class's directory with `metadata.sqlite` alone, and querying that file answers `no such table: __miniflare_do_name`. The first `<hash>.sqlite` appears when a request selects a stub.
+- **A file may contain nothing but `__miniflare_do_name`.** That is the normal state of a DO that was addressed but never passed through the migration gate — the bucket exists because a stub was selected for it, and no business table has been created. **Do not read an empty file as "the migration failed".**
+
+To see `jobs`, `outbox_events`, `_meta` and the domain tables you have to drive an operation that enters the gate — signing up or logging in is enough:
 
 ```bash
 sqlite3 <file> "SELECT name FROM sqlite_master WHERE type IN ('table','index') ORDER BY 1"
 ```
+
+**Those tables are split across the two classes, never gathered in one file.** An Identity Directory file carries `credential_mappings`, `jobs`, `outbox_events` and `_meta`; a User Data file carries `account`, `user_settings`, `credential_locators`, `operations`, `jobs`, `outbox_events` and `_meta`. A single sign-up therefore populates two files, one of each class.
 
 **The limit is production, and it is total.** There is no way to touch a deployed DO's storage. The only thing observable from outside is the single number `read-schema-version` returns — and that entry has no caller in production either (8.2).
 

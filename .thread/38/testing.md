@@ -634,7 +634,12 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
      rm -rf apps/web/.wrangler/state
      pnpm dev
      ```
-  2. ブラウザで `http://localhost:3000/` を開き、トップページが描画されることを見る
+  2. ブラウザで `http://localhost:3000/` を開き、**到達先の画面**が描画されることを見る（未認証なのでリダイレクトされる）
+
+     ```bash
+     curl -sI http://localhost:3000/
+     curl -s -o /dev/null -w 'login HTTP:%{http_code}\n' http://localhost:3000/login
+     ```
   3. 診断エントリで DO への往復を確認する
 
      ```bash
@@ -653,13 +658,13 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
      pnpm start
      ```
 - **期待結果:**
-  - 手順1: 起動ログに request Worker と state Worker（`auxiliaryWorkers`）の両方が現れ、DO binding が解決してエラーが出ない
-  - 手順2: トップページが 200 で描画される
+  - 手順1: **起動ログは Worker 名も binding 一覧も `auxiliaryWorkers` の文字列も出さない**ので、それらを探さない。ログで見るのは次の3点だけである — (a) `Using secrets defined in .dev.vars` が **2回**出る（`.dev.vars` を読む Worker が2つある＝request Worker と state Worker がどちらも立ち上がっている）、(b) `➜  Local:   http://localhost:3000/` が出て dev サーバーが待ち受けている、(c) **エラー行が無い**（`inputValidator() is deprecated` の警告は既存のもので、本 Issue とは無関係）。**binding が解決していることの証拠はログからは取れない — それは手順3 で取る**
+  - 手順2: **`/` は未認証だと `307` で `location: /login?redirect=%2F` へリダイレクトする**（既存の挙動であり、本 Issue の変更とは無関係）。`/login` が **200** で、見出し「ログイン」とメールアドレス／パスワードの入力欄を持つ画面が描画される
   - 手順3: `{"locator":"dir:g1:b0","schemaVersion":null}`（診断はゲートを通らないので初期化しない）。**エラーにならないこと自体が cross-Worker binding が繋がっている証拠である**
   - 手順4: `pnpm preview` が起動し、同じ診断エントリが同じ形で返る
   - 手順5: **`APP_URL` が 3000 固定なので、`preview` のポート（3000 以外）とページ内の `og:url` / canonical が食い違う** — README の注記どおりであること
   - 手順6: **起動に失敗する。** `wrangler` が `#tanstack-start-entry` / `#tanstack-router-entry` / `tanstack-start-manifest:v` を解決できない旨のエラーが出る（**#73**。runbook 章14 と README の記述と一致する）
-- **確認ポイント:** **手順3 が本命である** — トップページの描画だけなら DO を1度も叩かずに成立しうるので、「画面が出た」ことを2 Worker 構成の証拠にしない。手順6 は**失敗することを確認する手順**であり、成功したら #73 が解消したことになるので runbook 章4・14 と README の記述を見直す必要がある（本 Issue の前提が変わる）
+- **確認ポイント:** **手順3 が本命である** — 画面の描画（ログイン画面へのリダイレクトを含む）だけなら DO を1度も叩かずに成立しうるので、「画面が出た」ことを2 Worker 構成の証拠にしない。同じ理由で、**起動ログに Worker 名や binding が現れないこと自体を FAIL にしない**（ログはそれらを出さない）。手順6 は**失敗することを確認する手順**であり、成功したら #73 が解消したことになるので runbook 章4・14 と README の記述を見直す必要がある（本 Issue の前提が変わる）
 
 ### 19. 実機 — ローカル DO 状態の破棄・再初期化と DO 内データの直読み
 
@@ -690,12 +695,12 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
      ```
   6. runbook 章6 に載っている逆引きコマンドをそのままコピーして実行する
 - **期待結果:**
-  - 手順2: DO が作られていても **`__miniflare_do_name` しか持たない**状態がありうる（`_meta` も業務表も無い）。`SELECT name FROM __miniflare_do_name` が **`idFromName` に渡した locator をそのまま返す**（`dir:g1:b0` 〜 `dir:g1:b15` の bucket、および `UserDataDurableObject` 側は userId そのもの）
-  - 手順4: サインアップが通した DO に業務表（`credential_mappings` / `account` / `user_settings` / `credential_locators` / `operations` / `jobs` / `outbox_events` / `_meta`）が現れる
+  - 手順2: **正常な状態が2つあり、どちらでも良い** — (a) **`<hash>.sqlite` が1つも無い**（`rm -rf` 直後の既定。クラスごとのディレクトリと `metadata.sqlite` だけが作られ、`metadata.sqlite` は `_cf_ALARM` しか持たないので `SELECT name FROM __miniflare_do_name` は `no such table: __miniflare_do_name` を返す）、(b) `<hash>.sqlite` があっても **`__miniflare_do_name` しか持たない**（`_meta` も業務表も無い）。(b) の場合 `SELECT name FROM __miniflare_do_name` は **`idFromName` に渡した locator をそのまま返す**（Identity Directory 側は `dir:g1:b0` 〜 `dir:g1:b15` のうち **stub が選ばれた bucket のもの**、`UserDataDurableObject` 側は userId そのもの）。**どちらも異常ではない** — runbook 章6「Reading what is inside a DO」がこの2状態を「damage に見えるが damage ではない」として書いている
+  - 手順4: **業務表は2つの DO ファイルに分かれて現れる**（1ファイルに揃うことはない）。Identity Directory 側に `credential_mappings` / `jobs` / `outbox_events` / `_meta`、User Data 側に `account` / `user_settings` / `credential_locators` / `operations` / `jobs` / `outbox_events` / `_meta`（どちらも `__miniflare_do_name` を併せ持つ）。`metadata.sqlite` は miniflare 自身のもので `_cf_ALARM` しか持たない — **これを「業務表が無い」の根拠にしない**
   - 手順5: **`jobs_lease_idx` が `(status, lease_until) WHERE status = 'running'`、`outbox_lease_idx` が `(status, lease_until) WHERE status = 'publishing'`** — 新定義が張られている
-  - 手順6: **runbook のコマンドがそのまま動き、hash → locator の逆引き表が作れる**
+  - 手順6: **runbook のコマンドがそのまま動き、hash → locator の逆引き表が作れる**。表に現れるのは **stub が選ばれた bucket のぶんだけ**で、**個数は判定条件ではない** — サインアップ1回なら Identity Directory 側は **1行**（どの bucket かはメールアドレスの hash 次第なので固定しない。観測例は `dir:g1:b12`）、User Data 側は userId 1行。16行を期待しない（全 bucket が埋まるにはアカウントが多数要る）。`metadata.sqlite` の行は **名前が空欄**で出るのが正常である（`__miniflare_do_name` を持たないため。`2>/dev/null` がエラーを捨てている）
   - runbook 章6 に、**限界は本番側にある**（ファイルに触れる手段が無く、得られるのは `read-schema-version` が返す1値だけ）と書かれている
-- **確認ポイント:** **手順1 の `rm -rf` を飛ばすと手順5 が旧定義（`(lease_until)` のみ）のままになる** — `CREATE INDEX IF NOT EXISTS` は既存の索引を再定義しないためで、これが AC-27 が破棄手順を必須と書く理由そのものである（エッジケース3）。**手順3 を飛ばして手順2 の結果だけで「業務表が無い」と判定しない** — DO は作られただけの状態がありうる（ADR-022）。runbook が「逆引きできない」と書いていたら誤りである（ローカルでは作れる）
+- **確認ポイント:** **手順1 の `rm -rf` を飛ばすと、既存 DO は作られたときの索引定義のまま残る**（旧定義で作られていれば手順5 は `(lease_until)` のみを返す） — 初期化済みの DO は `schema_version = 1` を持つので migration ゲートが v1 の step を読み飛ばし、編集後の DDL がそもそも発行されないためで（`CREATE INDEX IF NOT EXISTS` は初回適用を再実行可能にするためのものであって、定義変更を運ぶものではない）、これが AC-27 が破棄手順を必須と書く理由そのものである（エッジケース3）。**手順3 を飛ばして手順2 の結果だけで「業務表が無い」と判定しない** — DO は作られただけの状態も、ファイルがまだ1つも無い状態もありうる（ADR-022）。runbook が「逆引きできない」と書いていたら誤りである（ローカルでは作れる）
 
 ---
 
@@ -747,12 +752,48 @@ GET /__diagnostics/schema-version?locator=dir:g1:b0
 
 - **検証手段:** browser
 - **目的:** 索引定義を変えたのに旧 state を持ったまま起動すると**旧定義のまま動く**ことを実際に踏み、その症状を runbook の記述と突き合わせる
+- **前提（手順が変わった理由）:** **確認項目19 のあとの state では再現しない。** その state は `rm -rf` の直後に**新定義で**作られているので、「旧定義を抱えた DO」がそもそも存在しない。再現には**旧定義で作られた state** が要るので、本 Issue が変えた DDL を merge-base の版へ一時的に戻して state を作るところから始める（`plan.ts` の差分は**索引 DDL の文字列2本だけ**で、型も export も動かないので dev はそのまま起動する）
 - **手順:**
-  1. 確認項目19 のあと、`.wrangler/state` を**残したまま** `pnpm dev` を再起動する
-  2. 確認項目19 の手順5 の `sqlite3` コマンドで索引定義を読む
-  3. `rm -rf apps/web/.wrangler/state` してから同じことをする
-- **期待結果:** 手順2 では既存 DO の索引が**新定義でも旧定義でも「作り直さないと変わらない」**ことが観測でき、手順3 で新定義になる。runbook 章6 に**索引定義を変えたときは破棄が必須である**理由（`CREATE INDEX IF NOT EXISTS` は既存の索引を再定義しない）が書かれている
-- **確認ポイント:** この症状は**エラーとして現れない**（黙って旧索引のまま動く）。「動いているから正しい」と判断しない。なお**EQP テストの赤/緑はこの state と無関係である**（エッジケース4）
+  1. 旧定義に戻す
+
+     ```bash
+     git checkout $(git merge-base main HEAD) -- packages/core/src/adapters/cloudflare/schema/plan.ts
+     grep -n "lease_idx ON" packages/core/src/adapters/cloudflare/schema/plan.ts
+     ```
+  2. 旧定義で state を作る
+
+     ```bash
+     rm -rf apps/web/.wrangler/state
+     pnpm dev
+     ```
+
+     ブラウザで `http://localhost:3000/signup` からアカウントを1つ作る（**migration ゲートを通す操作**）
+  3. 確認項目19 手順5 の `sqlite3` コマンドで索引定義を読む
+  4. `pnpm dev` を止め、新定義へ戻す
+
+     ```bash
+     git checkout HEAD -- packages/core/src/adapters/cloudflare/schema/plan.ts
+     git status --short   # plan.ts に差分が残っていないこと
+     ```
+  5. `.wrangler/state` を**残したまま** `pnpm dev` を再起動し、手順2 で作ったアカウントでログインする（ゲートを通す）。手順3 と同じコマンドで索引定義を読む
+  6. `rm -rf apps/web/.wrangler/state` → `pnpm dev` → 新規サインアップ → 手順3 と同じコマンドで索引定義を読む
+- **期待結果:**
+  - 手順1: `grep` が出すのは**旧定義**（`ON jobs (lease_until)` / `ON outbox_events (lease_until)`）だけである
+  - 手順3: 作られた DO の索引が旧定義（`jobs_lease_idx ... ON jobs (lease_until) WHERE status = 'running'` / `outbox_lease_idx ... ON outbox_events (lease_until) WHERE status = 'publishing'`）である
+  - 手順5: **新しいコードで起動してログインしても索引定義は旧定義のまま**である。**これが症状であり、エラーも警告も出ない**（初期化済み DO は `schema_version = 1` を持ち、ゲートが v1 の step を読み飛ばすため、編集後の DDL がそもそも発行されない）
+  - 手順6: **新定義**（`(status, lease_until)`）になる — 破棄しない限り変わらないことの対照になる
+  - 症状の理由が runbook 章6 に書かれている
+
+    ```bash
+    git grep -n "mandatory after any index-definition change" -- docs/runtime_cloudflare.md
+    git grep -n "the gate skips every step whose" -- docs/runtime_cloudflare.md
+    ```
+  - 同じ主張がコード側でも担保されている — migration ゲートが版比較で `step.apply` を読み飛ばす
+
+    ```bash
+    git grep -n "step.version <= meta.schema_version" -- packages/core/src/adapters/cloudflare/migrationGate.ts
+    ```
+- **確認ポイント:** この症状は**エラーとして現れない**（黙って旧索引のまま動く）。「動いているから正しい」と判断しない。**手順1 と手順4 の `git checkout` は必ず対にして戻す** — 戻し忘れたまま以降の確認項目を回すと、出荷ファイルの全数（「既存機能への影響確認」の `git diff --name-only`）まで狂う。**旧定義の state を作らずに確認項目19 のあとの state で手順5 を踏むと新定義が返るが、それは症状の不在ではなく再現の失敗である**（切り分け手順自体の偽陰性）。なお**EQP テストの赤/緑はこの state と無関係である**（エッジケース4）
 
 ### 4. EQP テストの赤/緑をローカル state のせいにしない
 

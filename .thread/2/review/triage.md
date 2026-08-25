@@ -101,3 +101,18 @@ fix内訳: domain 2 / usecase 2 / infrastructure 3 / frontend 8
 
 補足: `spec/database/index.md` の FTS5 記述の誤り（W-006 の spec 側）は **Issue #89 へコメントで合流**（同じ「spec が実装・実測に追いついていない」テーマのため新規起票せず束ねた）。
 また R3 修正後に残っていた「フロント側 `dayJumpAnchor` の真の等距離ケースが未固定」を追加委譲で埋めた（`listShape.test.ts` に1件。`+1` 無しの実装で赤になることを確認済み）。
+
+## R4 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `__tests__/jumpToDate.integration.test.ts + listShape.test.ts:equidistant/test-accuracy` | R4 | fix-editorial | 「等距離」を名乗るテストが R3 の `+1` 補正後は 1ms ずれており、タイブレーク分岐を通っていない（真の等距離は隣のテストが押さえている）。名前と検証内容を一致させる | 0 |
+| `.thread/2/progress.md:staleness` | R4 | fix-editorial | 反映済みレビューの列挙が R2 で止まり R3 が抜けている | 0 |
+| `__tests__/jumpToDate + showMemoInTimeline.integration.test.ts:limit100/test-coverage` | R4 | fix | `limit: 100` の上限テストが3件フィクスチャのままで予算配分に頭打ちが入っても緑。getTimeline だけ R3 で塞がれており非対称 | 0 |
+| `stores/memoRepository.ts:timelineSideStatement/jsdoc-partial-index` | R4 | fix-editorial | R3 の訂正が振れすぎた。実測ではバインド版が部分索引に当たるのは束縛値が `'active'` のときだけで、値なし prepare・別値では SCAN + TEMP B-TREE へ落ちる | 0 |
+| `spec/database/index.md:search_fts/delete-claim` | R3 | wont-fix（→ defer #89） | **R3 で Issue #89 へ defer 済み**（#89 にコメント追記済みをメインが確認）。レビュアーが「未追記」と書いたのは、メインが `triage-keys.md` にこの Key を載せ忘れたため。R4 で `triage-keys.md` へ追加し再指摘を止める | 1 |
+| `TimelineBoard/index.tsx + schema.ts:keyword上限/リテラル重複` | R4 | fix | `maxLength={200}` が `keywordField.max(200)` と独立リテラル。ずれると `.catch(undefined)` で絞り込みが静かに脱落する | 0 |
+
+R4: 新規 5 / fix 2 / fix-editorial 3 / wont-fix 1 / defer 0 / 継承 1（**方針フェーズ: 省略** — Blocker ゼロ・7件・いずれも判定が一意に決まるためメインが直接仕分けた）
+
+fix内訳: domain 1 / usecase 1 / infrastructure 1 / frontend 2

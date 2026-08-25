@@ -149,25 +149,6 @@ describe("jumpToDate (integration)", () => {
     expect(idsOf(page)).toEqual([ids[1]]);
   });
 
-  it("takes the newer memo when both sides are equally far (TC-jumpToDate-003)", async () => {
-    const { container, userId } = await withAccount();
-    const at = endOfDay(2);
-    const gap = 2 * DAY;
-    // The chosen day occupies `(at - DAY, at]`, and each memo sits the
-    // same distance beyond one of its edges.
-    const ids = await seedTimeline(userId, [
-      { body: "古い側", postedAt: new Date(at.getTime() - DAY - gap) },
-      { body: "新しい側", postedAt: new Date(at.getTime() + gap) },
-    ]);
-
-    const page = await jumpToDate({
-      container,
-      input: { userId, date: at, limit: 1 },
-    });
-
-    expect(idsOf(page)).toEqual([ids[0]]);
-  });
-
   // The tightest tie there is, and the one that says which edge the older
   // side is measured from: the day is `(at - 24h, at]`, so a memo at
   // `at - 24h` is one millisecond before the day begins exactly as a memo
@@ -342,23 +323,36 @@ describe("jumpToDate (integration)", () => {
     expect(page.items.map((item) => item.body)).toEqual(["自分のメモ"]);
   });
 
-  it.each([
-    ["the lower bound", 1],
-    ["the upper bound", 100],
-  ])(
-    "accepts %s of the page size (TC-jumpToDate-012 / 013)",
-    async (_label, limit) => {
-      const { container, userId } = await withAccount();
-      await seedTimeline(userId, series(3));
+  it("accepts the lower bound of the page size (TC-jumpToDate-012)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(3));
 
-      const page = await jumpToDate({
-        container,
-        input: { userId, date: dayOf(1), limit },
-      });
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: dayOf(1), limit: 1 },
+    });
 
-      expect(page.items.length).toBe(Math.min(limit, 3));
-    },
-  );
+    expect(idsOf(page)).toEqual([ids[1]]);
+  });
+
+  // Against a fixture shorter than a page, the count below would hold for
+  // an implementation that capped every read at some size of its own. What
+  // fills a page here is a budget split around the anchor — 49 towards the
+  // present, the anchor, 50 towards the past — and only a timeline with
+  // more than a page of memos on both sides of the anchor measures it.
+  it("accepts the upper bound of the page size and fills it (TC-jumpToDate-013)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(101));
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: dayOf(50), limit: 100 },
+    });
+
+    expect(page.items).toHaveLength(100);
+    expect(idsOf(page)).toEqual(ids.slice(1));
+    expect(idsOf(page)[49]).toBe(ids[50]);
+  });
 
   it.each([
     ["below the lower bound", 0],

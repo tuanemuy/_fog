@@ -3,7 +3,7 @@
 **Issue:** #2
 **記録日:** 2026-08-26
 
-steps.md の実装ステップ1〜24 と、ステップ25 のうち品質ゲート（`pnpm typecheck && pnpm lint:fix && pnpm format && pnpm test`）は完了している。レビュー R1（27件）・R2（22件）の指摘も反映済み。以下は完全には閉じられなかった項目と既知の制限。
+steps.md の実装ステップ1〜24 と、ステップ25 のうち品質ゲート（`pnpm typecheck && pnpm lint:fix && pnpm format && pnpm test`）は完了している。レビューは **R1（新規27件）・R2（新規22件／うち defer 1件）・R3（新規15件／継承1件）・R4（新規5件／継承1件）** まで実施し、いずれも `.thread/2/review/triage.md` の判定どおり反映済み。R4 の内訳は fix 2件・fix-editorial 3件で、継承1件（`spec/database/index.md:search_fts/delete-claim`）は R3 で Issue #89 へ defer 済みの再指摘だったため、`triage-keys.md` へ Key を追加して再指摘を止めた。以下は完全には閉じられなかった項目と既知の制限。
 
 ## 1. デザインモックとの意図的な乖離 4 点
 
@@ -82,3 +82,27 @@ steps.md の実装ステップ1〜24 と、ステップ25 のうち品質ゲー�
 - **影響範囲**: `spec/` の 2 ファイルの記述の不一致。実装は P-04 を満たしている。testing.md 確認項目6 は「新しい側の継続ボタンを押す」手順へ改めてある。
 - **判断の記録**: ADR-014
 - **フォローアップ**: 上方向スクロール駆動を入れる（P-04 へ機能追加）か、TC-07 手順2 の言い回しを「継続手段」ベースへ直すか、どちらかの spec-revise が必要。**本 Issue の完了時に Issue を起票する。**
+
+## 7. `spec/` の記述と実装・実測の食い違いを Issue #89 へ束ねた（決着済み・追跡中）
+
+- **内容**: 本 PR で spec 側の記述の誤りが2件見つかった。
+  - **(a) R2**: `packages/core/src/application/memo/postMemo.ts` と `packages/core/src/adapters/cloudflare/userDataDurableObject.ts` に対し、spec の共通事項（`now` の解決点・入力 DTO 表）が実装とずれている。
+  - **(b) R3**: `spec/database/index.md` の「`search_fts` への通常の `DELETE` は必ず索引を壊す」という無条件の記述。sqlite3 での実測では、本体行が旧値のまま残っていれば通常の `DELETE` でも索引項目は正しく消え、孤児が生じるのは本体行を先に消した場合だけ。
+- **理由**: plan.md が spec の書き換えをスコープ外と明記しており、spec の訂正は spec-revise の領分。どちらも「spec が実装・実測に追いついていない」という同一テーマなので、新規起票せず **Issue #89（オープン）** に束ねてコメントで追跡している。
+- **影響範囲**: `spec/` の記述のみ。**`packages/core` 側の JSDoc（`adapters/cloudflare/search/projection.ts` の module JSDoc）は R3 で実測に合わせて訂正済みなので、コード内に誤った保証は残っていない。**
+- **決着**: R3 で defer と判定。R4 で同じ Key が再指摘されたのは `triage-keys.md` への載せ忘れが原因で判断が覆ったわけではなく、R4 で Key を追加して再指摘を止めた。
+- **フォローアップ**: Issue #89 で spec を訂正する。新規起票は不要。
+
+## 8. transport の本文上限 40,000 とドメイン上限 10,000 の連動を検知する仕組みが無い
+
+- **内容**: R3 で `apps/web/app/components/timeline/schema.ts` の `MEMO_BODY_MAX_LENGTH` を **20,000 → 40,000** へ引き上げた。`z.string().max()` は **UTF-16 コード単位**で数えるのに対し、`MemoBody`（`packages/core/src/domain/memo/valueObject.ts` の `BODY_MAX_LENGTH = 10_000`）は**コードポイント**で数える。非 BMP 文字だけで書かれた 10,001 コードポイントの本文は 20,002 コード単位あるので、上限 20,000 のままでは transport で倒れ、意図した `BusinessRuleError`（日本語メッセージ）へ到達しなかった。
+- **理由**: transport 境界は shape / DoS だけを見て business rule を二重に書かない（CLAUDE.md「Input validation」）。したがって transport 上限は「ドメイン上限 × 2 + 2 を超える天井」という**従属値**であって、独立した仕様値ではない。
+- **影響範囲**: **ドメイン上限 10,000 が将来変わると 40,000 の再計算が要るが、その連動を検知するテストも型も無い。** 2つの定数は別パッケージにあり、根拠は `schema.ts` の module JSDoc に散文で書かれているだけ。追随を忘れて天井が低すぎる状態になったときの症状は「長すぎるメモが zod のスキーマエラーで弾かれ、P-04 の日本語エラー表示に届かない」で、静かな誤りではないが自動では捕まらない。
+- **フォローアップ**: ドメイン上限を変えるときは `MEMO_BODY_MAX_LENGTH` を手で追随させる。恒久策（ドメイン上限を `@repo/core` から export し、transport 側で天井を導出する／両者の関係を固定するテストを置く）は別 Issue の候補で、本 Issue では決めない。
+
+## 9. 端アンカーのページが `limit` に満たない（決着済み）
+
+- **内容**: `findTimelineAround` はアンカーの前後へ予算を固定配分する（新しい側 `Math.floor((limit - 1) / 2)`、残りが古い側）。片側のメモがその取り分より少なくても余りを他方へ回さないため、タイムラインの最新メモがアンカーになると 1 ページ目は `limit` の約半分しか埋まらない。
+- **理由**: 契約は「多くとも `limit` 件」であり、`spec/manual-tests/timeline.md` の TC も件数を要求していないので spec 違反ではない。R3 の判定は挙動を変えず、CLAUDE.md の「保証にはテストか型を、無ければ限界を併記する」に従って JSDoc に Limit を明記し、件数を固定するテストを1件足す形で閉じた。
+- **影響範囲**: 日付ジャンプ・位置指定でアンカーが端に来たときの 1 ページ目の件数のみ。続きは既存の継続手段（下方向はスクロール、上方向はボタン — ADR-014）で読める。
+- **決着**: `packages/core/src/adapters/cloudflare/stores/memoRepository.ts` の `findTimelineAround` JSDoc に Limit を併記済み。フォローアップなし。

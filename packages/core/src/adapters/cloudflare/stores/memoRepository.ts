@@ -194,10 +194,15 @@ export type MemoStatement = Readonly<{
  * partial predicate, and the row-value comparison is what lets one seek
  * serve both directions.
  *
- * Limit: the literal is not what makes the partial index apply — spelling
- * the same term as a bound parameter was measured to match it too. Only
- * the predicate itself is load-bearing, and nothing here pins the bound
- * form, so treat the literal as legibility rather than as a requirement.
+ * Spelling that term as a bound parameter was measured to reach the same
+ * index, but only while the value bound at the time is `'active'`: with
+ * another value, or with none bound yet, the same statement falls to
+ * `SCAN memos` + `USE TEMP B-TREE FOR ORDER BY` (SQLite 3.51). The literal
+ * is what lets the implication be proved without a value, so it is
+ * load-bearing rather than legibility.
+ *
+ * Limit: nothing pins that difference. The query-plan test binds
+ * `'active'`, which is the one value both forms measure alike under.
  */
 export function timelineSideStatement(
   position: CursorPosition | null,

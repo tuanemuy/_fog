@@ -22,7 +22,18 @@ const limitField = z.number().int().min(1).max(100);
 
 const cursorField = z.string().min(1).max(512);
 
-const keywordField = z.string().max(200);
+/**
+ * The keyword ceiling, shared with the input that has to respect it.
+ *
+ * `timelineSearchSchema.keyword` ends in `.catch(undefined)`, so a keyword
+ * past this length is not rejected — it silently becomes "no filter" and
+ * the reader sees every memo back. The field's own `maxLength` is what
+ * keeps that from happening, which only holds while the two read the same
+ * number.
+ */
+export const KEYWORD_MAX_LENGTH = 200;
+
+const keywordField = z.string().max(KEYWORD_MAX_LENGTH);
 
 /**
  * The URL's own state, as the transport boundary sees it.

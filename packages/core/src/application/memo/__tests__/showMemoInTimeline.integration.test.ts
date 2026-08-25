@@ -199,25 +199,39 @@ describe("showMemoInTimeline (integration)", () => {
     expect(result.targetState).toBe("notFound");
   });
 
-  it.each([
-    ["the lower bound", 1],
-    ["the upper bound", 100],
-  ])(
-    "accepts %s of the page size (TC-showMemoInTimeline-010)",
-    async (_label, limit) => {
-      const { container, userId } = await withAccount();
-      const ids = await seedTimeline(userId, series(3));
-      const target = required(ids[1]);
+  it("accepts the lower bound of the page size (TC-showMemoInTimeline-010)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(3));
+    const target = required(ids[1]);
 
-      const result = await showMemoInTimeline({
-        container,
-        input: { userId, memoId: target, limit },
-      });
+    const result = await showMemoInTimeline({
+      container,
+      input: { userId, memoId: target, limit: 1 },
+    });
 
-      expect(result.targetState).toBe("found");
-      expect(idsOf(result)).toContain(target);
-    },
-  );
+    expect(result.targetState).toBe("found");
+    expect(idsOf(result)).toEqual([target]);
+  });
+
+  // Against a fixture shorter than a page, the count below would hold for
+  // an implementation that capped every read at some size of its own. The
+  // budget arrives split around the target — 49 towards the present, the
+  // target, 50 towards the past — so filling a page takes more than a page
+  // of memos on both sides of it.
+  it("accepts the upper bound of the page size and fills it (TC-showMemoInTimeline-010)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(101));
+    const target = required(ids[50]);
+
+    const result = await showMemoInTimeline({
+      container,
+      input: { userId, memoId: target, limit: 100 },
+    });
+
+    expect(result.items).toHaveLength(100);
+    expect(idsOf(result)).toEqual(ids.slice(1));
+    expect(idsOf(result)[49]).toBe(target);
+  });
 
   // Checked before the lookup: an absent target must not make a malformed
   // request pass.

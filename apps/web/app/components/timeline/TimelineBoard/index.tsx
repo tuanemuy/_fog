@@ -30,6 +30,7 @@ import {
 } from "@/components/timeline/listState";
 import { MemoEntry } from "@/components/timeline/MemoEntry";
 import {
+  KEYWORD_MAX_LENGTH,
   MEMO_BODY_MAX_LENGTH,
   type TimelineSearch,
   type TimelineView,
@@ -697,7 +698,7 @@ function KeywordField({
         onChange={(event) => setField(event.currentTarget.value)}
         placeholder="タイムラインを絞り込む…"
         aria-label="キーワードで絞り込む"
-        maxLength={200}
+        maxLength={KEYWORD_MAX_LENGTH}
         className="min-w-0 flex-1 border-none bg-transparent text-sm text-neutral-900 outline-none placeholder:text-neutral-400"
       />
       {value !== null ? (

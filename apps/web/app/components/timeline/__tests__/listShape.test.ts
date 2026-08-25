@@ -110,23 +110,10 @@ describe("dayJumpAnchor", () => {
   });
 
   // The same preference the repository anchors with, so the two agree on
-  // which side of an equidistant pair is "closest". The day runs from
-  // 2026-07-21T15:00:00.000Z to 2026-07-22T14:59:59.999Z, and each memo
-  // below sits a day beyond one of those edges.
+  // which side of an equidistant pair is "closest". The day is half-open —
+  // 2026-07-21T15:00:00.000Z through 2026-07-22T14:59:59.999Z — so each
+  // memo below sits exactly one millisecond outside one of those edges.
   it("takes the newer of two equidistant memos", () => {
-    const items = [
-      item("after", "2026-07-23T14:59:59.999Z"),
-      item("before", "2026-07-20T14:59:59.999Z"),
-    ];
-
-    expect(dayJumpAnchor(items, "2026-07-22")).toBe("memo-after");
-  });
-
-  // The day is half-open: its last instant belongs to it and the instant a
-  // day before that does not, so a memo sitting on that lower edge is one
-  // millisecond outside — the same distance as one at the anchor plus a
-  // millisecond, and the tie goes to the newer side.
-  it("takes the newer memo when each is a millisecond outside the day", () => {
     const items = [
       item("after", "2026-07-22T15:00:00.000Z"),
       item("before", "2026-07-21T14:59:59.999Z"),

@@ -1,0 +1,43 @@
+# レビュー R4 — Domain 観点 / PR #88（Issue #2）
+
+ゼロベースで再レビューした。前ラウンドの結論は前提にしていない。
+
+## Domain
+
+### Blockers
+
+なし
+
+### Warnings
+
+- **[W-001]** `jumpToDate.integration.test.ts:...:takes the newer memo when both sides are equally far` / `listShape.test.ts:...:takes the newer of two equidistant memos` — **「等距離」と名乗るテストが実際には 1 ms 等距離ではない**
+  - 場所: `packages/core/src/application/memo/__tests__/jumpToDate.integration.test.ts:150`（"takes the newer memo when both sides are equally far"）/ `apps/web/app/components/timeline/__tests__/listShape.test.ts:117`（"takes the newer of two equidistant memos"）
+  - 理由: 窓は半開区間 `(at - DAY_MS, at]` で、古い側の距離基準は `at - DAY_MS + 1`。サーバ側テストは `古い側 = at - DAY - gap` を置くので古い側の距離は `gap + 1`、新しい側は `gap` になり、**1 ms の差で新しい側が勝つ**。フロント側も同様で、`before = 2026-07-20T14:59:59.999Z` の距離は 86,400,001 ms、`after` は 86,400,000 ms。どちらも `<=` / `<` の**等号側を一切通らない**ため、宣言している「等距離なら新しい側」を検証していない。にもかかわらずコメントは「each memo sits the same distance beyond one of its edges」「each memo below sits a day beyond one of those edges」と**事実でないこと**を書いている。真の等距離は隣の "takes the newer memo when each is a millisecond outside the day"（両側にある）が押さえているので挙動の穴ではないが、この2件を読んだ次の読み手が「等距離は既に固定されている」と誤読し、本当の等距離テストのほうを冗長とみなして落としうる。
+  - 提案: 古い側を 1 ms 新しい側へずらして真の等距離にする（サーバ: `at - DAY - gap + 1`、フロント: `2026-07-20T15:00:00.000Z`）。あるいは名前とコメントを「近い側が勝つ」に改め、等距離の主張を隣のテストへ一本化する。
+
+- **[W-002]** `.thread/2/progress.md:6` — 反映済みラウンドの列挙が R3 で止まっている
+  - 場所: `.thread/2/progress.md:6`（「レビュー R1（27件）・R2（22件）の指摘も反映済み」）
+  - 理由: R3 でアンカー窓の 1 ms オフバイワン修正（`resolveAnchor` / `dayJumpAnchor` の両側）が入っているが、この行は R2 までしか数えていない。progress.md は「何が閉じ、何が残っているか」を答える文書なので、ラウンドの取りこぼしがあるように読める。残存課題そのものは増えていない（R3 の修正は完全に閉じている）ので、実害は記述の鮮度のみ。
+  - 提案: 「R1（27件）・R2（22件）・R3（1件）」へ更新する。1 語の編集で済む。
+
+## 確認した内容（要点）
+
+- **`MemoBody` の上限判定はコードポイント数**。`valueObject.ts` は `codePointLength`（`for...of` 反復＝コードポイント単位）を使い、`String.prototype.length` を使っていない。`valueObject.test.ts` が 10,000 ちょうど許容 / 10,001 拒否 / `"🙂".repeat(10_000)`（`.length === 20_000`）許容 / `"🙂".repeat(10_001)` 拒否を押さえており、TC-postMemo-007 / 008 / 011 を満たす。trim は空判定にのみ使われ、保存本文は入力そのまま（`create` は `raw` を返す）。padding 差を `equals` が別物と扱うことも entity テストで固定されている。
+- **`MEMO_BODY_MAX_LENGTH` 40,000（transport）の妥当性**。`z.string().max()` は UTF-16 コード単位で数えるので、10,001 コードポイントの非 BMP 本文（20,002 単位）を通すには 20,002 超の天井が要る。40,000 はドメイン上限 10,000 コードポイントの最悪ケース（全て非 BMP = 20,000 単位）の 2 倍で、**ドメインが受理し得る本文はすべて通し、超過分は `BusinessRuleError(BodyTooLong)` として返る**。DoS の天井としても、通過し得る本文は高々 40,000 UTF-16 単位（≈80 KB）で、実際に永続化されるのは ≤10,000 コードポイント（≤40 KB UTF-8）に留まり、SQLite の 100 KB/statement 制限に触れない。transport（形・DoS）とドメイン（業務不変条件）の分担は崩れておらず、schema.ts の JSDoc も「意味のある規則を再掲しない」と明言している。`schema.test.ts` の「lets a body one code point over the domain limit through」がこの分担を実効的に固定している。
+- **日付ジャンプのアンカー規則がサーバ／フロントで同一か**。窓は両側とも `(at - DAY_MS, at]`。サーバ `resolveAnchor` は窓内判定に `posted_at > windowStart`、フォールバックの距離を新しい側 `after - at` / 古い側 `(windowStart + 1) - atOrBefore`、等距離は `<=` で新しい側。フロント `dayJumpAnchor` は `dayOpens = dayEnds - DAY_MS + 1`、距離を `at > dayEnds ? at - dayEnds : dayOpens - at`、items が新しい順で比較が厳密 `<` なので等距離は先着＝新しい側。**基準点・距離式・等距離の向きが完全に一致している**。さらに `endOfDay("YYYY-MM-DD")` は `T23:59:59.999+09:00` なので `dayOpens` は当日 00:00:00.000 JST に一致し、フロントの早期 return（`dayKey` 一致）と窓の内外が同じ境界になる。`spec/domains/memo.md#findTimelineAround` の「指定日の先頭位置（無ければ前後で最も近い）」は、降順タイムラインでは「窓内の最新 = その日のグループ先頭」なので満たされる。
+- **真の等距離テストの実効性**。両側の "…each is a millisecond outside the day" が `古い側 = at - DAY_MS` / `新しい側 = at + 1`（ともに窓の縁から 1 ms 外）を置き、等号分岐を実際に通る。古い側の基準を `windowStart`（窓の外）に戻すと古い側の距離が 0 になり古い側が勝つので、**この2件は R3 の修正を落とすと赤になる**＝実効的。ただし W-001 のとおり「等距離」を名乗るもう一組は実効的でない。
+- **illegal states unrepresentable / ポートの同期契約**。`Memo` は `ActiveMemo | TrashedMemo` の直和で、`trashedAt` / `purgeAfter` は trashed 側にのみ存在。`edit` / `rollback` / `softDelete` は `ActiveMemo` のみを受け、`restore` は `TrashedMemo` のみ。`MemoRepository` は全メソッドが同期（`Promise` を返さない）。`findById` は `userId` を取らず `status = 'active'` で絞るので trashed を返さない。`findByIdIncludingTrashed` が人間 UI 経路として別に在り、`showMemoInTimeline` の3状態はこちらから決まる。
+- **ドメイン層の純度**。`packages/core/src/domain/` に `new Date()` / `Date.now()` / `crypto.*` / `Math.random` は 0 件（テストの1箇所を除く）。`now` と `id` は引数、`Memo.create` は VO 構築をファクトリ内に集約し application 層は生文字列を渡す。I/O・フレームワーク依存なし。`instanceof` によるエラー判定は memo 関連全ファイルで 0 件（`isBusinessRuleError` / `isRehydrationError` / `isCodedError` の構造ガードのみ）。新規エラークラスも増えていないので `lint/banList.test.ts` の更新不要も妥当。
+- **エラー種別の分担**。VO の非空違反は `BusinessRuleError(InvalidCursor)`、デコード不能はアダプター境界で `ValidationError("INVALID_TIMELINE_CURSOR")` と、TC-getTimeline-022 / 024 が要求する差が実際に別の層・別のクラスで出ている。保存行の不整合は `RehydrationError` → `SystemError(DataIntegrityError)` へ翻訳され、`mapDbError` が既に契約に載っている値（`isCodedError`）を潰さない。
+- **projection の唯一性**。`search_fts` / `search_entries` へ SQL を発行するのは `search/projection.ts` のみ（DDL とテスト以外に発行点なし）。`insert` が同一 `transactionSync` 内で `upsertSearchEntry` を呼び、削除は特殊コマンド構文で旧値を渡している。TC-postMemo-013 の巻き戻しは `memo_revisions` を落とす形で `memos` / `search_entries` / `search_fts`（index 単独クエリ）の3点空を確認しており、`plan.md` のテスト方針どおり「発行された文」ではなく「検索が何を見つけるか」を検証している。
+- **コード内の残骸**。memo 関連の実装・テストに「R1/R2/R3」「レビュー」「指摘」「訂正」「以前は」等の経緯記述は 0 件。修正経緯は `.thread/2/adr.md`（ADR-006 の「経緯」節）に閉じており、コードには載っていない。ADR-006 が「規則1 の窓判定は規則2 と常に同じ答えを出す」と書いている点も検算した通り正しい（窓内なら古い側の距離が 0 以下、新しい側は必ず正）。
+
+## カバレッジ
+
+- 確認: `packages/core/src/domain/memo/valueObject.ts`, `packages/core/src/domain/memo/entity.ts`, `packages/core/src/domain/memo/errorCode.ts`, `packages/core/src/domain/memo/ports/memoRepository.ts`, `packages/core/src/domain/memo/__tests__/valueObject.test.ts`, `packages/core/src/domain/memo/__tests__/entity.test.ts`, `packages/core/src/adapters/cloudflare/stores/memoRepository.ts`, `packages/core/src/adapters/cloudflare/search/projection.ts`, `packages/core/src/adapters/cloudflare/search/text.ts`, `packages/core/src/adapters/cloudflare/userDataDurableObject.ts`, `packages/core/src/application/memo/postMemo.ts`, `packages/core/src/application/memo/getTimeline.ts`, `packages/core/src/application/memo/jumpToDate.ts`, `packages/core/src/application/memo/showMemoInTimeline.ts`, `packages/core/src/application/memo/gateway.ts`, `packages/core/src/application/memo/rpc.ts`, `packages/core/src/application/memo/view.ts`, `packages/core/src/application/memo/__tests__/helpers.ts`, `packages/core/src/application/memo/__tests__/jumpToDate.integration.test.ts`, `packages/core/src/application/memo/__tests__/postMemo.integration.test.ts`, `apps/web/app/components/timeline/format.ts`, `apps/web/app/components/timeline/schema.ts`, `apps/web/app/components/timeline/types.ts`, `apps/web/app/components/timeline/__tests__/format.test.ts`, `apps/web/app/components/timeline/__tests__/listShape.test.ts`, `apps/web/app/components/timeline/__tests__/schema.test.ts`, `apps/web/app/presentation/errorDisplay.ts`, `apps/web/app/routes/_app/index.tsx`, `.thread/2/plan.md`, `.thread/2/adr.md`, `.thread/2/progress.md`, `.thread/2/testing.md`, `.thread/2/steps.md`
+- スキップ: `.thread/2/review/`（11ファイル） — 指示によりレビュー対象外
+- スキップ: `apps/web/app/components/timeline/MemoEntry/`, `apps/web/app/components/timeline/TimelineBoard/`, `apps/web/app/components/timeline/TimelineFeed/`, `apps/web/app/components/timeline/TimelineSkeleton/`, `apps/web/app/components/timeline/listState.ts`, `apps/web/app/components/timeline/memoText.tsx`, `apps/web/app/components/timeline/__tests__/listState.test.ts`, `apps/web/app/components/timeline/__tests__/memoText.test.ts` — 描画・クライアント状態管理でドメイン不変条件を持たない（Frontend 観点の担当）
+- スキップ: `apps/web/app/presentation/__tests__/`（4ファイル） — 認証・エラー応答の presentation 配線で memo ドメインに触れない
+- スキップ: `docs/frontend_implementation_example.md`, `docs/runtime_cloudflare.md` — 実装例・運用手順の追記でドメイン規則を宣言していない
+- スキップ: `packages/core/src/adapters/cloudflare/schema/userData.ts`, `packages/core/src/adapters/cloudflare/unitOfWork.ts`, `packages/core/src/adapters/cloudflare/memoGateway.ts`, `packages/core/src/adapters/cloudflare/__tests__/`（3ファイル）, `packages/core/src/adapters/cloudflare/search/__tests__/projection.integration.test.ts`, `packages/core/src/adapters/cloudflare/stores/__tests__/memoRepository.integration.test.ts` — DDL・マイグレーション・RPC 配線・アダプター内部の検証（Infrastructure 観点の担当。`search_fts` 書き込み点の唯一性のみ横断確認済み）
+- スキップ: `packages/core/src/application/di/serverCloudflare.ts`, `packages/core/src/application/di/types.ts`, `packages/core/src/application/execution/unitOfWork.ts`, `packages/core/src/application/__tests__/fakes.ts`, `packages/core/src/application/__tests__/fakes/fakeMemoGateway.ts`, `packages/core/src/application/identity/__tests__/`（3ファイル）, `packages/core/src/application/memo/__tests__/getTimeline.integration.test.ts`, `packages/core/src/application/memo/__tests__/showMemoInTimeline.integration.test.ts` — DI 配線・テストダブル・ページング／位置指定の検証（Usecase 観点の担当）

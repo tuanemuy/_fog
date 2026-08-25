@@ -26,8 +26,15 @@ import { isCodedError } from "@repo/core/lib/error";
  * follows from it: both tables prune the normally-completed side and keep
  * the abnormal one forever.
  *
- * Table and column names are interpolated into SQL. They come from this
- * closed descriptor and never from input, which is what keeps that safe.
+ * Table names, column names **and the leased status literal** are
+ * interpolated into SQL. They come from this closed descriptor and never
+ * from input, which is what keeps that safe. **What carries that safety is
+ * the literal unions below, not a runtime check** — there is none, and
+ * none is wanted: widening any of those three to `string` would let a
+ * value that never passed through this file reach a statement, so such a
+ * change breaks the reason interpolation is allowed at the same moment it
+ * is made. `completedStatus` and `failedStatus` are passed as bind
+ * parameters everywhere they are used, so they carry none of that.
  */
 export type RowTableDescriptor = Readonly<{
   table: "jobs" | "outbox_events";
@@ -139,6 +146,21 @@ export function updateMatchedRow(
 }
 
 /**
+ * The candidate `SELECT` {@link claimRows} issues, as text.
+ *
+ * **Exported so the plan assertion measures the statement this module
+ * actually issues.** A copy in the test would go on being measured after
+ * the body moved on, reporting the plan of a statement nobody runs — which
+ * is the failure the assertion exists to rule out. That there is a single
+ * call site is not a reason to make it internal.
+ */
+export function claimCandidatesQuery(descriptor: RowTableDescriptor): string {
+  return `SELECT * FROM ${descriptor.table}
+         WHERE status IN ('pending', '${descriptor.leasedStatus}') AND next_run_at IS NOT NULL AND next_run_at <= ?
+         ORDER BY next_run_at ASC LIMIT ?`;
+}
+
+/**
  * Claims up to `limit` runnable rows inside one `transactionSync`.
  *
  * The selection is the **runnable set** (`status` alone) intersected with
@@ -163,6 +185,19 @@ export function updateMatchedRow(
  * **The second disjunct must name the leased status.** Without it, a
  * `done` / `poison` row still carrying a past `lease_until` would come
  * back into scope for claiming.
+ *
+ * **The leased status is spelled as a literal, not bound.** SQLite decides
+ * a partial index is usable by matching the statement's terms against the
+ * index predicate syntactically; a bind parameter proves nothing about the
+ * value it will hold, so `status IN ('pending', ?)` cannot satisfy
+ * `*_runnable_idx`'s `status IN ('pending','<leasedStatus>')` and the
+ * planner falls back to `*_completed_idx` — a seek to a status group, with
+ * `next_run_at` demoted from an index constraint to a residual filter.
+ * Nothing throws when that happens and the same rows come back in the same
+ * order, so **the only thing that notices is the `EXPLAIN QUERY PLAN`
+ * assertion in `__tests__/rowRunner.integration.test.ts`.** The CAS below
+ * keeps its `status = ?` bind: it seeks by primary key, so no index choice
+ * turns on it.
  */
 export function claimRows<TRow extends Record<string, SqlStorageValue>>(
   storage: DurableObjectStorage,
@@ -172,14 +207,7 @@ export function claimRows<TRow extends Record<string, SqlStorageValue>>(
   return storage.transactionSync(() => {
     const sql = storage.sql;
     const candidates = sql
-      .exec<TRow>(
-        `SELECT * FROM ${descriptor.table}
-         WHERE status IN ('pending', ?) AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at ASC LIMIT ?`,
-        descriptor.leasedStatus,
-        options.now,
-        options.limit,
-      )
+      .exec<TRow>(claimCandidatesQuery(descriptor), options.now, options.limit)
       .toArray();
 
     const claimed: ClaimedRow<TRow>[] = [];

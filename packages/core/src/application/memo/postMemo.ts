@@ -3,13 +3,16 @@ import type { ServiceArgs } from "../types";
 import { type MemoView, toMemoView } from "./view";
 
 export type PostMemoInput = {
-  userId: string;
   body: string;
   /**
    * **`UserActor`, not `Actor`.** An AI client posting through this
    * usecase is a type error rather than a runtime refusal; the AI surface
    * has an entry of its own, and this narrowing is one of the two layers
    * that keep the two apart.
+   *
+   * Its `userId` is also the one that selects the Durable Object: a
+   * separate `userId` field would be a second spelling of the same fact,
+   * and the two disagreeing is a state this shape cannot represent.
    */
   actor: UserActor;
 };
@@ -38,7 +41,7 @@ export async function postMemo({
 }: ServiceArgs<PostMemoInput>): Promise<PostMemoOutput> {
   const memo = await container.memoGateway.postMemo({
     memoId: container.idGenerator.next(),
-    userId: input.userId,
+    userId: input.actor.userId,
     body: input.body,
     actor: { kind: input.actor.kind },
   });

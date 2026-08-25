@@ -24,6 +24,7 @@
  * `transactionSync` that writes the row it describes** — the projection is
  * committed with the data it projects, or not at all.
  */
+import { SystemError, SystemErrorCode } from "@repo/core/application/errors";
 import { normalizeForIndex } from "./text";
 
 /**
@@ -141,7 +142,10 @@ function writeEntry(
       )
       .toArray()[0];
     if (inserted === undefined) {
-      throw new Error("search_entries insert returned no rowid");
+      throw new SystemError(
+        SystemErrorCode.DataIntegrityError,
+        "search_entries insert returned no rowid",
+      );
     }
     addToIndex(sql, inserted.rowid, text);
     return;

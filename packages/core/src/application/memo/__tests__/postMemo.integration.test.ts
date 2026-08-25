@@ -22,7 +22,7 @@ describe("postMemo (integration)", () => {
 
     const { memo } = await postMemo({
       container,
-      input: { userId, body: "今日の気づき", actor: actorOf(userId) },
+      input: { body: "今日の気づき", actor: actorOf(userId) },
     });
 
     expect(memo.body).toBe("今日の気づき");
@@ -37,7 +37,7 @@ describe("postMemo (integration)", () => {
 
     const { memo } = await postMemo({
       container,
-      input: { userId, body: "初版を伴って生まれる", actor: actorOf(userId) },
+      input: { body: "初版を伴って生まれる", actor: actorOf(userId) },
     });
 
     const revisions = await inUserDataStorage(userId, (storage) =>
@@ -74,7 +74,7 @@ describe("postMemo (integration)", () => {
 
     const { memo } = await postMemo({
       container,
-      input: { userId, body: "検索対象になる本文", actor: actorOf(userId) },
+      input: { body: "検索対象になる本文", actor: actorOf(userId) },
     });
 
     await expect(searchIndexHits(userId, "検索対象")).resolves.toEqual([
@@ -107,7 +107,6 @@ describe("postMemo (integration)", () => {
     const { memo } = await postMemo({
       container,
       input: {
-        userId,
         body: "  # 前後空白あり\n- 項目  ",
         actor: actorOf(userId),
       },
@@ -138,7 +137,7 @@ describe("postMemo (integration)", () => {
       const error = await capture(() =>
         postMemo({
           container,
-          input: { userId, body, actor: actorOf(userId) },
+          input: { body, actor: actorOf(userId) },
         }),
       );
 
@@ -153,7 +152,6 @@ describe("postMemo (integration)", () => {
   it("keeps two identical bodies as two memos", async () => {
     const { container, userId } = await withAccount();
     const input = {
-      userId,
       body: "同じ本文を二回投稿する",
       actor: actorOf(userId),
     };
@@ -184,7 +182,7 @@ describe("postMemo (integration)", () => {
     const error = await capture(() =>
       postMemo({
         container,
-        input: { userId, body: "巻き戻る本文", actor: actorOf(userId) },
+        input: { body: "巻き戻る本文", actor: actorOf(userId) },
       }),
     );
 

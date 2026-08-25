@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 
 /**
  * The light Markdown a memo body is *read* with.
@@ -153,9 +153,13 @@ function renderSpans(spans: readonly Inline[]): ReactNode[] {
  * Paragraphs keep their single newlines (`whitespace-pre-wrap`): a memo is
  * typed as it is meant to be read, and collapsing its line breaks would
  * rewrite it.
+ *
+ * The parse is memoized because it runs a regular expression over the
+ * whole body, and a timeline that has scrolled a long way holds hundreds
+ * of these while the composer above it re-renders on every keystroke.
  */
 export function MemoBodyText({ body }: { body: string }) {
-  const blocks = parseMemoBody(body);
+  const blocks = useMemo(() => parseMemoBody(body), [body]);
   return (
     <>
       {blocks.map((block) =>

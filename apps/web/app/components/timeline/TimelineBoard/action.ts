@@ -27,7 +27,6 @@ export const postMemoFn = createServerFn({ method: "POST" })
     return module.postMemo({
       container,
       input: {
-        userId,
         body: data.body,
         actor: Actor.user(UserId.create(userId)),
       },

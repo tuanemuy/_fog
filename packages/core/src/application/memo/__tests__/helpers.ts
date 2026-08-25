@@ -83,8 +83,10 @@ export async function seedMemo(
 }
 
 /**
- * Writes several memos one millisecond apart, oldest first, and answers
- * their ids in **timeline order** (newest first) so an expectation reads
+ * Writes one memo per entry, at the `postedAt` the caller chose for it —
+ * the spacing between them is the caller's alone, nothing here nudges an
+ * instant. Entries are expected oldest first, and the ids come back
+ * reversed into **timeline order** (newest first) so an expectation reads
  * the way the screen does.
  */
 export async function seedTimeline(

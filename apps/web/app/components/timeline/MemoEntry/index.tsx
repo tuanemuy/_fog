@@ -1,4 +1,5 @@
 import type { TimelineItemView } from "@repo/core/application/memo/view";
+import { memo } from "react";
 import { timeLabel } from "@/components/timeline/format";
 import { MemoBodyText } from "@/components/timeline/memoText";
 
@@ -16,8 +17,14 @@ import { MemoBodyText } from "@/components/timeline/memoText";
  * **The per-memo action menu is deliberately absent.** Editing, history
  * and deletion belong to the slices that implement them; a menu whose
  * every item did nothing would be worse than no menu.
+ *
+ * **Memoized on purpose.** The composer's draft lives in the island that
+ * owns the list, so every keystroke re-renders the whole timeline; `item`
+ * is a reference straight off the loaded page and the other two props are
+ * booleans, so the comparison holds and a body is re-parsed only when it
+ * actually changes.
  */
-export function MemoEntry({
+export const MemoEntry = memo(function MemoEntry({
   item,
   highlighted = false,
   pending = false,
@@ -47,4 +54,4 @@ export function MemoEntry({
       </div>
     </article>
   );
-}
+});

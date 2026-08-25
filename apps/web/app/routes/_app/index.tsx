@@ -9,10 +9,11 @@ import { Deferred } from "@/components/ui/Deferred";
 import { errorResponseMiddleware } from "@/presentation/errorResponseMiddleware";
 import { routeHead } from "@/presentation/head";
 import { noStoreMiddleware } from "@/presentation/noStoreMiddleware";
+import { validateInput } from "@/presentation/validator";
 
 const renderTimeline = createServerFn({ method: "GET" })
   .middleware([errorResponseMiddleware, noStoreMiddleware])
-  .inputValidator(timelineSearchSchema.parse)
+  .inputValidator(validateInput(timelineSearchSchema))
   .handler(async ({ data }) => {
     const { TimelineFeed } = await import("@/components/timeline/TimelineFeed");
     // Returned UNRESOLVED so the loader can forward it without awaiting;

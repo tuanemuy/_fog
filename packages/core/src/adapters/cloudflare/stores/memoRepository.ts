@@ -45,6 +45,10 @@ type MemoRow = Readonly<{
 const MEMO_COLUMNS =
   "id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at";
 
+const BODY_MATCHES = "body LIKE ? ESCAPE '\\'";
+
+const DAY_MS = 86_400_000;
+
 /**
  * Translates a driver failure into the shared contract.
  *
@@ -174,6 +178,72 @@ function keywordPattern(keyword: string | null): string | null {
   return `%${escaped}%`;
 }
 
+/** A statement and the values it binds, in the order it binds them. */
+export type MemoStatement = Readonly<{
+  query: string;
+  bindings: readonly SqlStorageValue[];
+}>;
+
+/**
+ * One side of a page, as text.
+ *
+ * Built out here rather than inline so the test that pins the query plan
+ * measures the statement this module issues instead of a copy of it. The
+ * plan is what the whole shape rests on: `status = 'active'` is spelled
+ * as a literal to match `memos_timeline_idx`'s partial predicate, and the
+ * row-value comparison is what lets one seek serve both directions.
+ */
+export function timelineSideStatement(
+  position: CursorPosition | null,
+  comparison: "<" | ">",
+  order: "DESC" | "ASC",
+  pattern: string | null,
+  limit: number,
+): MemoStatement {
+  const conditions = ["status = 'active'"];
+  const bindings: SqlStorageValue[] = [];
+  if (position !== null) {
+    conditions.push(`(posted_at, id) ${comparison} (?, ?)`);
+    bindings.push(position.postedAt, position.id);
+  }
+  if (pattern !== null) {
+    conditions.push(BODY_MATCHES);
+    bindings.push(pattern);
+  }
+  bindings.push(limit);
+  return {
+    query: `SELECT ${MEMO_COLUMNS} FROM memos
+       WHERE ${conditions.join(" AND ")}
+       ORDER BY posted_at ${order}, id ${order}
+       LIMIT ?`,
+    bindings,
+  };
+}
+
+/** The single memo closest to an instant on one side of it, as text. */
+export function timelineNearestStatement(
+  at: number,
+  side: "atOrBefore" | "after",
+  pattern: string | null,
+): MemoStatement {
+  const conditions = ["status = 'active'"];
+  const bindings: SqlStorageValue[] = [];
+  conditions.push(side === "atOrBefore" ? "posted_at <= ?" : "posted_at > ?");
+  bindings.push(at);
+  if (pattern !== null) {
+    conditions.push(BODY_MATCHES);
+    bindings.push(pattern);
+  }
+  const order = side === "atOrBefore" ? "DESC" : "ASC";
+  return {
+    query: `SELECT ${MEMO_COLUMNS} FROM memos
+       WHERE ${conditions.join(" AND ")}
+       ORDER BY posted_at ${order}, id ${order}
+       LIMIT 1`,
+    bindings,
+  };
+}
+
 /**
  * `memos` + `memo_revisions` — the memo aggregate, and the search
  * projection that is maintained with it.
@@ -242,25 +312,15 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     pattern: string | null,
     limit: number,
   ): { rows: MemoRow[]; hasMore: boolean } {
-    const conditions = ["status = 'active'"];
-    const bindings: SqlStorageValue[] = [];
-    if (position !== null) {
-      conditions.push(`(posted_at, id) ${comparison} (?, ?)`);
-      bindings.push(position.postedAt, position.id);
-    }
-    if (pattern !== null) {
-      conditions.push("body LIKE ? ESCAPE '\\'");
-      bindings.push(pattern);
-    }
+    const statement = timelineSideStatement(
+      position,
+      comparison,
+      order,
+      pattern,
+      limit + 1,
+    );
     const rows = sql
-      .exec<MemoRow>(
-        `SELECT ${MEMO_COLUMNS} FROM memos
-         WHERE ${conditions.join(" AND ")}
-         ORDER BY posted_at ${order}, id ${order}
-         LIMIT ?`,
-        ...bindings,
-        limit + 1,
-      )
+      .exec<MemoRow>(statement.query, ...statement.bindings)
       .toArray();
     return { rows: rows.slice(0, limit), hasMore: rows.length > limit };
   }
@@ -268,26 +328,12 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
   /** The single memo closest to an instant on one side of it. */
   function readNearest(
     at: number,
-    side: "atOrAfter" | "before",
+    side: "atOrBefore" | "after",
     pattern: string | null,
   ): MemoRow | undefined {
-    const conditions = ["status = 'active'"];
-    const bindings: SqlStorageValue[] = [];
-    conditions.push(side === "atOrAfter" ? "posted_at >= ?" : "posted_at < ?");
-    bindings.push(at);
-    if (pattern !== null) {
-      conditions.push("body LIKE ? ESCAPE '\\'");
-      bindings.push(pattern);
-    }
-    const order = side === "atOrAfter" ? "ASC" : "DESC";
+    const statement = timelineNearestStatement(at, side, pattern);
     return sql
-      .exec<MemoRow>(
-        `SELECT ${MEMO_COLUMNS} FROM memos
-         WHERE ${conditions.join(" AND ")}
-         ORDER BY posted_at ${order}, id ${order}
-         LIMIT 1`,
-        ...bindings,
-      )
+      .exec<MemoRow>(statement.query, ...statement.bindings)
       .toArray()[0];
   }
 
@@ -297,29 +343,40 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     pattern: string | null,
   ): MemoRow | null {
     if (anchor.kind === "memo") {
+      const conditions = ["id = ?", "status = 'active'"];
+      const bindings: SqlStorageValue[] = [anchor.memoId];
+      if (pattern !== null) {
+        conditions.push(BODY_MATCHES);
+        bindings.push(pattern);
+      }
       return (
         sql
           .exec<MemoRow>(
-            `SELECT ${MEMO_COLUMNS} FROM memos WHERE id = ? AND status = 'active'`,
-            anchor.memoId,
+            `SELECT ${MEMO_COLUMNS} FROM memos WHERE ${conditions.join(" AND ")}`,
+            ...bindings,
           )
           .toArray()[0] ?? null
       );
     }
 
-    // The nearest memo in time on either side, preferring the newer one
-    // when they are equidistant. A date holding no memo of its own is
-    // therefore not an empty answer but the closest position to it, and a
-    // date outside the timeline altogether lands on the nearest end —
-    // which is what makes a jump always land somewhere.
+    // Two stages, because the day is the rule and the nearest memo is only
+    // its fallback. The caller sends the last instant of the chosen day,
+    // so the 24 hours ending at the anchor *are* that day, and the newest
+    // memo inside them is the head of the day's group in a descending
+    // timeline. Only when that window holds nothing does the nearest memo
+    // on either side answer — preferring the newer one when they are
+    // equidistant — which is what makes a jump always land somewhere.
     const at = anchor.date.getTime();
-    const atOrAfter = readNearest(at, "atOrAfter", pattern);
-    const before = readNearest(at, "before", pattern);
-    if (atOrAfter === undefined) return before ?? null;
-    if (before === undefined) return atOrAfter;
-    return atOrAfter.posted_at - at <= at - before.posted_at
-      ? atOrAfter
-      : before;
+    const atOrBefore = readNearest(at, "atOrBefore", pattern);
+    if (atOrBefore !== undefined && at - atOrBefore.posted_at < DAY_MS) {
+      return atOrBefore;
+    }
+    const after = readNearest(at, "after", pattern);
+    if (after === undefined) return atOrBefore ?? null;
+    if (atOrBefore === undefined) return after;
+    return after.posted_at - at <= at - atOrBefore.posted_at
+      ? after
+      : atOrBefore;
   }
 
   return {

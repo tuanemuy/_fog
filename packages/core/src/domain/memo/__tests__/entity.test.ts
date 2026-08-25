@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isBusinessRuleError, isRehydrationError } from "../../error";
 import { Actor, UserId } from "../../identity/valueObject";
-import { Memo } from "../entity";
+import { Memo, MemoRevision } from "../entity";
 import { MemoErrorCode } from "../errorCode";
 
 const USER_ID = "user-1";
@@ -205,6 +205,33 @@ describe("Memo.reconstruct", () => {
   ])("wraps %s in a RehydrationError", (_label, patch) => {
     try {
       Memo.reconstruct({ ...ROW, ...patch });
+    } catch (error) {
+      expect(isRehydrationError(error)).toBe(true);
+      return;
+    }
+    throw new Error("expected rehydration to reject");
+  });
+});
+
+describe("MemoRevision.reconstruct", () => {
+  const ROW = {
+    memoId: "memo-1",
+    revisionNumber: 1,
+    actor: ACTOR,
+    body: "本文",
+    createdAt: NOW,
+  } as const;
+
+  it("rebuilds a stored revision", () => {
+    expect(MemoRevision.reconstruct(ROW)).toEqual(ROW);
+  });
+
+  it.each([
+    ["an empty body", { body: "" }],
+    ["a revision number of zero", { revisionNumber: 0 }],
+  ])("wraps %s in a RehydrationError", (_label, patch) => {
+    try {
+      MemoRevision.reconstruct({ ...ROW, ...patch });
     } catch (error) {
       expect(isRehydrationError(error)).toBe(true);
       return;

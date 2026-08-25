@@ -55,8 +55,6 @@ export const MemoBody = {
 
   /** Decides "unchanged" for `edit` / `rollback`, so it compares in full. */
   equals: (a: MemoBody, b: MemoBody): boolean => a === b,
-
-  maxLength: BODY_MAX_LENGTH,
 };
 
 export type RevisionNumber = number & { readonly [revisionNumberBrand]: true };

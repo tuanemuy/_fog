@@ -1,4 +1,5 @@
 import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
+import { MemoErrorCode } from "@repo/core/domain/memo/errorCode";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   displayError,
@@ -134,6 +135,24 @@ describe("renderErrorMessage", () => {
         message: "Password must be between 8 and 128 characters",
       },
       "パスワードは8文字以上128文字以下で入力してください",
+    ],
+    [
+      "an over-long memo body",
+      {
+        kind: "business",
+        code: MemoErrorCode.BodyTooLong,
+        message: "Memo body exceeds maximum length (10000)",
+      },
+      "メモは10,000文字以内で入力してください",
+    ],
+    [
+      "a blank memo body",
+      {
+        kind: "business",
+        code: MemoErrorCode.EmptyBody,
+        message: "Memo body cannot be empty",
+      },
+      "メモを入力してください",
     ],
     [
       "an already-registered address",

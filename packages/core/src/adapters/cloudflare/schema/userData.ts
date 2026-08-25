@@ -270,6 +270,12 @@ export const USER_DATA_MIGRATION_PLAN: MigrationPlan<UserDataMigrationJobKind> =
  * because the roster is compared against what the object actually holds,
  * and a roster that quietly omitted them would have to be maintained
  * alongside a filter that hid them.
+ *
+ * **For comparing against observation only — never iterate it to issue DDL
+ * or DML.** Dropping, emptying or exporting the four SQLite owns corrupts
+ * the index without raising anything. A path that has to walk the tables
+ * (recovery, export) needs a roster of its own that names what it may
+ * touch.
  */
 export const USER_DATA_TABLES = [
   "_meta",

@@ -90,10 +90,16 @@ export interface MemoRepository {
    * The page around an anchor, plus a cursor for each direction.
    *
    * `kind: "date"` seeks the head of that day, or — when the day holds no
-   * memo — the nearest memo on either side. `kind: "memo"` seeks the given
-   * memo and includes it in `items`. An absent or trashed anchor is an
-   * empty result, not an error: how that reads on screen is the usecase's
-   * to decide.
+   * memo — the nearest memo on either side. **A `date` names the day it
+   * ends**: the anchor is an instant, and the day is the 24 hours up to
+   * and including it, which is what keeps the timezone on the caller's
+   * side. `kind: "memo"` seeks the given memo and includes it in `items`.
+   *
+   * `keyword` filters the anchor as well as its surroundings, so an
+   * anchor the filter excludes is an anchor that resolves to nothing. An
+   * anchor that resolves to nothing — absent, trashed, filtered out, or a
+   * date with no memo anywhere — is an empty result, not an error: how
+   * that reads on screen is the usecase's to decide.
    */
   findTimelineAround(
     anchor: TimelineAnchor,

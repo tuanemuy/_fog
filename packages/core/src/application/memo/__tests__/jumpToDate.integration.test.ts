@@ -28,6 +28,11 @@ function dayOf(index: number): Date {
   return new Date(BASE + index * DAY);
 }
 
+/** The last instant of a day — what the screen sends for a chosen date. */
+function endOfDay(index: number): Date {
+  return new Date(BASE + (index + 1) * DAY - 1);
+}
+
 function idsOf(result: { items: readonly { id: string }[] }): string[] {
   return result.items.map((item) => item.id);
 }
@@ -71,20 +76,82 @@ describe("jumpToDate (integration)", () => {
     expect(idsOf(older)).toEqual([ids[6], ids[7], ids[8]]);
   });
 
-  it.each([
-    ["a day with no memo of its own", 0.5, "TC-jumpToDate-003"],
-    ["a date before every memo", -5, "TC-jumpToDate-004"],
-    ["a date after every memo", 20, "TC-jumpToDate-005"],
-  ])("lands on the nearest memo for %s (%s)", async (_label, offset) => {
+  // `limit: 1` degenerates to the anchor alone, so `items` names the memo
+  // the jump landed on and nothing else. Asserting a non-empty page would
+  // stay green for an implementation that always answers with the newest
+  // memo, which is the whole of what these three rules rule out.
+  it("prefers the chosen day over a nearer memo outside it (TC-jumpToDate-003)", async () => {
     const { container, userId } = await withAccount();
-    await seedTimeline(userId, series(5));
+    // 30 minutes past midnight is nearer to the end of day 0 than 08:00
+    // that morning is, and still belongs to the next day.
+    const ids = await seedTimeline(userId, [
+      { body: "その日の朝", postedAt: new Date(BASE + 8 * 3_600_000) },
+      { body: "翌日の未明", postedAt: new Date(BASE + DAY + 1_800_000) },
+    ]);
 
     const page = await jumpToDate({
       container,
-      input: { userId, date: new Date(BASE + offset * DAY), limit: 3 },
+      input: { userId, date: endOfDay(0), limit: 1 },
     });
 
-    expect(page.items.length).toBeGreaterThan(0);
+    expect(idsOf(page)).toEqual([ids[1]]);
+  });
+
+  it("falls back to the nearest memo when the day holds none (TC-jumpToDate-003)", async () => {
+    const { container, userId } = await withAccount();
+    // Days 2 and 3 hold nothing, so day 4 is a day and a millisecond
+    // ahead while day 1 is two days and a millisecond behind.
+    const ids = await seedTimeline(userId, [
+      { body: "本文-0", postedAt: dayOf(0) },
+      { body: "本文-1", postedAt: dayOf(1) },
+      { body: "本文-4", postedAt: dayOf(4) },
+    ]);
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: endOfDay(2), limit: 1 },
+    });
+
+    expect(idsOf(page)).toEqual([ids[0]]);
+  });
+
+  it("takes the newer memo when both sides are equally far (TC-jumpToDate-003)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, [
+      { body: "古い側", postedAt: dayOf(0) },
+      { body: "新しい側", postedAt: dayOf(4) },
+    ]);
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: dayOf(2), limit: 1 },
+    });
+
+    expect(idsOf(page)).toEqual([ids[0]]);
+  });
+
+  it("lands on the oldest memo for a date before every one (TC-jumpToDate-004)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(5));
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: endOfDay(-5), limit: 1 },
+    });
+
+    expect(idsOf(page)).toEqual([ids[4]]);
+  });
+
+  it("lands on the newest memo for a date after every one (TC-jumpToDate-005)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(5));
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: endOfDay(20), limit: 1 },
+    });
+
+    expect(idsOf(page)).toEqual([ids[0]]);
   });
 
   it("answers an empty timeline with nothing rather than an error (TC-jumpToDate-006)", async () => {

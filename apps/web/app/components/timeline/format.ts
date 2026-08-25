@@ -1,5 +1,15 @@
+import type { TimelineItemView } from "@repo/core/application/memo/view";
+import type { TimelineView } from "@/components/timeline/schema";
+import type { TimelineSeed } from "@/components/timeline/types";
+
 /**
- * How the timeline renders instants.
+ * How the timeline renders instants, and how a page of memos is shaped
+ * into the list the screen draws.
+ *
+ * Everything here is a pure function of its arguments, which is what lets
+ * the island stay a rendering of them: grouping, the landing point of a
+ * jump, the re-base after a refetch and the choice between the screen's
+ * states are all decided in this file and tested without a DOM.
  *
  * **The zone is fixed rather than the viewer's.** These strings are
  * produced twice — once while the server renders the island, once when the
@@ -70,10 +80,14 @@ export function toDateInputValue(at: Date): string {
 /**
  * The instant a picked day jumps to: the **end** of it.
  *
- * The timeline reads newest first, so landing on the last moment of the
- * chosen day puts the top of that day's group at the top of the page.
- * Seeking to its first moment would land on the day's oldest memo and put
- * the rest of it off-screen above.
+ * The repository anchors on the memo nearest this instant, so asking for
+ * the day's last moment is what makes the chosen day itself — rather than
+ * the day after it — the nearest thing when both are candidates. It does
+ * **not** decide where the page opens: `findTimelineAround` spends half
+ * its budget on the newer side of the anchor, so the top of the returned
+ * page is roughly half a page newer than the day that was picked. Landing
+ * on the day is the screen's job, and `dayJumpAnchor` below is where it
+ * happens.
  */
 export function endOfDay(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -82,4 +96,163 @@ export function endOfDay(value: string): Date | null {
   // `+09:00` is the display zone's offset, which Japan holds all year.
   const at = new Date(`${year}-${month}-${day}T23:59:59.999+09:00`);
   return Number.isNaN(at.getTime()) ? null : at;
+}
+
+export type DayGroup = Readonly<{
+  key: string;
+  label: string;
+  sub: string | null;
+  items: readonly TimelineItemView[];
+}>;
+
+/**
+ * Splits the list into day headings.
+ *
+ * Grouping is a way of drawing the timeline and nothing the domain knows
+ * about, which is why it happens here and not behind the usecase: a page
+ * boundary falling inside a day must not turn into two headings for one
+ * day, and only the side holding the whole rendered list can see that.
+ */
+export function groupByDay(
+  items: readonly TimelineItemView[],
+  now: Date,
+): DayGroup[] {
+  const groups: DayGroup[] = [];
+  for (const item of items) {
+    const key = dayKey(item.postedAt);
+    const last = groups[groups.length - 1];
+    if (last !== undefined && last.key === key) {
+      groups[groups.length - 1] = { ...last, items: [...last.items, item] };
+      continue;
+    }
+    groups.push({
+      key,
+      label: dayLabel(item.postedAt),
+      sub: relativeDayLabel(item.postedAt, now),
+      items: [item],
+    });
+  }
+  return groups;
+}
+
+/** The element id a day heading is rendered with. */
+export function dayElementId(key: string): string {
+  return `day-${key}`;
+}
+
+/** The element id one memo is rendered with. */
+export function memoElementId(id: string): string {
+  return `memo-${id}`;
+}
+
+/**
+ * Where a jump to `day` has to scroll for the jump to be observable.
+ *
+ * The page the repository returns is centred on its anchor, so the day
+ * that was picked sits about half a page down from the top; without this
+ * the reader arrives at memos *newer* than the day they asked for and has
+ * to find it by hand. When the page contains the day, its heading is the
+ * landing point. When it does not — the day holds no memos at all — the
+ * nearest memo is, on the same "nearest instant, newer side on a tie"
+ * rule the repository anchors with, so the two agree on what "closest"
+ * means.
+ */
+export function dayJumpAnchor(
+  items: readonly TimelineItemView[],
+  day: string,
+): string | null {
+  const target = endOfDay(day);
+  if (target === null) return null;
+  let nearest: TimelineItemView | null = null;
+  let nearestDistance = Number.POSITIVE_INFINITY;
+  for (const item of items) {
+    if (dayKey(item.postedAt) === day) return dayElementId(day);
+    const distance = Math.abs(item.postedAt.getTime() - target.getTime());
+    // Items run newest first and the comparison is strict, so the newer
+    // of two equidistant memos is the one that stays.
+    if (distance < nearestDistance) {
+      nearest = item;
+      nearestDistance = distance;
+    }
+  }
+  return nearest === null ? null : memoElementId(nearest.id);
+}
+
+/**
+ * Timeline order: newest first, ties broken by descending id.
+ *
+ * This is the order the repository's cursor walks — `(posted_at, id) <
+ * (?, ?)` — so a merge done with it produces a list a cursor can still
+ * continue.
+ */
+function compareTimelineOrder(a: TimelineItemView, b: TimelineItemView) {
+  const byInstant = b.postedAt.getTime() - a.postedAt.getTime();
+  if (byInstant !== 0) return byInstant;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? 1 : -1;
+}
+
+/**
+ * Folds a freshly read seed back into the pages already on screen.
+ *
+ * A refetch of the *same* list (the `router.invalidate()` after a post)
+ * hands back a page of the same size shifted by whatever was added, so
+ * keeping only the new seed would drop the memos it pushed off its own
+ * tail — one per memo added, and every page read after it. Keeping only
+ * the old list would drop the memo just written. Both are kept, and the
+ * ids that appear in each are the ones that de-duplicate them.
+ */
+export function mergeTimelineItems(
+  seedItems: readonly TimelineItemView[],
+  previous: readonly TimelineItemView[],
+): readonly TimelineItemView[] {
+  const inSeed = new Set(seedItems.map((item) => item.id));
+  const kept = previous.filter((item) => !inSeed.has(item.id));
+  if (kept.length === 0) return seedItems;
+  return [...seedItems, ...kept].sort(compareTimelineOrder);
+}
+
+/**
+ * Which of the screen's three list states P-04 is in.
+ *
+ * The distinction that matters is between "you have written nothing" and
+ * "nothing here matches", and a positioned arrival that fell back to the
+ * plain timeline is in the first of those however it was reached — the
+ * `memoId` still in the URL no longer narrows anything.
+ */
+export function selectTimelineBody(
+  itemCount: number,
+  view: TimelineView,
+  targetState: TimelineSeed["targetState"],
+): "list" | "empty" | "noMatch" {
+  if (itemCount > 0) return "list";
+  if (targetState === "trashed" || targetState === "notFound") return "empty";
+  switch (view.mode) {
+    case "memo":
+      return "empty";
+    case "date":
+      return "noMatch";
+    default:
+      return view.keyword === null ? "empty" : "noMatch";
+  }
+}
+
+/**
+ * What a positioned arrival has to be told, if anything.
+ *
+ * Both sentences promise the plain timeline, which is why the caller owes
+ * one: they are only true because the read was made again without the
+ * memo that could not be shown.
+ */
+export function timelineNotice(
+  targetState: TimelineSeed["targetState"],
+): string | null {
+  switch (targetState) {
+    case "trashed":
+      return "指定されたメモはゴミ箱にあります。通常のタイムラインを表示しています。";
+    case "notFound":
+      return "指定されたメモは見つかりませんでした。通常のタイムラインを表示しています。";
+    default:
+      return null;
+  }
 }

@@ -1,4 +1,5 @@
 import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
+import { MemoErrorCode } from "@repo/core/domain/memo/errorCode";
 import {
   extractSerializedError,
   type SerializedError,
@@ -29,6 +30,10 @@ function renderBusinessMessage(code: string | null): string | null {
       return "パスワードは8文字以上128文字以下で入力してください";
     case IdentityErrorCode.InvalidEmail:
       return "メールアドレスの形式が正しくありません";
+    case MemoErrorCode.BodyTooLong:
+      return "メモは10,000文字以内で入力してください";
+    case MemoErrorCode.EmptyBody:
+      return "メモを入力してください";
     default:
       return null;
   }

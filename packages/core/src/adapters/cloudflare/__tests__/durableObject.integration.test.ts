@@ -806,10 +806,15 @@ describe("the RPC envelope's failure projection", () => {
   });
 });
 
-// `dateMs` is the one memo RPC input that is not a value object, so
-// nothing downstream rebuilds it. An unusable instant binds as `NULL` and
-// answers with an empty page rather than raising, which is why the refusal
-// is measured at the entry.
+// What decides where a memo RPC input is measured is not whether it is a
+// value object — `limit`, `keyword` and `direction` are not either — but
+// whether a bad value raises. `dateMs` is the one that does not: an
+// unusable instant becomes an invalid `Date`, binds as `NULL` and answers
+// with an empty page, so only a check at the entry separates it from a
+// date nothing was written on. `limit` always reaches `ValidationError`,
+// so the repository is deep enough for it, except in
+// `readTimelineAroundMemo`, where an absent or trashed target returns
+// before the repository sees it and the check moves to the entry.
 describe("the date jump's RPC entry", () => {
   it.each([
     ["NaN", Number.NaN],

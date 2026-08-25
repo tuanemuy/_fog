@@ -168,6 +168,28 @@ describe("jumpToDate (integration)", () => {
     expect(idsOf(page)).toEqual([ids[0]]);
   });
 
+  // The tightest tie there is, and the one that says which edge the older
+  // side is measured from: the day is `(at - 24h, at]`, so a memo at
+  // `at - 24h` is one millisecond before the day begins exactly as a memo
+  // at `at + 1` is one millisecond after it ends. Measuring the older side
+  // from the excluded edge instead scores it zero and hands the tie to the
+  // older memo, which is the rule read backwards.
+  it("takes the newer memo when each is a millisecond outside the day (TC-jumpToDate-003)", async () => {
+    const { container, userId } = await withAccount();
+    const at = endOfDay(2);
+    const ids = await seedTimeline(userId, [
+      { body: "古い側", postedAt: new Date(at.getTime() - DAY) },
+      { body: "新しい側", postedAt: new Date(at.getTime() + 1) },
+    ]);
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: at, limit: 1 },
+    });
+
+    expect(idsOf(page)).toEqual([ids[0]]);
+  });
+
   // The window the day rule reads is `(at - 24h, at]`, so the chosen
   // day's first instant is inside it and the previous day's last instant
   // belongs to the day before. The memo a millisecond past the day is
@@ -342,8 +364,10 @@ describe("jumpToDate (integration)", () => {
     ["below the lower bound", 0],
     ["above the upper bound", 101],
   ])("refuses a page size %s (TC-jumpToDate-014)", async (_label, limit) => {
+    // Thrown at on an empty timeline, where no anchor resolves: the check
+    // has to precede that early return, or a date jump asked for a page
+    // size nobody may ask for would answer with a page instead.
     const { container, userId } = await withAccount();
-    await seedTimeline(userId, series(2));
 
     const error = await capture(() =>
       jumpToDate({ container, input: { userId, date: dayOf(1), limit } }),

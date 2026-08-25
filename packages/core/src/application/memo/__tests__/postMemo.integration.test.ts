@@ -6,6 +6,7 @@ import { postMemo } from "../postMemo";
 import {
   capture,
   countRowsOf,
+  indexedRowids,
   inUserDataStorage,
   searchIndexHits,
   withAccount,
@@ -172,6 +173,11 @@ describe("postMemo (integration)", () => {
    * index entry — both already written by the time the revision fails —
    * are gone again afterwards. Removing `memos` instead would fail on the
    * first statement and prove nothing about the rollback.
+   *
+   * The index is asked on its own rather than through `search_entries`:
+   * the failure worth catching is the one where only the `search_fts`
+   * write escapes the transaction, and a join would answer `[]` for that
+   * too, since the entry it needs is exactly what rolled back.
    */
   it("rolls the memo, the revision and the index entry back together", async () => {
     const { container, userId } = await withAccount();
@@ -190,6 +196,6 @@ describe("postMemo (integration)", () => {
     expect(isSystemError(error) && error.code).toBe("DATABASE_ERROR");
     await expect(countRowsOf(userId, "memos")).resolves.toBe(0);
     await expect(countRowsOf(userId, "search_entries")).resolves.toBe(0);
-    await expect(searchIndexHits(userId, "巻き戻る")).resolves.toEqual([]);
+    await expect(indexedRowids(userId, "巻き戻る")).resolves.toEqual([]);
   });
 });

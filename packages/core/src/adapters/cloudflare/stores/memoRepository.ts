@@ -190,8 +190,14 @@ export type MemoStatement = Readonly<{
  * Built out here rather than inline so the test that pins the query plan
  * measures the statement this module issues instead of a copy of it. The
  * plan is what the whole shape rests on: `status = 'active'` is spelled
- * as a literal to match `memos_timeline_idx`'s partial predicate, and the
- * row-value comparison is what lets one seek serve both directions.
+ * as a literal so the statement reads the same as `memos_timeline_idx`'s
+ * partial predicate, and the row-value comparison is what lets one seek
+ * serve both directions.
+ *
+ * Limit: the literal is not what makes the partial index apply — spelling
+ * the same term as a bound parameter was measured to match it too. Only
+ * the predicate itself is load-bearing, and nothing here pins the bound
+ * form, so treat the literal as legibility rather than as a requirement.
  */
 export function timelineSideStatement(
   position: CursorPosition | null,
@@ -368,7 +374,11 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     // of the window it lies beyond rather than from the anchor: measuring
     // both from the anchor would charge the older side the day's own 24
     // hours, so an adjacent day on each side would always resolve to the
-    // newer one. Equidistant still goes to the newer one.
+    // newer one. The window is half-open — `at` is inside it and
+    // `windowStart` is not — so the older side is measured from
+    // `windowStart + 1`, the first instant that is still the day; taking
+    // `windowStart` itself would make every older distance one short and
+    // leave the tie below unreachable. Equidistant goes to the newer one.
     const at = anchor.date.getTime();
     const windowStart = at - DAY_MS;
     const atOrBefore = readNearest(at, "atOrBefore", pattern);
@@ -378,7 +388,7 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     const after = readNearest(at, "after", pattern);
     if (after === undefined) return atOrBefore ?? null;
     if (atOrBefore === undefined) return after;
-    return after.posted_at - at <= windowStart - atOrBefore.posted_at
+    return after.posted_at - at <= windowStart + 1 - atOrBefore.posted_at
       ? after
       : atOrBefore;
   }
@@ -522,6 +532,12 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
      * context*, and a page that starts at it would put it against the top
      * edge. `limit: 1` degenerates to the anchor alone, which is the
      * boundary the contract names.
+     *
+     * Limit: the split is fixed, so an anchor with fewer memos on one
+     * side than that side's share does **not** hand the remainder to the
+     * other — the page comes back short. An anchor on the newest memo of
+     * a longer timeline fills about half of `limit`. The contract promises
+     * at most `limit` items, not exactly that many.
      *
      * An anchor that resolves to nothing — an absent or trashed memo, a
      * date with no memo anywhere, a keyword nothing matches — is an empty

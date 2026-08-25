@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  postMemoSchema,
   timelineViewKey,
   toTimelineView,
   viewDate,
@@ -54,6 +55,18 @@ describe("toTimelineView", () => {
     expect(view).toEqual({ mode: "memo", memoId: "m1" });
     expect(viewKeyword(view)).toBeNull();
     expect(viewDate(view)).toBeNull();
+  });
+});
+
+// The body limit is the domain's, counted in code points; the schema counts
+// UTF-16 code units, so an over-long body must still get past it to be
+// answered as a BusinessRuleError rather than a transport failure.
+describe("postMemoSchema", () => {
+  it("lets a body one code point over the domain limit through", () => {
+    const body = "😀".repeat(10_001);
+    expect([...body]).toHaveLength(10_001);
+    expect(body.length).toBe(20_002);
+    expect(postMemoSchema.safeParse({ body }).success).toBe(true);
   });
 });
 

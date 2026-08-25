@@ -122,6 +122,19 @@ describe("dayJumpAnchor", () => {
     expect(dayJumpAnchor(items, "2026-07-22")).toBe("memo-after");
   });
 
+  // The day is half-open: its last instant belongs to it and the instant a
+  // day before that does not, so a memo sitting on that lower edge is one
+  // millisecond outside — the same distance as one at the anchor plus a
+  // millisecond, and the tie goes to the newer side.
+  it("takes the newer memo when each is a millisecond outside the day", () => {
+    const items = [
+      item("after", "2026-07-22T15:00:00.000Z"),
+      item("before", "2026-07-21T14:59:59.999Z"),
+    ];
+
+    expect(dayJumpAnchor(items, "2026-07-22")).toBe("memo-after");
+  });
+
   // Measured from the last instant of the day instead, the older memo
   // would carry the day's own 24 hours and lose to anything within a day
   // on the other side — which is not what the repository does.

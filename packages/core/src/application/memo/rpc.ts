@@ -62,10 +62,10 @@ export type JumpToDateRpcInput = Readonly<{
    * zone (23:59:59.999), not its start.
    *
    * The anchor rule looks back 24 hours from this instant, so the end of
-   * the day is what makes that window the day itself (ADR-006); the start
-   * of the day silently anchors on the day before. The far side refuses a
-   * value that is not a usable instant, but no check can tell the two ends
-   * of a day apart.
+   * the day is what makes that window the day itself (`.thread/2/adr.md`
+   * ADR-006); the start of the day silently anchors on the day before.
+   * The far side refuses a value that is not a usable instant, but no
+   * check can tell the two ends of a day apart.
    */
   dateMs: number;
   limit: number;

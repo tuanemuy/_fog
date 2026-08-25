@@ -73,3 +73,31 @@ R2: 新規 22 / fix 17 / fix-editorial 4 / wont-fix 0 / defer 1 / 継承 0（方
 fix内訳: domain 2 / usecase 2 / infrastructure 3 / frontend 10
 
 （R1 台帳の27 Key と完全一致するものは0件。`resolveAnchor` / `jumpTo` / `schema.ts` は同ファイル・同シンボルだが問題カテゴリが別のため新規審議）
+
+## R3 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `stores/memoRepository.ts:resolveAnchor + timeline/format.ts:dayJumpAnchor/半開窓下端の1msオフバイワン` | R3 | fix | 窓は `(at-DAY_MS, at]` で下端は窓の外なのに古い側を `windowStart - posted_at` で測るため真の距離より 1ms 小さく、「等距離なら新しい側」が到達不能。R2 Key（古い側が DAY_MS 丸ごと負担）は修正済みで別欠陥 | 0 |
+| `timeline/schema.ts:MEMO_BODY_MAX_LENGTH/validation-boundary` | R3 | fix | `z.string().max()` は UTF-16 単位、ドメインはコードポイント。非 BMP の 10,001 CP が transport で倒れ BusinessRuleError に届かない | 0 |
+| `stores/memoRepository.ts:findTimelineAround/端アンカーの予算配分` | R3 | fix | 固定配分は spec 違反ではない（TC は件数を要求しない）ので挙動は変えず、JSDoc に Limit を併記＋件数テスト1件（CLAUDE.md「限界を併記 or テスト」） | 0 |
+| `__tests__/jumpToDate.integration.test.ts:TC-014/limit検査順の未固定` | R3 | fix | seed 付きのため `assertTimelineLimit` が早期 return より後ろへ動いても緑。showMemoInTimeline / getTimeline は塞いでおり jumpToDate だけ非対称 | 0 |
+| `application/memo/jumpToDate.ts + rpc.ts:ADR参照/doc-reference` | R3 | fix-editorial | `spec/adr/006-memo-fulltext-update.md` が実在し番号衝突。既存作法（`.thread/N/adr.md ADR-0XX`）へ揃える | 0 |
+| `search/projection.ts:module-JSDoc/docs-accuracy` | R3 | fix-editorial | sqlite3 で実測: 本体行が旧値なら通常 DELETE でも索引は正しく消える（本体行を先に消した場合のみ孤児）。無条件断定は誤り。**spec/database/index.md の同文言は Issue #89 へ defer** | 0 |
+| `application/memo/__tests__/helpers.ts:searchIndexHits/test-effectiveness` | R3 | fix | join probe は孤児 FTS 項目を構造的に隠す。JSDoc も同 PR 内の記述と正反対。search_fts 書き込みだけが外へ出る分割リグレッションを検出できない | 0 |
+| `stores/memoRepository.ts:timelineSideStatement/docs-accuracy` | R3 | fix-editorial | 「literal は部分索引の述語に合わせるため」の断定を、同 PR のテストコメントの実測（バインドでも当たった）が否定している | 0 |
+| `docs/runtime_cloudflare.md:365/docs-staleness` | R3 | fix-editorial | 「EXPLAIN QUERY PLAN テストは2本」の閉じた列挙が本 PR の3本目追加で陳腐化 | 0 |
+| `__tests__/durableObject.integration.test.ts:809-812/docs-accuracy` | R3 | fix-editorial | 「dateMs が唯一の非 VO 入力」は誤り（limit / keyword / direction も非 VO）。理由を「静かに空ページへ倒れるか否か」へ言い換える | 0 |
+| `MemoEntry/index.tsx:38/memoElementId の二重定義` | R3 | fix | 要素 id を `memoElementId()` を通さず自前テンプレートで生成。日付見出しは `dayElementId` を通しており片肺。壊れても例外は上がらずスクロールだけ黙って止まる | 0 |
+| `TimelineBoard/index.tsx:677/スペーサー高さの非追従` | R3 | fix | コンポーザーは fixed ＋ max-h-[30vh] まで伸びるのにスペーサーは h-[130px] 固定。長い下書き中は最後のメモが隠れスクロールでも出せない | 0 |
+| `TimelineBoard/index.tsx:518-530/keyword入力の再マウント` | R3 | fix | 同ファイルの `DateField` が JSDoc で逆の作法を明記済み。同一ファイル内に相反する2作法が並ぶ | 0 |
+| `TimelineBoard/index.tsx:rebaseList/appendPage/テスト欠落` | R3 | fix | カーソル生存と重複除去という「穴・重複が生まれる箇所そのもの」が島内の非 export でテスト0件 | 0 |
+| `routes/_app/index.tsx:31-35/staleTime の DEV 分岐` | R3 | fix-editorial | 挙動は正しい（`__root.tsx` と `docs/frontend_implementation_example.md` の家の作法）。欠けているのはコメントに理由が無い点のみ | 0 |
+| `TimelineBoard/index.tsx:draft/再レンダー範囲` | R3 | fix（継承） | **R1 台帳と Key 完全一致**。R1 の fix（MemoEntry の memo 化・groups の useMemo）で決着済みにつき再審議しない | 1 |
+
+R3: 新規 15 / fix 9 / fix-editorial 6 / wont-fix 0 / defer 0 / 継承 1（方針フェーズ: 実施）
+
+fix内訳: domain 2 / usecase 2 / infrastructure 3 / frontend 8
+
+補足: `spec/database/index.md` の FTS5 記述の誤り（W-006 の spec 側）は **Issue #89 へコメントで合流**（同じ「spec が実装・実測に追いついていない」テーマのため新規起票せず束ねた）。
+また R3 修正後に残っていた「フロント側 `dayJumpAnchor` の真の等距離ケースが未固定」を追加委譲で埋めた（`listShape.test.ts` に1件。`+1` 無しの実装で赤になることを確認済み）。

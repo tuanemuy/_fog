@@ -9,8 +9,13 @@ import { z } from "zod";
  * failure and give the same input two different answers the moment the
  * two copies drifted. The ceiling below only keeps a multi-megabyte body
  * away from the Durable Object.
+ *
+ * It is set past twice the domain's 10,000 code points because `.max()`
+ * counts UTF-16 code units, where one non-BMP code point costs two: only a
+ * ceiling above 20,002 units lets a 10,001-code-point emoji body reach
+ * `MemoBody` and fail there as a `BusinessRuleError`.
  */
-export const MEMO_BODY_MAX_LENGTH = 20_000;
+export const MEMO_BODY_MAX_LENGTH = 40_000;
 
 /** Matches the repository's page-size contract, which refuses the rest. */
 const limitField = z.number().int().min(1).max(100);

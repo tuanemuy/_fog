@@ -12,13 +12,21 @@
  *   VALUES('delete', <old rowid>, <old title>, <old body>);
  * ```
  *
- * `DELETE FROM search_fts WHERE rowid = ?` is accepted by SQLite, raises
- * nothing, and leaves the index quietly wrong — the terms of the deleted
- * row stay behind and keep matching. **No type and no exception catches
- * that**; only a query does, which is why the tests around this module
- * assert what a search finds rather than which statements were issued.
- * Keeping the command inside this module is what bounds the number of
- * places that can get it wrong to one.
+ * What that buys is that **the order of the statements stops being
+ * load-bearing**: the old text is carried in the arguments, so the command
+ * subtracts the right terms whether it runs before or after the base row
+ * is rewritten or deleted. `DELETE FROM search_fts WHERE rowid = ?` reads
+ * the old text back from the content table instead, so it is equivalent
+ * only while that row still holds its old values; issued once the base row
+ * has moved on, it subtracts the wrong terms — or none — is still accepted
+ * by SQLite, raises nothing, and leaves the terms behind, matching against
+ * a row that no longer exists. **No type and no exception catches that**;
+ * only a query does, and once the base row is gone only a query against
+ * the index alone, since a join through `search_entries` drops exactly the
+ * orphans. That is why the tests around this module assert what a search
+ * finds rather than which statements were issued. Keeping the command
+ * inside this module is what bounds the number of places that can get it
+ * wrong to one.
  *
  * Every function here is synchronous and expects to be called **inside the
  * `transactionSync` that writes the row it describes** — the projection is

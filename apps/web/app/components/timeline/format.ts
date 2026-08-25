@@ -165,7 +165,11 @@ export function dayJumpAnchor(
   const target = endOfDay(day);
   if (target === null) return null;
   const dayEnds = target.getTime();
-  const dayOpens = dayEnds - DAY_MS;
+  // The day is `(dayEnds - 24h, dayEnds]`, so its first instant is one
+  // millisecond past the lower edge. The repository measures the older
+  // side from the same instant; taking the edge itself here would make
+  // the two disagree by a millisecond on where a jump lands.
+  const dayOpens = dayEnds - DAY_MS + 1;
   let nearest: TimelineItemView | null = null;
   let nearestDistance = Number.POSITIVE_INFINITY;
   for (const item of items) {

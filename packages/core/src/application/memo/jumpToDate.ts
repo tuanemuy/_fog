@@ -11,9 +11,9 @@ export type JumpToDateInput = {
    *
    * The anchor rule looks back 24 hours from this instant and takes the
    * newest memo in that window, so the end of the day is what makes that
-   * window the day itself (ADR-006). A caller passing the day's start
-   * silently lands on the day before, and `Date` — an instant — cannot
-   * express the difference in the type.
+   * window the day itself (`.thread/2/adr.md` ADR-006). A caller passing
+   * the day's start silently lands on the day before, and `Date` — an
+   * instant — cannot express the difference in the type.
    */
   date: Date;
   limit?: number;

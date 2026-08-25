@@ -1,6 +1,6 @@
 import type { TimelineItemView } from "@repo/core/application/memo/view";
 import { memo } from "react";
-import { timeLabel } from "@/components/timeline/format";
+import { memoElementId, timeLabel } from "@/components/timeline/format";
 import { MemoBodyText } from "@/components/timeline/memoText";
 
 /**
@@ -35,7 +35,7 @@ export const MemoEntry = memo(function MemoEntry({
 }) {
   return (
     <article
-      id={`memo-${item.id}`}
+      id={memoElementId(item.id)}
       aria-current={highlighted ? "true" : undefined}
       className={`relative py-sm transition-colors ${
         highlighted ? "-mx-md rounded-md bg-primary-lighter px-md" : ""

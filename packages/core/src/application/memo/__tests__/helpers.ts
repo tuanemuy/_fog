@@ -114,13 +114,20 @@ export async function trashMemo(userId: string, memoId: string): Promise<void> {
   });
 }
 
+function matchArgument(term: string): string {
+  return `"${term.replace(/"/g, '""')}"`;
+}
+
 /**
  * The ids the full-text index answers with for a term.
  *
  * The index is external-content, so a match is resolved back through
- * `search_entries` by rowid — which is exactly the join that breaks when
- * the delete command is written as an ordinary `DELETE`. Asking what the
- * index *finds* is the only way that failure is observable at all.
+ * `search_entries` by rowid. **Scoped to entries that are still there**:
+ * a stale term left over a surviving entry answers with its id, but the
+ * join drops every match whose `search_entries` row is gone, so an
+ * orphaned term is invisible here — it answers `[]` either way. Use
+ * {@link indexedRowids} for anything asserted after a removal or a
+ * rollback.
  *
  * The tokenizer is trigram, so a term shorter than three characters is
  * not a query it can answer.
@@ -136,10 +143,33 @@ export async function searchIndexHits(
          JOIN search_entries e ON e.rowid = f.rowid
          WHERE search_fts MATCH ?
          ORDER BY e.id`,
-        `"${term.replace(/"/g, '""')}"`,
+        matchArgument(term),
       )
       .toArray()
       .map((row) => row.id),
+  );
+}
+
+/**
+ * What the index answers for a term on its own, with no content table in
+ * the query.
+ *
+ * An external-content table resolves a rowid from the index alone, so this
+ * still answers after the base row is gone — which is the only way an
+ * orphaned term is observable at all.
+ */
+export async function indexedRowids(
+  userId: string,
+  term: string,
+): Promise<number[]> {
+  return inUserDataStorage(userId, (storage) =>
+    storage.sql
+      .exec<{ rowid: number }>(
+        "SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rowid",
+        matchArgument(term),
+      )
+      .toArray()
+      .map((row) => row.rowid),
   );
 }
 

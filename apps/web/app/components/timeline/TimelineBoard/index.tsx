@@ -19,11 +19,15 @@ import {
   endOfDay,
   groupByDay,
   memoElementId,
-  mergeTimelineItems,
   selectTimelineBody,
   timelineNotice,
   toDateInputValue,
 } from "@/components/timeline/format";
+import {
+  appendPage,
+  rebaseList,
+  seedList,
+} from "@/components/timeline/listState";
 import { MemoEntry } from "@/components/timeline/MemoEntry";
 import {
   MEMO_BODY_MAX_LENGTH,
@@ -72,75 +76,6 @@ function pendingMemo(body: string, at: Date): TimelineItemView {
 }
 
 /**
- * The list as it currently stands, together with what continues it.
- *
- * The four move as one: a cursor that did not come from the same read as
- * the items beside it either re-reads memos already on screen or skips
- * past them, so they are one state and never four.
- */
-type ListState = Readonly<{
-  key: string;
-  seed: TimelineSeed;
-  items: readonly TimelineItemView[];
-  olderCursor: string | null;
-  newerCursor: string | null;
-}>;
-
-function seedList(key: string, seed: TimelineSeed): ListState {
-  return {
-    key,
-    seed,
-    items: seed.items,
-    olderCursor: seed.olderCursor,
-    newerCursor: seed.newerCursor,
-  };
-}
-
-function idAt(
-  items: readonly TimelineItemView[],
-  index: number,
-): string | null {
-  const item = items[index];
-  return item === undefined ? null : item.id;
-}
-
-/**
- * Takes a newly arrived seed, keeping whatever of the current list still
- * belongs under it.
- *
- * A **different view** is a different list, and the pages read on the
- * client have lost their starting point in it, so they go. The **same
- * view read again** — the `router.invalidate()` after a post — is the
- * list the reader is already looking at, and dropping ten pages of it
- * back to one because a memo was added is the surprise this avoids. The
- * cursors survive with the items they continue: the seed's own take over
- * only where the seed reaches as far as the merged list does.
- */
-function rebaseList(
-  current: ListState,
-  key: string,
-  seed: TimelineSeed,
-): ListState {
-  if (current.key !== key || seed.items.length === 0) {
-    return seedList(key, seed);
-  }
-  const items = mergeTimelineItems(seed.items, current.items);
-  return {
-    key,
-    seed,
-    items,
-    olderCursor:
-      idAt(items, items.length - 1) === idAt(seed.items, seed.items.length - 1)
-        ? seed.olderCursor
-        : current.olderCursor,
-    newerCursor:
-      idAt(items, 0) === idAt(seed.items, 0)
-        ? seed.newerCursor
-        : current.newerCursor,
-  };
-}
-
-/**
  * A continuation that failed, and which end of the list asked for it.
  *
  * The direction travels with the message because the recovery is not the
@@ -157,27 +92,6 @@ type ScrollAnchor = Readonly<{
   elementId: string;
   block: ScrollLogicalPosition;
 }>;
-
-function appendPage(
-  current: ListState,
-  direction: "older" | "newer",
-  page: Readonly<{
-    items: readonly TimelineItemView[];
-    nextCursor: string | null;
-  }>,
-): ListState {
-  const known = new Set(current.items.map((item) => item.id));
-  const fresh = page.items.filter((item) => !known.has(item.id));
-  return {
-    ...current,
-    items:
-      direction === "older"
-        ? [...current.items, ...fresh]
-        : [...fresh, ...current.items],
-    olderCursor: direction === "older" ? page.nextCursor : current.olderCursor,
-    newerCursor: direction === "newer" ? page.nextCursor : current.newerCursor,
-  };
-}
 
 const FILTER_BAR =
   "flex items-center gap-sm rounded-full bg-neutral-50 px-md py-sm";
@@ -363,6 +277,8 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
 
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const formMessageRef = useRef<HTMLParagraphElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const spacerRef = useRef<HTMLDivElement>(null);
 
   // `rows={1}` is the resting shape from the mock; from there the box
   // follows what is in it, so a memo is written in the shape it is read.
@@ -374,6 +290,31 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     node.style.height = "auto";
     if (draft.length > 0) node.style.height = `${node.scrollHeight}px`;
   }, [draft]);
+
+  // The spacer at the end of the list is what the composer — fixed, and so
+  // out of flow — stands on, and it has to grow with it: under a long
+  // draft a fixed spacer leaves the last memo behind the composer with no
+  // way to bring it out, the spacer being the end of the page. The height
+  // is observed rather than derived because it answers to three things at
+  // once — the draft, `max-h-[30vh]`, and the failure drawn above the
+  // form. The inset below the composer is counted twice: once for the
+  // space it sits in, once as the same gap above it.
+  useEffect(() => {
+    const composer = composerRef.current;
+    const spacer = spacerRef.current;
+    if (composer === null || spacer === null) return;
+    const publish = () => {
+      const box = composer.getBoundingClientRect();
+      spacer.style.setProperty(
+        "--composer-clearance",
+        `${box.height + (window.innerHeight - box.bottom) * 2}px`,
+      );
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, []);
 
   // The submit button is disabled while the post is in flight, so a
   // failure drops focus to `<body>`; the banner takes it, as in LoginForm.
@@ -467,7 +408,6 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     element.scrollIntoView({ block: anchor.block, behavior: "smooth" });
   }, [anchor, seed]);
 
-  const filtering = keyword !== null;
   const positioned = view.mode !== "head";
   const notice = timelineNotice(seed.targetState);
   const listBody = selectTimelineBody(items.length, view, seed.targetState);
@@ -506,39 +446,7 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     <>
       <div className="flex flex-col gap-sm" aria-busy={changingView}>
         <search className={FILTER_BAR}>
-          <form
-            className="contents"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const field = new FormData(event.currentTarget).get("keyword");
-              applyKeyword(String(field ?? ""));
-            }}
-          >
-            <SearchIcon />
-            {/* Keyed on the URL's own value: the field is uncontrolled, so
-                without a remount the box would go on showing the keyword
-                that was just cleared. */}
-            <input
-              key={keyword ?? ""}
-              type="search"
-              name="keyword"
-              defaultValue={keyword ?? ""}
-              placeholder="タイムラインを絞り込む…"
-              aria-label="キーワードで絞り込む"
-              maxLength={200}
-              className="min-w-0 flex-1 border-none bg-transparent text-sm text-neutral-900 outline-none placeholder:text-neutral-400"
-            />
-            {filtering ? (
-              <button
-                type="button"
-                aria-label="絞り込みを解除"
-                onClick={() => applyKeyword("")}
-                className={ICON_BUTTON}
-              >
-                <CloseIcon />
-              </button>
-            ) : null}
-          </form>
+          <KeywordField value={keyword} onApply={applyKeyword} />
         </search>
 
         <div className={FILTER_BAR}>
@@ -673,10 +581,18 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
 
       <div ref={sentinelRef} aria-hidden="true" className="h-px" />
       {/* Clears the fixed composer, which is out of flow and would otherwise
-          sit on top of the last memo. */}
-      <div aria-hidden="true" className="h-[130px]" />
+          sit on top of the last memo. The measured height takes over once
+          the effect above has run; the fallback is the resting one. */}
+      <div
+        ref={spacerRef}
+        aria-hidden="true"
+        className="h-[var(--composer-clearance,130px)]"
+      />
 
-      <div className="pointer-events-none fixed inset-x-0 bottom-safe-b-xl z-10 flex flex-col items-center gap-sm px-2xl lg:left-sidebar xl:left-[calc(50vw-var(--container-max)/2+var(--sidebar-w))] xl:right-[calc(50vw-var(--container-max)/2)]">
+      <div
+        ref={composerRef}
+        className="pointer-events-none fixed inset-x-0 bottom-safe-b-xl z-10 flex flex-col items-center gap-sm px-2xl lg:left-sidebar xl:left-[calc(50vw-var(--container-max)/2+var(--sidebar-w))] xl:right-[calc(50vw-var(--container-max)/2)]"
+      >
         {/* The failure belongs to the form that is fixed to the bottom of
             the viewport, so it is drawn there: a post made sixty memos
             down would otherwise report itself at the top of the list,
@@ -740,6 +656,61 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
         </form>
       </div>
     </>
+  );
+}
+
+/**
+ * The filter box, together with the form that submits it.
+ *
+ * Controlled and re-seeded only when the URL's own keyword changes, for
+ * the same reason `DateField` is: a `key` on the URL value would remount
+ * the box on every confirmation, and the reader who was about to add a
+ * word to the filter they just applied would be typing into `<body>`.
+ */
+function KeywordField({
+  value,
+  onApply,
+}: {
+  value: string | null;
+  onApply: (value: string) => void;
+}) {
+  const [field, setField] = useState(value ?? "");
+  const [fromUrl, setFromUrl] = useState(value);
+  if (fromUrl !== value) {
+    setFromUrl(value);
+    setField(value ?? "");
+  }
+
+  return (
+    <form
+      className="contents"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onApply(field);
+      }}
+    >
+      <SearchIcon />
+      <input
+        type="search"
+        name="keyword"
+        value={field}
+        onChange={(event) => setField(event.currentTarget.value)}
+        placeholder="タイムラインを絞り込む…"
+        aria-label="キーワードで絞り込む"
+        maxLength={200}
+        className="min-w-0 flex-1 border-none bg-transparent text-sm text-neutral-900 outline-none placeholder:text-neutral-400"
+      />
+      {value !== null ? (
+        <button
+          type="button"
+          aria-label="絞り込みを解除"
+          onClick={() => onApply("")}
+          className={ICON_BUTTON}
+        >
+          <CloseIcon />
+        </button>
+      ) : null}
+    </form>
   );
 }
 

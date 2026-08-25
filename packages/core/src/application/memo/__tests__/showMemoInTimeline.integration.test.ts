@@ -68,6 +68,24 @@ describe("showMemoInTimeline (integration)", () => {
     expect(result.olderCursor).not.toBeNull();
   });
 
+  // The budget is split before either side is read, so the newer half is
+  // simply unspent here rather than handed to the older one. Pinned so
+  // that redistributing it — which would be a change to what a jump lands
+  // on, not a refactor — has to come through this expectation.
+  it("comes back short when the target is at the newest end (TC-showMemoInTimeline-002)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(10));
+    const target = required(ids[0]);
+
+    const result = await showMemoInTimeline({
+      container,
+      input: { userId, memoId: target, limit: 5 },
+    });
+
+    expect(idsOf(result)).toEqual([target, ids[1], ids[2]]);
+    expect(result.olderCursor).not.toBeNull();
+  });
+
   it("reports the oldest end with no cursor towards the past (TC-showMemoInTimeline-003)", async () => {
     const { container, userId } = await withAccount();
     const ids = await seedTimeline(userId, series(5));

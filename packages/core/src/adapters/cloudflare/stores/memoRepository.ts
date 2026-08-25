@@ -364,17 +364,21 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     // so the 24 hours ending at the anchor *are* that day, and the newest
     // memo inside them is the head of the day's group in a descending
     // timeline. Only when that window holds nothing does the nearest memo
-    // on either side answer — preferring the newer one when they are
-    // equidistant — which is what makes a jump always land somewhere.
+    // on either side answer, and each side is then measured from the edge
+    // of the window it lies beyond rather than from the anchor: measuring
+    // both from the anchor would charge the older side the day's own 24
+    // hours, so an adjacent day on each side would always resolve to the
+    // newer one. Equidistant still goes to the newer one.
     const at = anchor.date.getTime();
+    const windowStart = at - DAY_MS;
     const atOrBefore = readNearest(at, "atOrBefore", pattern);
-    if (atOrBefore !== undefined && at - atOrBefore.posted_at < DAY_MS) {
+    if (atOrBefore !== undefined && atOrBefore.posted_at > windowStart) {
       return atOrBefore;
     }
     const after = readNearest(at, "after", pattern);
     if (after === undefined) return atOrBefore ?? null;
     if (atOrBefore === undefined) return after;
-    return after.posted_at - at <= at - atOrBefore.posted_at
+    return after.posted_at - at <= windowStart - atOrBefore.posted_at
       ? after
       : atOrBefore;
   }

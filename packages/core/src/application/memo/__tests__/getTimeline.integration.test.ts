@@ -4,7 +4,7 @@ import {
 } from "@repo/core/application/errors";
 import { isBusinessRuleError } from "@repo/core/domain/error";
 import { describe, expect, it } from "vitest";
-import { getTimeline } from "../getTimeline";
+import { DEFAULT_TIMELINE_LIMIT, getTimeline } from "../getTimeline";
 import {
   capture,
   inUserDataStorage,
@@ -240,6 +240,25 @@ describe("getTimeline (integration)", () => {
       expect(page.items.length).toBe(Math.min(limit, 3));
     },
   );
+
+  // Against a fixture smaller than a page, both numbers below would hold
+  // for an implementation that capped every read at some size of its own.
+  // The timeline has to be longer than a page for either to mean the page
+  // size it names.
+  it("fills the page the caller asked for, and 50 when it asked for none (TC-getTimeline-001 / 018)", async () => {
+    const { container, userId } = await withAccount();
+    await seedTimeline(userId, series(101));
+
+    const asked = await getTimeline({
+      container,
+      input: { userId, limit: 100 },
+    });
+    const unasked = await getTimeline({ container, input: { userId } });
+
+    expect(asked.items).toHaveLength(100);
+    expect(unasked.items).toHaveLength(DEFAULT_TIMELINE_LIMIT);
+    expect(DEFAULT_TIMELINE_LIMIT).toBe(50);
+  });
 
   it.each([
     ["below the lower bound", 0],

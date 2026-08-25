@@ -16,11 +16,13 @@ import {
 import {
   dayElementId,
   dayJumpAnchor,
+  endOfDay,
   groupByDay,
   memoElementId,
   mergeTimelineItems,
   selectTimelineBody,
   timelineNotice,
+  toDateInputValue,
 } from "@/components/timeline/format";
 import { MemoEntry } from "@/components/timeline/MemoEntry";
 import {
@@ -42,6 +44,8 @@ import { loadTimelineFn, postMemoFn } from "./action";
 
 /** Marks the memo a submit is still waiting on. Never persisted. */
 const PENDING_ID_PREFIX = "pending:";
+
+const NO_PENDING: readonly TimelineItemView[] = [];
 
 type Props = {
   seed: TimelineSeed;
@@ -136,6 +140,18 @@ function rebaseList(
   };
 }
 
+/**
+ * A continuation that failed, and which end of the list asked for it.
+ *
+ * The direction travels with the message because the recovery is not the
+ * same on both ends: the retry has to re-read the side the reader asked
+ * for, and only a failure on the older side may disarm the sentinel.
+ */
+type LoadError = Readonly<{
+  direction: "older" | "newer";
+  message: string;
+}>;
+
 /** Where an arrival scrolls to, and how that element is brought into view. */
 type ScrollAnchor = Readonly<{
   elementId: string;
@@ -221,6 +237,25 @@ function CloseIcon() {
   );
 }
 
+function LoadErrorNotice({
+  error,
+  onRetry,
+}: {
+  error: LoadError;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="mt-lg flex flex-col items-center gap-sm">
+      <FormMessage>{error.message}</FormMessage>
+      <button type="button" onClick={onRetry} className={TEXT_ACTION}>
+        {error.direction === "older"
+          ? "もう一度読み込む"
+          : "新しいメモをもう一度読み込む"}
+      </button>
+    </div>
+  );
+}
+
 /**
  * The timeline, from the moment the server hands the first page over.
  *
@@ -258,9 +293,15 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
 
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState<"older" | "newer" | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<LoadError | null>(null);
   const [dismissedNotice, setDismissedNotice] = useState(false);
   const [list, setList] = useState(() => seedList(viewKey, seed));
+  // Posts whose own read has not landed yet. They are held here rather
+  // than only in `useOptimistic` because the loader forwards the RSC
+  // promise unresolved: `router.invalidate()` resolves a round trip before
+  // the seed carrying the new memo arrives, and an optimistic row that
+  // ends with the action would blink out in between.
+  const [posted, setPosted] = useState(NO_PENDING);
 
   // Re-base on the server value whenever it changes — a navigation, or the
   // `router.invalidate()` that follows a post. Adjusting during render is
@@ -269,15 +310,21 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
   if (list.seed !== seed || list.key !== viewKey) {
     setList(rebaseList(list, viewKey, seed));
     setLoadError(null);
+    setPosted(NO_PENDING);
     if (list.key !== viewKey) setDismissedNotice(false);
   }
 
+  const base = useMemo(
+    () => (posted.length === 0 ? list.items : [...posted, ...list.items]),
+    [posted, list.items],
+  );
+
   const [items, addPending] = useOptimistic(
-    list.items,
-    (current: readonly TimelineItemView[], pending: TimelineItemView) => [
-      pending,
-      ...current,
-    ],
+    base,
+    (current: readonly TimelineItemView[], pending: TimelineItemView) =>
+      current.some((item) => item.id === pending.id)
+        ? current
+        : [pending, ...current],
   );
 
   const now = useMemo(() => new Date(nowMs), [nowMs]);
@@ -292,7 +339,11 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     // Only the head of the timeline is a list the new memo belongs to.
     // Prepending it to a filtered or jumped-to list would show it where
     // it is not, and take it away again on the next read.
-    if (atHead) addPending(pendingMemo(body, new Date()));
+    const pending = atHead ? pendingMemo(body, new Date()) : null;
+    if (pending !== null) {
+      setPosted((current) => [pending, ...current]);
+      addPending(pending);
+    }
     try {
       await postMemo({ data: { body } });
       if (!atHead) await navigate({ to: "/", search: {} });
@@ -301,9 +352,34 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     } catch (error) {
       // What was typed comes back, because the retry is the same memo.
       setDraft(body);
+      if (pending !== null) {
+        setPosted((current) =>
+          current.filter((item) => item.id !== pending.id),
+        );
+      }
       return { error: extractSerializedError(error) };
     }
   }, NO_ERROR);
+
+  const draftRef = useRef<HTMLTextAreaElement>(null);
+  const formMessageRef = useRef<HTMLParagraphElement>(null);
+
+  // `rows={1}` is the resting shape from the mock; from there the box
+  // follows what is in it, so a memo is written in the shape it is read.
+  // Emptying it hands the height back to `rows`, which is what a posted
+  // memo — and a cleared draft — returns the composer to.
+  useEffect(() => {
+    const node = draftRef.current;
+    if (node === null) return;
+    node.style.height = "auto";
+    if (draft.length > 0) node.style.height = `${node.scrollHeight}px`;
+  }, [draft]);
+
+  // The submit button is disabled while the post is in flight, so a
+  // failure drops focus to `<body>`; the banner takes it, as in LoginForm.
+  useEffect(() => {
+    if (formState.error !== null) formMessageRef.current?.focus();
+  }, [formState]);
 
   const olderCursor = list.olderCursor;
   const newerCursor = list.newerCursor;
@@ -318,9 +394,13 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
           data: { cursor, direction, limit: pageSize, keyword },
         });
         setList((current) => appendPage(current, direction, page));
-        setLoadError(null);
+        // A read that succeeded answers for its own end of the list only;
+        // a failure still standing on the other end has not been resolved.
+        setLoadError((current) =>
+          current === null || current.direction === direction ? null : current,
+        );
       } catch (error) {
-        setLoadError(displayError(error));
+        setLoadError({ direction, message: displayError(error) });
       } finally {
         setLoading(null);
       }
@@ -332,15 +412,17 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
   // last memo, and reaching it asks for the next page. The margin starts
   // the read slightly before it is on screen so the list rarely stops.
   //
-  // A failed read disarms it. The sentinel is by definition in view when
-  // a read was triggered, so re-observing after a failure re-fires at
-  // once and the same failing request repeats without end — and without
-  // leaving a gap for the retry below to be pressed in. Resuming is the
-  // reader's to ask for.
+  // A failed read of the older side disarms it. The sentinel is by
+  // definition in view when a read was triggered, so re-observing after a
+  // failure re-fires at once and the same failing request repeats without
+  // end — and without leaving a gap for the retry below to be pressed in.
+  // Resuming is the reader's to ask for. A failure on the newer side says
+  // nothing about this end and leaves it armed.
+  const olderFailed = loadError?.direction === "older";
   const sentinelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const node = sentinelRef.current;
-    if (node === null || olderCursor === null || loadError !== null) return;
+    if (node === null || olderCursor === null || olderFailed) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -351,11 +433,13 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [loadMore, olderCursor, loadError]);
+  }, [loadMore, olderCursor, olderFailed]);
 
   const retryLoad = () => {
+    if (loadError === null) return;
+    const direction = loadError.direction;
     setLoadError(null);
-    void loadMore("older");
+    void loadMore(direction);
   };
 
   // Where an arrival has to land, once the list it is in has been
@@ -370,14 +454,18 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     return elementId === null ? null : { elementId, block: "start" };
   }, [seed, view]);
 
-  const scrolledTo = useRef<string | null>(null);
+  // What has been scrolled for is the arrival, not the element: reaching
+  // the same memo again — a back navigation to the `?memoId=` the post
+  // moved away from — is a new arrival and has to land again, and a name
+  // it happens to share with the previous one must not swallow it.
+  const scrolledFor = useRef<TimelineSeed | null>(null);
   useEffect(() => {
-    if (anchor === null || scrolledTo.current === anchor.elementId) return;
+    if (anchor === null || scrolledFor.current === seed) return;
     const element = document.getElementById(anchor.elementId);
     if (element === null) return;
-    scrolledTo.current = anchor.elementId;
+    scrolledFor.current = seed;
     element.scrollIntoView({ block: anchor.block, behavior: "smooth" });
-  }, [anchor]);
+  }, [anchor, seed]);
 
   const filtering = keyword !== null;
   const positioned = view.mode !== "head";
@@ -405,9 +493,12 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
 
   const jumpTo = (value: string) => {
     // `<input type="date">` reads empty until every segment is filled, and
-    // reports the intermediate states on the way. Navigating on one would
-    // clear the jump the reader is in the middle of replacing.
-    if (value.length === 0) return;
+    // reports the intermediate states on the way; a typed year can also
+    // leave the four digits the URL accepts, or name a day that does not
+    // exist. Navigating on any of those would either clear the jump being
+    // replaced or put a value in the URL the route drops on arrival —
+    // leaving the field pointing at a day the list is not on.
+    if (endOfDay(value) === null) return;
     goTo({ ...(keyword === null ? {} : { keyword }), date: value });
   };
 
@@ -473,7 +564,7 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
               strokeLinecap="round"
             />
           </svg>
-          <DateField value={date} onPick={jumpTo} />
+          <DateField value={date} max={toDateInputValue(now)} onPick={jumpTo} />
           {positioned ? (
             <button type="button" onClick={clearView} className={TEXT_ACTION}>
               最新へ戻る
@@ -503,13 +594,9 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
         </div>
       ) : null}
 
-      {formState.error !== null ? (
-        <div className="mt-lg">
-          <FormMessage>{displayError(formState.error)}</FormMessage>
-        </div>
-      ) : null}
-
-      {newerCursor !== null ? (
+      {loadError !== null && loadError.direction === "newer" ? (
+        <LoadErrorNotice error={loadError} onRetry={retryLoad} />
+      ) : newerCursor !== null ? (
         <div className="mt-lg flex justify-center">
           <button
             type="button"
@@ -573,13 +660,8 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
         )}
       </div>
 
-      {loadError !== null ? (
-        <div className="mt-lg flex flex-col items-center gap-sm">
-          <FormMessage>{loadError}</FormMessage>
-          <button type="button" onClick={retryLoad} className={TEXT_ACTION}>
-            もう一度読み込む
-          </button>
-        </div>
+      {loadError !== null && loadError.direction === "older" ? (
+        <LoadErrorNotice error={loadError} onRetry={retryLoad} />
       ) : null}
 
       {loading === "older" ? (
@@ -594,21 +676,42 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
           sit on top of the last memo. */}
       <div aria-hidden="true" className="h-[130px]" />
 
-      <div className="pointer-events-none fixed inset-x-0 bottom-safe-b-xl z-10 flex justify-center px-2xl lg:left-sidebar xl:left-[calc(50vw-var(--container-max)/2+var(--sidebar-w))] xl:right-[calc(50vw-var(--container-max)/2)]">
+      <div className="pointer-events-none fixed inset-x-0 bottom-safe-b-xl z-10 flex flex-col items-center gap-sm px-2xl lg:left-sidebar xl:left-[calc(50vw-var(--container-max)/2+var(--sidebar-w))] xl:right-[calc(50vw-var(--container-max)/2)]">
+        {/* The failure belongs to the form that is fixed to the bottom of
+            the viewport, so it is drawn there: a post made sixty memos
+            down would otherwise report itself at the top of the list,
+            off screen. */}
+        {formState.error !== null ? (
+          <div className="pointer-events-auto w-full max-w-[340px] md:max-w-[420px]">
+            <FormMessage ref={formMessageRef}>
+              {displayError(formState.error)}
+            </FormMessage>
+          </div>
+        ) : null}
+
         <form
           action={submit}
           aria-busy={isPosting}
-          className="pointer-events-auto flex w-full max-w-[340px] items-center gap-md rounded-full bg-bg-input px-5 py-3.5 shadow-md backdrop-blur-md focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus md:max-w-[420px]"
+          className="pointer-events-auto flex w-full max-w-[340px] items-end gap-md rounded-full bg-bg-input px-5 py-3.5 shadow-md backdrop-blur-md focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus md:max-w-[420px]"
         >
-          <input
-            type="text"
+          <textarea
+            ref={draftRef}
+            rows={1}
             name="body"
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              // A memo is a block of text — a list, a fenced block — so
+              // Enter is a newline and the chord is what sends.
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
             placeholder="メモを入力…"
-            aria-label="メモを入力"
+            aria-label="メモを入力（Ctrl+Enter / ⌘+Enter で投稿）"
             maxLength={MEMO_BODY_MAX_LENGTH}
-            className="min-w-0 flex-1 border-none bg-transparent text-base text-neutral-900 outline-none placeholder:text-neutral-400"
+            className="max-h-[30vh] min-w-0 flex-1 resize-none border-none bg-transparent text-base text-neutral-900 outline-none placeholder:text-neutral-400"
           />
           <button
             type="submit"
@@ -650,9 +753,12 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
  */
 function DateField({
   value,
+  max,
   onPick,
 }: {
   value: string | null;
+  /** Today in the display zone: there is nothing to read past it. */
+  max: string;
   onPick: (value: string) => void;
 }) {
   const [field, setField] = useState(value ?? "");
@@ -666,6 +772,7 @@ function DateField({
     <input
       type="date"
       value={field}
+      max={max}
       aria-label="日付を指定して移動"
       onChange={(event) => {
         setField(event.currentTarget.value);

@@ -49,55 +49,48 @@ export async function withAccount(): Promise<{
 let seed = 0;
 
 /**
- * Writes one memo at a chosen instant, through the production seams.
+ * Writes one memo per entry, at the `postedAt` the caller chose for it —
+ * the spacing between them is the caller's alone, nothing here nudges an
+ * instant. Entries are expected oldest first, and the ids come back
+ * reversed into **timeline order** (newest first) so an expectation reads
+ * the way the screen does.
  *
  * `postedAt` is an argument because the posting entry reads the object's
  * own clock, and every paging property under test is about memos at
  * *different* instants. Going through `MemoRepository` rather than raw
  * SQL is what keeps the search entry in step with the row, so the same
  * fixture serves the projection suites.
- */
-export async function seedMemo(
-  userId: string,
-  body: string,
-  postedAt: Date,
-): Promise<string> {
-  seed += 1;
-  const id = `memo-${seed.toString().padStart(6, "0")}`;
-  await runInDurableObject(userDataStub(userId), async (instance) => {
-    await seamOf<UserDataUnitOfWorkContext>(instance).runUnitOfWork((ctx) => {
-      const { memo, initialRevision } = Memo.create(
-        {
-          id,
-          userId,
-          body,
-          actor: Actor.user(UserId.create(userId)),
-        },
-        postedAt,
-      );
-      ctx.memoRepository.insert(memo);
-      ctx.memoRepository.insertRevision(initialRevision);
-    });
-  });
-  return id;
-}
-
-/**
- * Writes one memo per entry, at the `postedAt` the caller chose for it —
- * the spacing between them is the caller's alone, nothing here nudges an
- * instant. Entries are expected oldest first, and the ids come back
- * reversed into **timeline order** (newest first) so an expectation reads
- * the way the screen does.
+ *
+ * The whole fixture goes in one unit of work rather than one per memo: a
+ * page-sized timeline costs a hundred round trips written the other way,
+ * which is enough to time a case out under a loaded suite.
  */
 export async function seedTimeline(
   userId: string,
   entries: readonly Readonly<{ body: string; postedAt: Date }>[],
 ): Promise<string[]> {
-  const ids: string[] = [];
-  for (const entry of entries) {
-    ids.push(await seedMemo(userId, entry.body, entry.postedAt));
-  }
-  return ids.reverse();
+  const seeded = entries.map((entry) => {
+    seed += 1;
+    return { ...entry, id: `memo-${seed.toString().padStart(6, "0")}` };
+  });
+  await runInDurableObject(userDataStub(userId), async (instance) => {
+    await seamOf<UserDataUnitOfWorkContext>(instance).runUnitOfWork((ctx) => {
+      for (const entry of seeded) {
+        const { memo, initialRevision } = Memo.create(
+          {
+            id: entry.id,
+            userId,
+            body: entry.body,
+            actor: Actor.user(UserId.create(userId)),
+          },
+          entry.postedAt,
+        );
+        ctx.memoRepository.insert(memo);
+        ctx.memoRepository.insertRevision(initialRevision);
+      }
+    });
+  });
+  return seeded.map((entry) => entry.id).reverse();
 }
 
 /**

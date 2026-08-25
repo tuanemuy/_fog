@@ -33,6 +33,20 @@ function endOfDay(index: number): Date {
   return new Date(BASE + (index + 1) * DAY - 1);
 }
 
+/**
+ * The same instant, built the way the screen builds it.
+ *
+ * `apps/web/app/components/timeline/format.ts#endOfDay` closes the picked
+ * day at 23:59:59.999 of the display zone, whose offset Japan holds all
+ * year. `@repo/core` cannot import the app, so the rule is repeated here
+ * rather than shared; the two halves of the seam are held by the case
+ * below and by `format.test.ts`'s "closes a window of exactly the day it
+ * names", one on each side of it.
+ */
+function endOfDisplayDay(day: string): Date {
+  return new Date(`${day}T23:59:59.999+09:00`);
+}
+
 function idsOf(result: { items: readonly { id: string }[] }): string[] {
   return result.items.map((item) => item.id);
 }
@@ -99,12 +113,13 @@ describe("jumpToDate (integration)", () => {
 
   it("falls back to the nearest memo when the day holds none (TC-jumpToDate-003)", async () => {
     const { container, userId } = await withAccount();
-    // Days 2 and 3 hold nothing, so day 4 is a day and a millisecond
-    // ahead while day 1 is two days and a millisecond behind.
+    // Day 2 holds nothing, so each side is measured from the edge of it
+    // they lie beyond: day 1 ends just under a day before day 2 begins,
+    // day 5 begins just over two days after it ends.
     const ids = await seedTimeline(userId, [
       { body: "本文-0", postedAt: dayOf(0) },
       { body: "本文-1", postedAt: dayOf(1) },
-      { body: "本文-4", postedAt: dayOf(4) },
+      { body: "本文-5", postedAt: dayOf(5) },
     ]);
 
     const page = await jumpToDate({
@@ -112,19 +127,90 @@ describe("jumpToDate (integration)", () => {
       input: { userId, date: endOfDay(2), limit: 1 },
     });
 
-    expect(idsOf(page)).toEqual([ids[0]]);
+    expect(idsOf(page)).toEqual([ids[1]]);
   });
 
-  it("takes the newer memo when both sides are equally far (TC-jumpToDate-003)", async () => {
+  // Measured from the instant sent instead, every memo before the chosen
+  // day would carry the day's own 24 hours, and an adjacent day on each
+  // side would resolve to the newer one however close the older was.
+  it("measures the fallback from the day, not from the instant sent (TC-jumpToDate-003)", async () => {
     const { container, userId } = await withAccount();
+    const at = endOfDay(2);
     const ids = await seedTimeline(userId, [
-      { body: "古い側", postedAt: dayOf(0) },
-      { body: "新しい側", postedAt: dayOf(4) },
+      { body: "直前", postedAt: new Date(at.getTime() - DAY - 60_000) },
+      { body: "翌日の夜", postedAt: new Date(at.getTime() + 23 * 3_600_000) },
     ]);
 
     const page = await jumpToDate({
       container,
-      input: { userId, date: dayOf(2), limit: 1 },
+      input: { userId, date: at, limit: 1 },
+    });
+
+    expect(idsOf(page)).toEqual([ids[1]]);
+  });
+
+  it("takes the newer memo when both sides are equally far (TC-jumpToDate-003)", async () => {
+    const { container, userId } = await withAccount();
+    const at = endOfDay(2);
+    const gap = 2 * DAY;
+    // The chosen day occupies `(at - DAY, at]`, and each memo sits the
+    // same distance beyond one of its edges.
+    const ids = await seedTimeline(userId, [
+      { body: "古い側", postedAt: new Date(at.getTime() - DAY - gap) },
+      { body: "新しい側", postedAt: new Date(at.getTime() + gap) },
+    ]);
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: at, limit: 1 },
+    });
+
+    expect(idsOf(page)).toEqual([ids[0]]);
+  });
+
+  // The window the day rule reads is `(at - 24h, at]`, so the chosen
+  // day's first instant is inside it and the previous day's last instant
+  // belongs to the day before. The memo a millisecond past the day is
+  // nearer to the instant sent than either, which is what the window has
+  // to overrule.
+  it("draws the day's edge between the two instants that share it (TC-jumpToDate-003)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, [
+      { body: "前日の終わり", postedAt: new Date(dayOf(2).getTime() - 1) },
+      { body: "その日の始まり", postedAt: dayOf(2) },
+      { body: "翌日の始まり", postedAt: dayOf(3) },
+    ]);
+
+    const chosen = await jumpToDate({
+      container,
+      input: { userId, date: endOfDay(2), limit: 1 },
+    });
+    const previous = await jumpToDate({
+      container,
+      input: { userId, date: endOfDay(1), limit: 1 },
+    });
+
+    expect(idsOf(chosen)).toEqual([ids[1]]);
+    expect(idsOf(previous)).toEqual([ids[2]]);
+  });
+
+  // The landing day is a property of two modules together: the screen
+  // sends the day's last instant in the display zone and the repository
+  // reads the 24 hours ending there. Sending the day's *first* instant
+  // would move that window onto the day before, and both suites would
+  // stay green while the jump landed a day off.
+  it("lands on the display-zone day the screen picked (TC-jumpToDate-003)", async () => {
+    const { container, userId } = await withAccount();
+    // 01:30 on 7/22 in Tokyo, and 19:00 on 7/21. Read in UTC the first of
+    // them falls on 7/21, so a window built there lands on the second.
+    const ids = await seedTimeline(userId, [
+      { body: "7月21日の夜", postedAt: new Date("2026-07-21T10:00:00.000Z") },
+      { body: "7月22日の未明", postedAt: new Date("2026-07-21T16:30:00.000Z") },
+    ]);
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: endOfDisplayDay("2026-07-22"), limit: 1 },
     });
 
     expect(idsOf(page)).toEqual([ids[0]]);

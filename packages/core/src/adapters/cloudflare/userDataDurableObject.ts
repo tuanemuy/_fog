@@ -308,9 +308,10 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     input: JumpToDateRpcInput,
   ): Promise<RpcEnvelope<TimelineAroundRpcView>> {
     return this.envelope(async () => {
+      const date = toInstant(input.dateMs);
       const around = await this.runUnitOfWork((ctx) =>
         ctx.memoRepository.findTimelineAround(
-          { kind: "date", date: new Date(input.dateMs) },
+          { kind: "date", date },
           { limit: input.limit, keyword: input.keyword },
         ),
       );
@@ -398,6 +399,25 @@ function toMemoRowView(memo: ActiveMemo): MemoRowView {
     latestRevisionNumber: memo.latestRevisionNumber,
     version: memo.version,
   };
+}
+
+/**
+ * The instant a date jump anchors on, rebuilt from the wire.
+ *
+ * An invalid `Date` does not raise on its own: it binds as `NULL` and the
+ * comparison answers with a silently empty page, so the check has to
+ * happen here. `Number.isFinite` alone does not cover it either — a finite
+ * millisecond past the `Date` range yields the same invalid instant.
+ */
+function toInstant(dateMs: number): Date {
+  const at = new Date(dateMs);
+  if (!Number.isFinite(dateMs) || Number.isNaN(at.getTime())) {
+    throw new ValidationError(
+      "INVALID_RPC_INPUT",
+      "dateMs must be a finite epoch millisecond within the Date range",
+    );
+  }
+  return at;
 }
 
 function toAroundView(around: TimelineAround): TimelineAroundRpcView {

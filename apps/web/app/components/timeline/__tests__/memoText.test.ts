@@ -9,6 +9,22 @@ function spansOf(body: string) {
   return block.spans.map(({ id: _id, ...rest }) => rest);
 }
 
+function codeBlocksOf(body: string) {
+  return parseMemoBody(body).flatMap((block) =>
+    block.kind === "code" ? [block.text] : [],
+  );
+}
+
+function inlineKindsOf(body: string) {
+  return parseMemoBody(body).flatMap((block) => {
+    if (block.kind === "paragraph") return block.spans.map((span) => span.kind);
+    if (block.kind === "list") {
+      return block.items.flatMap((item) => item.spans.map((span) => span.kind));
+    }
+    return [];
+  });
+}
+
 describe("parseMemoBody", () => {
   it("splits on blank lines and keeps single ones inside a paragraph", () => {
     const blocks = parseMemoBody("一段落目\nの続き\n\n二段落目");
@@ -69,7 +85,50 @@ describe("parseMemoBody", () => {
     expect(spansOf(body).every((span) => span.kind === "text")).toBe(true);
   });
 
+  it("reads inline code", () => {
+    expect(spansOf("戻り値は `null` です")).toEqual([
+      { kind: "text", text: "戻り値は " },
+      { kind: "code", text: "null" },
+      { kind: "text", text: " です" },
+    ]);
+  });
+
   it("drops chunks that hold nothing but whitespace", () => {
     expect(parseMemoBody("本文\n\n   \n\n続き")).toHaveLength(2);
+  });
+
+  it("reads a fence as a code block and keeps its blank lines", () => {
+    expect(codeBlocksOf("本文\n```\nconst a = 1\n\nconst b = 2\n```")).toEqual([
+      "const a = 1\n\nconst b = 2",
+    ]);
+  });
+
+  // The fence is scanned before anything else splits the body, so a memo
+  // that goes straight from a list into a fence still reads as both.
+  it("takes a fence that follows a list without a blank line", () => {
+    const blocks = parseMemoBody(
+      '- 項目1\n- 項目2\n```\nconsole.log("test")\n```',
+    );
+
+    expect(blocks.map((block) => block.kind)).toEqual(["list", "code"]);
+  });
+
+  // Fenced text is quoted, not marked up: nothing inside it becomes a link,
+  // a bold run or an inline code span.
+  it("leaves markup inside a fence untouched", () => {
+    const body = "```\n**強調** https://example.com `x`\n```";
+
+    expect(codeBlocksOf(body)).toEqual(["**強調** https://example.com `x`"]);
+    expect(inlineKindsOf(body)).toEqual([]);
+  });
+
+  it("runs an unclosed fence to the end of the body", () => {
+    expect(codeBlocksOf("書きかけ\n```\nconst a = 1")).toEqual(["const a = 1"]);
+  });
+
+  it("drops a fence that encloses nothing", () => {
+    expect(parseMemoBody("本文\n```\n```")).toEqual([
+      expect.objectContaining({ kind: "paragraph" }),
+    ]);
   });
 });

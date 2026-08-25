@@ -15,7 +15,9 @@ describe("the display zone", () => {
   it("puts a late-evening UTC instant on the next day", () => {
     const at = new Date("2026-07-21T16:30:00.000Z");
     expect(dayKey(at)).toBe("2026-07-22");
-    expect(dayLabel(at)).toBe("7月22日");
+    // The year is part of the heading: a jump reaches days years back,
+    // and "7月22日" alone does not say which one it is.
+    expect(dayLabel(at)).toBe("2026年7月22日");
     expect(timeLabel(at)).toBe("01:30 AM");
   });
 
@@ -66,5 +68,21 @@ describe("endOfDay", () => {
     ["an impossible day", "2026-13-45"],
   ])("refuses %s", (_label, value) => {
     expect(endOfDay(value)).toBeNull();
+  });
+
+  // The screen's half of the seam the jump rests on: the repository takes
+  // the instant sent here and anchors on the newest memo in the 24 hours
+  // ending at it, so those 24 hours are the picked day only if this is
+  // its last instant. Sending the day's *first* instant instead would
+  // move the window onto the day before, and nothing but this holds the
+  // two sides together.
+  it("closes a window of exactly the day it names", () => {
+    const at = endOfDay("2026-07-22");
+    if (at === null) throw new Error("the day is a well-formed one");
+    const window = 86_400_000;
+
+    expect(dayKey(at)).toBe("2026-07-22");
+    expect(dayKey(new Date(at.getTime() - window + 1))).toBe("2026-07-22");
+    expect(dayKey(new Date(at.getTime() - window))).toBe("2026-07-21");
   });
 });

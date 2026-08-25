@@ -55,16 +55,24 @@ function inTransaction(
   storage.transactionSync(() => fn(storage.sql));
 }
 
+function matchArgument(term: string): string {
+  return `"${term.replace(/"/g, '""')}"`;
+}
+
 /**
  * What the index answers for a term, resolved back through the content
  * table by rowid.
  *
- * **This is the only way a broken index is observable.** Writing the
- * removal as `DELETE FROM search_fts WHERE rowid = ?` raises nothing,
- * leaves the row's terms in the index, and is caught by neither a type nor
- * an exception — the terms simply go on matching. Asserting which
- * statements were issued would pass against that implementation;
- * asserting what is found does not.
+ * **Scoped to the rewrite path**, where the entry survives and only its
+ * terms change. There a stale term keeps matching and the row it points at
+ * is still joinable, so this answers with it — which is the only way a
+ * mis-written subtraction shows up at all, since neither a type nor an
+ * exception catches one.
+ *
+ * **Its reach stops at the removal path.** The join drops every row whose
+ * `search_entries` row is gone, so an orphaned index term left behind by a
+ * removal is invisible here — it answers `[]` either way. Use
+ * {@link indexedRowids} for anything asserted after a removal.
  */
 function hits(storage: DurableObjectStorage, term: string): string[] {
   return storage.sql
@@ -73,10 +81,28 @@ function hits(storage: DurableObjectStorage, term: string): string[] {
        JOIN search_entries e ON e.rowid = f.rowid
        WHERE search_fts MATCH ?
        ORDER BY e.id`,
-      `"${term.replace(/"/g, '""')}"`,
+      matchArgument(term),
     )
     .toArray()
     .map((row) => row.id);
+}
+
+/**
+ * What the index answers for a term on its own, with no content table in
+ * the query.
+ *
+ * An external-content table resolves a rowid from the index alone, so this
+ * still answers after the base row is gone — which is the only way an
+ * orphaned term is observable at all.
+ */
+function indexedRowids(storage: DurableObjectStorage, term: string): number[] {
+  return storage.sql
+    .exec<{ rowid: number }>(
+      "SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rowid",
+      matchArgument(term),
+    )
+    .toArray()
+    .map((row) => row.rowid);
 }
 
 function entryCount(storage: DurableObjectStorage): number {
@@ -176,7 +202,8 @@ describe("the search projection", () => {
       });
       inTransaction(storage, (sql) => removeSearchEntry(sql, "memo-1"));
 
-      expect(hits(storage, "消える本文")).toEqual([]);
+      expect(indexedRowids(storage, "消える本文")).toEqual([]);
+      expect(indexedRowids(storage, "残る本文")).toHaveLength(1);
       expect(hits(storage, "残る本文")).toEqual(["memo-2"]);
       expect(entryCount(storage)).toBe(1);
     });
@@ -237,7 +264,7 @@ describe("the search projection", () => {
       ).toThrow();
 
       expect(entryCount(storage)).toBe(0);
-      expect(hits(storage, "巻き戻る")).toEqual([]);
+      expect(indexedRowids(storage, "巻き戻る")).toEqual([]);
     });
   });
 });

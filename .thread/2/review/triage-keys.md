@@ -4,5 +4,6 @@
 
 | Key | 判定 | Issue番号 |
 |---|---|---|
+| `application/memo/postMemo.ts + userDataDurableObject.ts:spec-drift` | defer | #89 |
 
-（R1 時点で `wont-fix` / `defer` はゼロ件。全27 Key が `fix` / `fix-editorial`）
+（`wont-fix` は R1・R2 とも 0 件）

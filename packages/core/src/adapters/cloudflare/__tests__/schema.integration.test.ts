@@ -154,6 +154,29 @@ describe("User Data DO schema v1", () => {
     });
   });
 
+  // The composite primary key is the last line of defence for a memo's
+  // history being linear, and the index list above cannot see it: the
+  // implicit `sqlite_autoindex_memo_revisions_1` is filtered out by
+  // `indexesOf`, and the column count would not move if the key were
+  // dropped.
+  it("keeps `(memo_id, revision_number)` unique in `memo_revisions`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+         VALUES ('m', 'b', 1, 1, 'active', NULL, NULL, 0, 1)`,
+      );
+      const insert = () =>
+        state.storage.sql.exec(
+          `INSERT INTO memo_revisions (memo_id, revision_number, actor_type, actor_connection_id, actor_client_name, body, created_at)
+           VALUES ('m', 1, 'user', NULL, NULL, 'b', 1)`,
+        );
+      insert();
+      expect(insert).toThrow();
+    });
+  });
+
   it("records its own locator and the schema version in the single `_meta` row", async () => {
     const userId = nextUserId();
     const stub = await initialiseUserData(userId);

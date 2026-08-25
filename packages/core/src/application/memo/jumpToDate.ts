@@ -5,6 +5,16 @@ import { type TimelineItemView, toTimelineItemView } from "./view";
 
 export type JumpToDateInput = {
   userId: string;
+  /**
+   * The **end** of the selected day in the display zone (23:59:59.999),
+   * not its start.
+   *
+   * The anchor rule looks back 24 hours from this instant and takes the
+   * newest memo in that window, so the end of the day is what makes that
+   * window the day itself (ADR-006). A caller passing the day's start
+   * silently lands on the day before, and `Date` — an instant — cannot
+   * express the difference in the type.
+   */
   date: Date;
   limit?: number;
   /** Carried so a jump made while filtering stays inside the filter. */

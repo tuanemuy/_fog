@@ -806,6 +806,43 @@ describe("the RPC envelope's failure projection", () => {
   });
 });
 
+// `dateMs` is the one memo RPC input that is not a value object, so
+// nothing downstream rebuilds it. An unusable instant binds as `NULL` and
+// answers with an empty page rather than raising, which is why the refusal
+// is measured at the entry.
+describe("the date jump's RPC entry", () => {
+  it.each([
+    ["NaN", Number.NaN],
+    ["an infinity", Number.POSITIVE_INFINITY],
+    ["a finite value past the Date range", 1e20],
+  ])("refuses %s as dateMs", async (_label, dateMs) => {
+    const stub = await initialiseUserData(nextUserId());
+
+    const error = expectError(
+      await stub.readTimelineAroundDate({ dateMs, limit: 20, keyword: null }),
+    );
+
+    expect(error.kind).toBe("validation");
+    expect(error.code).toBe("INVALID_RPC_INPUT");
+  });
+
+  it("answers for a usable instant", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    const around = expectValue(
+      await stub.readTimelineAroundDate({
+        dateMs: Date.UTC(2026, 0, 1),
+        limit: 20,
+        keyword: null,
+      }),
+    );
+
+    expect(around.items).toEqual([]);
+    expect(around.olderCursor).toBeNull();
+    expect(around.newerCursor).toBeNull();
+  });
+});
+
 // The gate cannot arm the Alarm itself — it holds its exclusion by never
 // awaiting, and `setAlarm()` is asynchronous — so the caller arms right
 // after it returns. This path does not go through `enqueueJob`, which is

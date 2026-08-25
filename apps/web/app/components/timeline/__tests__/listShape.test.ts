@@ -58,7 +58,10 @@ describe("groupByDay", () => {
     );
 
     expect(groups).toHaveLength(2);
-    expect(groups.map((group) => group.label)).toEqual(["7月22日", "7月21日"]);
+    expect(groups.map((group) => group.label)).toEqual([
+      "2026年7月22日",
+      "2026年7月21日",
+    ]);
     expect(groups.map((group) => group.sub)).toEqual(["今日", "昨日"]);
   });
 
@@ -107,14 +110,28 @@ describe("dayJumpAnchor", () => {
   });
 
   // The same preference the repository anchors with, so the two agree on
-  // which side of an equidistant pair is "closest".
+  // which side of an equidistant pair is "closest". The day runs from
+  // 2026-07-21T15:00:00.000Z to 2026-07-22T14:59:59.999Z, and each memo
+  // below sits a day beyond one of those edges.
   it("takes the newer of two equidistant memos", () => {
     const items = [
       item("after", "2026-07-23T14:59:59.999Z"),
-      item("before", "2026-07-21T14:59:59.999Z"),
+      item("before", "2026-07-20T14:59:59.999Z"),
     ];
 
     expect(dayJumpAnchor(items, "2026-07-22")).toBe("memo-after");
+  });
+
+  // Measured from the last instant of the day instead, the older memo
+  // would carry the day's own 24 hours and lose to anything within a day
+  // on the other side — which is not what the repository does.
+  it("measures each side from the day rather than from its last instant", () => {
+    const items = [
+      item("after", "2026-07-23T13:59:59.999Z"),
+      item("before", "2026-07-21T14:59:00.000Z"),
+    ];
+
+    expect(dayJumpAnchor(items, "2026-07-22")).toBe("memo-before");
   });
 
   it("has nowhere to land in an empty page", () => {
@@ -158,17 +175,34 @@ describe("mergeTimelineItems", () => {
   });
 
   it("breaks a tie in postedAt by descending id, as the cursor does", () => {
+    const shared = item("m0", "2026-07-22T03:00:00.000Z");
     const merged = mergeTimelineItems(
-      [item("a", "2026-07-22T02:00:00.000Z")],
-      [item("b", "2026-07-22T02:00:00.000Z")],
+      [shared, item("a", "2026-07-22T02:00:00.000Z")],
+      [shared, item("b", "2026-07-22T02:00:00.000Z")],
     );
 
-    expect(merged.map((entry) => entry.id)).toEqual(["b", "a"]);
+    expect(merged.map((entry) => entry.id)).toEqual(["m0", "b", "a"]);
   });
 
   it("is the seed itself when nothing was read before it", () => {
     const seed = [item("m1", "2026-07-22T01:00:00.000Z")];
     expect(mergeTimelineItems(seed, [])).toBe(seed);
+  });
+
+  // Two lists with nothing in common do not meet, so joining them would
+  // put a gap between them that no later read reaches — the cursor
+  // continues from the tail of what was already read.
+  it("drops what was read before when the seed does not reach it", () => {
+    const previous = [
+      item("m2", "2026-07-22T02:00:00.000Z"),
+      item("m1", "2026-07-22T01:00:00.000Z"),
+    ];
+    const seed = [
+      item("m9", "2026-07-22T09:00:00.000Z"),
+      item("m8", "2026-07-22T08:00:00.000Z"),
+    ];
+
+    expect(mergeTimelineItems(seed, previous)).toBe(seed);
   });
 });
 
@@ -176,13 +210,27 @@ describe("selectTimelineBody", () => {
   const head: TimelineView = toTimelineView({});
   const filtered: TimelineView = toTimelineView({ keyword: "memo" });
   const jumped: TimelineView = toTimelineView({ date: "2026-07-22" });
+  const jumpedAndFiltered: TimelineView = toTimelineView({
+    date: "2026-07-22",
+    keyword: "memo",
+  });
   const arrival: TimelineView = toTimelineView({ memoId: "m1" });
 
   it.each([
     ["a page with memos in it", 3, head, null, "list"],
     ["nothing written yet", 0, head, null, "empty"],
     ["a filter that matched nothing", 0, filtered, null, "noMatch"],
-    ["a day with nothing around it", 0, jumped, null, "noMatch"],
+    // A jump narrows nothing on its own — it falls back to the nearest
+    // memo anywhere — so an empty one means an empty timeline, and only
+    // the keyword beside it can make the page a filtered one.
+    ["a jump with nothing to land on", 0, jumped, null, "empty"],
+    [
+      "a jump inside a filter that matched nothing",
+      0,
+      jumpedAndFiltered,
+      null,
+      "noMatch",
+    ],
     // The fallback read is the plain timeline, so its emptiness is the
     // plain one — telling a reader their filter matched nothing when they
     // followed a link to a deleted memo would name a filter they never set.

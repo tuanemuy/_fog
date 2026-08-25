@@ -32,6 +32,7 @@ const DAY_KEY = new Intl.DateTimeFormat("en-CA", {
 
 const DAY_LABEL = new Intl.DateTimeFormat("ja-JP", {
   timeZone: DISPLAY_TIME_ZONE,
+  year: "numeric",
   month: "long",
   day: "numeric",
 });
@@ -153,7 +154,7 @@ export function memoElementId(id: string): string {
  * the reader arrives at memos *newer* than the day they asked for and has
  * to find it by hand. When the page contains the day, its heading is the
  * landing point. When it does not — the day holds no memos at all — the
- * nearest memo is, on the same "nearest instant, newer side on a tie"
+ * nearest memo is, on the same "nearest to the day, newer side on a tie"
  * rule the repository anchors with, so the two agree on what "closest"
  * means.
  */
@@ -163,11 +164,17 @@ export function dayJumpAnchor(
 ): string | null {
   const target = endOfDay(day);
   if (target === null) return null;
+  const dayEnds = target.getTime();
+  const dayOpens = dayEnds - DAY_MS;
   let nearest: TimelineItemView | null = null;
   let nearestDistance = Number.POSITIVE_INFINITY;
   for (const item of items) {
     if (dayKey(item.postedAt) === day) return dayElementId(day);
-    const distance = Math.abs(item.postedAt.getTime() - target.getTime());
+    // Distance from the day rather than from its last instant, which is
+    // the repository's rule: every remaining memo lies beyond one edge of
+    // the day, and it is measured from that edge.
+    const at = item.postedAt.getTime();
+    const distance = at > dayEnds ? at - dayEnds : dayOpens - at;
     // Items run newest first and the comparison is strict, so the newer
     // of two equidistant memos is the one that stays.
     if (distance < nearestDistance) {
@@ -209,6 +216,12 @@ export function mergeTimelineItems(
   const inSeed = new Set(seedItems.map((item) => item.id));
   const kept = previous.filter((item) => !inSeed.has(item.id));
   if (kept.length === 0) return seedItems;
+  // Sharing nothing means the two lists do not meet: enough was written
+  // between the reads to push the whole of the previous head out of the
+  // seed's range, and joining them would leave a gap in the middle that
+  // no cursor read afterwards can fill. Dropping the older pages loses
+  // less than hiding a hole in the list does.
+  if (kept.length === previous.length) return seedItems;
   return [...seedItems, ...kept].sort(compareTimelineOrder);
 }
 
@@ -219,6 +232,11 @@ export function mergeTimelineItems(
  * "nothing here matches", and a positioned arrival that fell back to the
  * plain timeline is in the first of those however it was reached — the
  * `memoId` still in the URL no longer narrows anything.
+ *
+ * A picked day does not narrow anything either: the anchor falls back to
+ * the nearest memo anywhere in the timeline, so a jump comes back empty
+ * only when there is nothing to come back with. It is the keyword beside
+ * it, if any, that makes an empty page a filtered one.
  */
 export function selectTimelineBody(
   itemCount: number,
@@ -230,8 +248,6 @@ export function selectTimelineBody(
   switch (view.mode) {
     case "memo":
       return "empty";
-    case "date":
-      return "noMatch";
     default:
       return view.keyword === null ? "empty" : "noMatch";
   }

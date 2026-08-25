@@ -40,3 +40,36 @@ R1: 新規 27 / fix 23 / fix-editorial 4 / wont-fix 0 / defer 0 / 継承 0（方
 fix内訳: domain 5 / usecase 3 / infrastructure 5 / frontend 14
 
 （指摘30件を重複統合して27 Key。W-001＝W-012、W-006＝W-009、W-007＝W-019）
+
+## R2 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `timeline/schema.ts:timelineViewKey/repo-hygiene` | R2 | fix | 生 NUL 3箇所でファイルが binary 判定になり、トランスポート境界の定義がレビュー不能（メインで od -c / file により実在確認） | 0 |
+| `timeline/TimelineBoard/index.tsx:composer/複数行入力` | R2 | fix | PAGE-timeline-001「Markdown軽装飾整形」と S-TL-02 エッジケース・TC-05 手順1 が複数行入力を前提とし `<input type="text">` では到達不能。ADR-009 は左右配置と音声入力のみを覆う | 0 |
+| `timeline/memoText.tsx:parseMemoBody/コードブロック未対応` | R2 | fix | PAGE-timeline-001 が Markdown 軽装飾整形を要求し TC-05 手順2 が「記号が生テキストで見えない」を明記。postMemo の「構造の解釈はしない」は保存側の規定で表示を免責しない | 0 |
+| `stores/memoRepository.ts:resolveAnchor/フォールバック最近接の非対称` | R2 | fix | 古い側の距離が必ず ≥ DAY_MS、新しい側は ≥ 0 のため隣接日が両側にあると例外なく新しい側。spec「前後で最も近い」と不一致 | 0 |
+| `stores/memoRepository.ts:resolveAnchor/24時間窓の境界テスト欠落` | R2 | fix | 既存テストは同日08:00と翌日00:30のみで `<`→`<=` の取り違えを検出できない | 0 |
+| `application/memo/jumpToDate.ts:JumpToDateInput.date/呼び出し規約の未記載` | R2 | fix-editorial | 「日の終端を渡す」規約が公開入口の JSDoc に無い。挙動変更不要 | 0 |
+| `application/memo/__tests__/jumpToDate.integration.test.ts:TC-003/コメントの数値相違` | R2 | fix-editorial | `endOfDay(2)-dayOf(1)` は `2*DAY-1`。コメントが実測と逆 | 0 |
+| `application/memo/__tests__/getTimeline.integration.test.ts:limit境界/test-coverage` | R2 | fix | フィクスチャ3件で Math.min(limit,3) 期待のため上限100・既定50が実効未検証 | 0 |
+| `application/memo/__tests__/jumpToDate.integration.test.ts:endOfDay合成経路/test-coverage` | R2 | fix | AC-4 の中心が endOfDay×resolveAnchor の未検証な継ぎ目に乗る | 0 |
+| `application/memo/postMemo.ts + userDataDurableObject.ts:spec-drift` | R2 | defer | spec の持ち分（共通事項の now 解決点・入力DTO表）の変更は spec-revise の領分で plan.md のスコープ外。**Issue #89** で追跡 | 0 |
+| `search/__tests__/projection.integration.test.ts:hits/test-effectiveness` | R2 | fix | `hits()` が join 経由のため孤児 FTS 項目を構造的に観測できず、削除経路で projection の保証が空振り | 0 |
+| `userDataDurableObject.ts:readTimelineAroundDate/dateMs 未検証` | R2 | fix | 他3入口が VO 再構築や assertTimelineLimit を通すなか dateMs だけ new Date() へ素通し。NaN が静かに0件になる | 0 |
+| `schema/userData.ts:memo_revisions PK/test-coverage` | R2 | fix | 「履歴線形性の最終防衛線」を守るテストも型も無い | 0 |
+| `timeline/TimelineBoard/index.tsx:scrolledTo/state-model` | R2 | fix | useRef が島の寿命ぶん持続し、戻るで同一アンカーへ再訪するとスクロールしない（AC-5 が半分だけ成立） | 0 |
+| `timeline/TimelineBoard/index.tsx:loadError/方向の欠落` | R2 | fix | retryLoad が無条件で loadMore("older")。newer の失敗が older センチネルまで武装解除する | 0 |
+| `timeline/TimelineBoard/index.tsx:formState.error/描画位置` | R2 | fix | 投稿欄は下端 fixed・エラーはリスト最上部で、P-04「投稿失敗」状態が視覚的に届かない | 0 |
+| `timeline/format.ts:selectTimelineBody/date+キーワード無しの空状態` | R2 | fix | case "date" が keyword を見ず常に noMatch。P-04 が別状態として列挙する「空」と「絞り込み結果0件」を取り違える | 0 |
+| `timeline/format.ts:mergeTimelineItems/連続性検査の欠落` | R2 | fix | seed と既読が重ならない再読で穴が恒久化する。判定は id 集合の交差1つで閉じる | 0 |
+| `timeline/TimelineBoard/index.tsx:useOptimistic/楽観行の寿命` | R2 | fix | ローダーが未 await の RSC promise を転送するため invalidate 解決と seed 到着に隙がある | 0 |
+| `timeline/TimelineBoard/index.tsx:newer-load/上方向スクロール駆動の不在` | R2 | fix-editorial | **メイン判断**: `spec/pages/index.md#P-04` の機能一覧は「無限スクロールで過去分を読み込み」に限定され、上方向スクロール駆動を要求するのは TC-07 手順2 の1行だけ。正典である画面仕様が勝ち、上方向スクロール駆動の追加は P-04 への spec-revise が必要でスコープ超え。継続手段が両方向にあれば満たすと判定し ADR 記録で閉じる | 0 |
+| `timeline/format.ts:DAY_LABEL/年の欠落` | R2 | fix | P-04・S-TL-02 の例が「2026年7月20日」、TC-03 の期待も同形の見出し | 0 |
+| `timeline/TimelineBoard/index.tsx:jumpTo/範囲外日付` | R2 | fix | jumpTo が長さ0のみ弾くため6桁年が URL に載り、ビューは head・DateField はその値を表示し続ける | 0 |
+
+R2: 新規 22 / fix 17 / fix-editorial 4 / wont-fix 0 / defer 1 / 継承 0（方針フェーズ: 実施）
+
+fix内訳: domain 2 / usecase 2 / infrastructure 3 / frontend 10
+
+（R1 台帳の27 Key と完全一致するものは0件。`resolveAnchor` / `jumpTo` / `schema.ts` は同ファイル・同シンボルだが問題カテゴリが別のため新規審議）

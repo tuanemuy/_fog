@@ -2,6 +2,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import type { DurableObjectBindings } from "@repo/core/adapters/cloudflare/doStubs";
 import type { IdentityDirectoryDurableObject } from "@repo/core/adapters/cloudflare/identityDirectoryDurableObject";
 import { createIdentityGateway } from "@repo/core/adapters/cloudflare/identityGateway";
+import { createMemoGateway } from "@repo/core/adapters/cloudflare/memoGateway";
 import type { UserDataDurableObject } from "@repo/core/adapters/cloudflare/userDataDurableObject";
 import { createConsoleMailSender } from "@repo/core/adapters/console/mailSender";
 import { createHmacSessionCodec } from "@repo/core/adapters/webcrypto/hmacSessionCodec";
@@ -146,6 +147,7 @@ export function createRequestContainer(
       secrets.directoryRoutingKeyring,
     ),
     identityTuning: createIdentityTuning(),
+    memoGateway: createMemoGateway(config.bindings),
     passwordHasher: createPbkdf2PasswordHasher(),
     sessionCodec: createHmacSessionCodec({
       secret: secrets.sessionSecret,

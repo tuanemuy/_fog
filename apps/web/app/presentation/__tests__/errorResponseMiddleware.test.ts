@@ -2,6 +2,7 @@ import {
   FakeLogger,
   trippingIdentityGateway,
 } from "@repo/core/application/__tests__/fakes";
+import { trippingMemoGateway } from "@repo/core/application/__tests__/fakes/fakeMemoGateway";
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import {
@@ -65,6 +66,9 @@ function installContainer(): void {
     config: { ...content, appUrl: "https://app.example" },
     identityGateway: trippingIdentityGateway((name) => trip(`reach ${name}`)),
     identityTuning: createIdentityTuning(),
+    memoGateway: trippingMemoGateway((name) => {
+      throw new Error(`the presentation layer must not touch ${name}`);
+    }),
     passwordHasher: {
       hash: async () => trip("hash a password"),
       verify: async () => trip("verify a password"),

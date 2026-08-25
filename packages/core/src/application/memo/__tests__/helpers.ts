@@ -1,0 +1,162 @@
+import { runInDurableObject } from "cloudflare:test";
+import type { RequestContainer } from "@repo/core/application/di/types";
+import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
+import { Actor, UserId } from "@repo/core/domain/identity/valueObject";
+import { Memo } from "@repo/core/domain/memo/entity";
+import {
+  initialiseUserData,
+  seamOf,
+} from "../../../adapters/cloudflare/__tests__/helpers";
+import {
+  createTestContainer,
+  inUserDataStorage,
+  userDataStub,
+} from "../../identity/__tests__/helpers";
+
+export {
+  capture,
+  createTestContainer,
+  inUserDataStorage,
+  userDataStub,
+} from "../../identity/__tests__/helpers";
+
+// A Durable Object is its name, so a fresh name is a fresh, empty object.
+// The per-module prefix keeps two suites in one isolate from addressing
+// the same one.
+const SUITE = crypto.randomUUID().slice(0, 8);
+let account = 0;
+
+/**
+ * An initialised User Data DO and a container pointed at it.
+ *
+ * The schema gate is driven directly rather than by registering through
+ * the identity saga: no memo path reads the account or settings rows, and
+ * paying for a four-phase saga per case buys nothing these suites measure.
+ * `initialiseUserData` is the same seam the adapter suites use, and it is
+ * the production gate — only its `allowInitialize` branch is taken, which
+ * production reserves for `initialize-account`.
+ */
+export async function withAccount(): Promise<{
+  container: RequestContainer;
+  userId: string;
+}> {
+  account += 1;
+  const userId = `memo-${SUITE}-${account}`;
+  await initialiseUserData(userId);
+  return { container: createTestContainer(), userId };
+}
+
+let seed = 0;
+
+/**
+ * Writes one memo at a chosen instant, through the production seams.
+ *
+ * `postedAt` is an argument because the posting entry reads the object's
+ * own clock, and every paging property under test is about memos at
+ * *different* instants. Going through `MemoRepository` rather than raw
+ * SQL is what keeps the search entry in step with the row, so the same
+ * fixture serves the projection suites.
+ */
+export async function seedMemo(
+  userId: string,
+  body: string,
+  postedAt: Date,
+): Promise<string> {
+  seed += 1;
+  const id = `memo-${seed.toString().padStart(6, "0")}`;
+  await runInDurableObject(userDataStub(userId), async (instance) => {
+    await seamOf<UserDataUnitOfWorkContext>(instance).runUnitOfWork((ctx) => {
+      const { memo, initialRevision } = Memo.create(
+        {
+          id,
+          userId,
+          body,
+          actor: Actor.user(UserId.create(userId)),
+        },
+        postedAt,
+      );
+      ctx.memoRepository.insert(memo);
+      ctx.memoRepository.insertRevision(initialRevision);
+    });
+  });
+  return id;
+}
+
+/**
+ * Writes several memos one millisecond apart, oldest first, and answers
+ * their ids in **timeline order** (newest first) so an expectation reads
+ * the way the screen does.
+ */
+export async function seedTimeline(
+  userId: string,
+  entries: readonly Readonly<{ body: string; postedAt: Date }>[],
+): Promise<string[]> {
+  const ids: string[] = [];
+  for (const entry of entries) {
+    ids.push(await seedMemo(userId, entry.body, entry.postedAt));
+  }
+  return ids.reverse();
+}
+
+/**
+ * Moves a memo to the trash by writing the columns directly.
+ *
+ * `MemoRepository.save` belongs to the slice that owns soft delete, so
+ * there is no port call to make here; what these suites need is only the
+ * stored state a trashed memo has, as a fixture.
+ */
+export async function trashMemo(userId: string, memoId: string): Promise<void> {
+  const now = Date.now();
+  await inUserDataStorage(userId, (storage) => {
+    storage.sql.exec(
+      `UPDATE memos
+       SET status = 'trashed', trashed_at = ?, purge_after = ?, version = version + 1
+       WHERE id = ?`,
+      now,
+      now + 30 * 86_400_000,
+      memoId,
+    );
+  });
+}
+
+/**
+ * The ids the full-text index answers with for a term.
+ *
+ * The index is external-content, so a match is resolved back through
+ * `search_entries` by rowid — which is exactly the join that breaks when
+ * the delete command is written as an ordinary `DELETE`. Asking what the
+ * index *finds* is the only way that failure is observable at all.
+ *
+ * The tokenizer is trigram, so a term shorter than three characters is
+ * not a query it can answer.
+ */
+export async function searchIndexHits(
+  userId: string,
+  term: string,
+): Promise<string[]> {
+  return inUserDataStorage(userId, (storage) =>
+    storage.sql
+      .exec<{ id: string }>(
+        `SELECT e.id AS id FROM search_fts f
+         JOIN search_entries e ON e.rowid = f.rowid
+         WHERE search_fts MATCH ?
+         ORDER BY e.id`,
+        `"${term.replace(/"/g, '""')}"`,
+      )
+      .toArray()
+      .map((row) => row.id),
+  );
+}
+
+export async function countRowsOf(
+  userId: string,
+  table: string,
+): Promise<number> {
+  return inUserDataStorage(
+    userId,
+    (storage) =>
+      storage.sql
+        .exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)
+        .toArray()[0]?.n ?? 0,
+  );
+}

@@ -9,6 +9,7 @@
 import type { PasswordHasher } from "@repo/core/domain/identity/ports/passwordHasher";
 import type { IdentityGateway } from "../identity/gateway";
 import type { IdentityTuning } from "../identity/tuning";
+import type { MemoGateway } from "../memo/gateway";
 import type { Clock } from "../ports/clock";
 import type { IdGenerator } from "../ports/idGenerator";
 import type { Logger } from "../ports/logger";
@@ -40,11 +41,11 @@ export type SharedDeps = Readonly<{
  *
  * **No unit of work.** The transaction scope is a Durable Object, and the
  * request path cannot open one: it calls in, and the object runs the unit
- * of work on the far side. `identityGateway` is that call, and it is the
- * only route from a usecase to stored identity state. Repositories stay
- * off the container for the same reason they always did — the UoW context
- * is their single point of issue, and that context exists inside the
- * object.
+ * of work on the far side. `identityGateway` / `memoGateway` are those
+ * calls, and they are the only route from a usecase to stored state.
+ * Repositories stay off the container for the same reason they always did
+ * — the UoW context is their single point of issue, and that context
+ * exists inside the object.
  *
  * `passwordHasher` is a deliberate exception — a domain port that is not a
  * repository, touches no storage, and must run *before* any transaction
@@ -62,6 +63,7 @@ export type RequestContainer = SharedDeps &
     config: AppConfig;
     identityGateway: IdentityGateway;
     identityTuning: IdentityTuning;
+    memoGateway: MemoGateway;
     passwordHasher: PasswordHasher;
     sessionCodec: SessionCodec;
   }>;

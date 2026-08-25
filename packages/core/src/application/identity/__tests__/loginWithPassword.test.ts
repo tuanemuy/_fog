@@ -3,7 +3,11 @@ import { SystemClock } from "@repo/core/application/ports/clock";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { describe, expect, it, vi } from "vitest";
 import { content } from "../../../config";
-import { FakeLogger, trippingIdentityGateway } from "../../__tests__/fakes";
+import {
+  FakeLogger,
+  trippingIdentityGateway,
+  trippingMemoGateway,
+} from "../../__tests__/fakes";
 import { effectiveFailedAttempts, failureOutcome } from "../loginWithPassword";
 import type { CredentialMappingView } from "../rpc";
 import { createIdentityTuning } from "../tuning";
@@ -51,6 +55,9 @@ function container(
     config: { ...content, appUrl: "http://localhost:3000" },
     identityGateway: absentCredential,
     identityTuning: createIdentityTuning(),
+    memoGateway: trippingMemoGateway((name) => {
+      throw new Error(`login must not touch ${name}`);
+    }),
     passwordHasher: {
       hash: async () => {
         throw new Error("login must not hash");

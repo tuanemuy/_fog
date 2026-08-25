@@ -4,6 +4,7 @@ import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution
 import { User } from "@repo/core/domain/identity/entity";
 import { CredentialId } from "@repo/core/domain/identity/valueObject";
 import { describe, expect, it } from "vitest";
+import { USER_DATA_TABLES } from "../schema/userData";
 import type { UserDataDurableObject } from "../userDataDurableObject";
 import { nextUserId, seamOf, userDataStub } from "./helpers";
 
@@ -116,7 +117,10 @@ describe("the initialisation branch on a User Data DO", () => {
         ctx.userSettingsRepository.insert(user(userId));
       });
 
-      expect(tableCount(state.storage)).toBe(7);
+      // Read from the roster rather than written as a number: what this
+      // case is about is that the schema landed whole in the same
+      // transaction, not how many tables the schema happens to have.
+      expect(tableCount(state.storage)).toBe(USER_DATA_TABLES.length);
       expect(
         state.storage.sql
           .exec<{ n: number }>("SELECT count(*) AS n FROM account")

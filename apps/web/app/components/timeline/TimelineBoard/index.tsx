@@ -77,13 +77,18 @@ function pendingMemo(body: string, at: Date): TimelineItemView {
 }
 
 /**
- * A continuation that failed, and which end of the list asked for it.
+ * A continuation that failed, and which list asked for it from which end.
  *
  * The direction travels with the message because the recovery is not the
  * same on both ends: the retry has to re-read the side the reader asked
- * for, and only a failure on the older side may disarm the sentinel.
+ * for, and only a failure on the older side may disarm the sentinel. The
+ * view key travels with it for the same reason `ListState` carries one —
+ * a read that failed after the reader moved on failed for a list that is
+ * no longer on screen, and neither its message nor the sentinel it would
+ * disarm belongs to the one that is.
  */
 type LoadError = Readonly<{
+  key: string;
   direction: "older" | "newer";
   message: string;
 }>;
@@ -229,6 +234,11 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     if (list.key !== viewKey) setDismissedNotice(false);
   }
 
+  // A failure that landed after the reader had already moved on answers
+  // for a list that is no longer on screen.
+  const activeError =
+    loadError !== null && loadError.key === viewKey ? loadError : null;
+
   const base = useMemo(
     () => (posted.length === 0 ? list.items : [...posted, ...list.items]),
     [posted, list.items],
@@ -330,24 +340,37 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
     async (direction: "older" | "newer") => {
       const cursor = direction === "older" ? olderCursor : newerCursor;
       if (cursor === null || loading !== null) return;
+      const key = viewKey;
       setLoading(direction);
       try {
         const page = await loadTimeline({
           data: { cursor, direction, limit: pageSize, keyword },
         });
-        setList((current) => appendPage(current, direction, page));
+        setList((current) => appendPage(current, key, direction, page));
         // A read that succeeded answers for its own end of the list only;
-        // a failure still standing on the other end has not been resolved.
+        // a failure still standing on the other end — or on another list —
+        // has not been resolved.
         setLoadError((current) =>
-          current === null || current.direction === direction ? null : current,
+          current === null ||
+          (current.key === key && current.direction === direction)
+            ? null
+            : current,
         );
       } catch (error) {
-        setLoadError({ direction, message: displayError(error) });
+        setLoadError({ key, direction, message: displayError(error) });
       } finally {
         setLoading(null);
       }
     },
-    [keyword, loadTimeline, loading, newerCursor, olderCursor, pageSize],
+    [
+      keyword,
+      loadTimeline,
+      loading,
+      newerCursor,
+      olderCursor,
+      pageSize,
+      viewKey,
+    ],
   );
 
   // The sentinel is what turns scrolling into a read: it sits below the
@@ -360,7 +383,7 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
   // end — and without leaving a gap for the retry below to be pressed in.
   // Resuming is the reader's to ask for. A failure on the newer side says
   // nothing about this end and leaves it armed.
-  const olderFailed = loadError?.direction === "older";
+  const olderFailed = activeError?.direction === "older";
   const sentinelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const node = sentinelRef.current;
@@ -378,8 +401,8 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
   }, [loadMore, olderCursor, olderFailed]);
 
   const retryLoad = () => {
-    if (loadError === null) return;
-    const direction = loadError.direction;
+    if (activeError === null) return;
+    const direction = activeError.direction;
     setLoadError(null);
     void loadMore(direction);
   };
@@ -503,8 +526,8 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
         </div>
       ) : null}
 
-      {loadError !== null && loadError.direction === "newer" ? (
-        <LoadErrorNotice error={loadError} onRetry={retryLoad} />
+      {activeError !== null && activeError.direction === "newer" ? (
+        <LoadErrorNotice error={activeError} onRetry={retryLoad} />
       ) : newerCursor !== null ? (
         <div className="mt-lg flex justify-center">
           <button
@@ -569,8 +592,8 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
         )}
       </div>
 
-      {loadError !== null && loadError.direction === "older" ? (
-        <LoadErrorNotice error={loadError} onRetry={retryLoad} />
+      {activeError !== null && activeError.direction === "older" ? (
+        <LoadErrorNotice error={activeError} onRetry={retryLoad} />
       ) : null}
 
       {loading === "older" ? (

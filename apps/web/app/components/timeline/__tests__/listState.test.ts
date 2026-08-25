@@ -48,6 +48,7 @@ describe("rebaseList", () => {
   it("drops what was read when the view changed", () => {
     const current = appendPage(
       seedList("head", seed([m.m5, m.m4], { older: "c:m4" })),
+      "head",
       "older",
       { items: [m.m3], nextCursor: "c:m3" },
     );
@@ -70,6 +71,7 @@ describe("rebaseList", () => {
         "date:2026-07-22",
         seed([m.m4, m.m3], { older: "c:m3", newer: "c:m4n" }),
       ),
+      "date:2026-07-22",
       "older",
       { items: [m.m2, m.m1], nextCursor: "c:m1" },
     );
@@ -100,6 +102,7 @@ describe("rebaseList", () => {
   it("keeps the current newer cursor when the list starts above the seed", () => {
     const current = appendPage(
       seedList("date:2026-07-22", seed([m.m3, m.m2], { newer: "c:m3n" })),
+      "date:2026-07-22",
       "newer",
       { items: [m.m5, m.m4], nextCursor: "c:m5n" },
     );
@@ -144,7 +147,7 @@ describe("appendPage", () => {
   it("appends an older page to the tail without repeating what is held", () => {
     const current = seedList("head", seed([m.m5, m.m4], { older: "c:m4" }));
 
-    const next = appendPage(current, "older", {
+    const next = appendPage(current, "head", "older", {
       items: [m.m4, m.m3, m.m2],
       nextCursor: "c:m2",
     });
@@ -159,7 +162,7 @@ describe("appendPage", () => {
       seed([m.m3, m.m2], { older: "c:m2", newer: "c:m3n" }),
     );
 
-    const next = appendPage(current, "newer", {
+    const next = appendPage(current, "date:2026-07-22", "newer", {
       items: [m.m5, m.m4, m.m3],
       nextCursor: "c:m5n",
     });
@@ -174,11 +177,47 @@ describe("appendPage", () => {
   it("disarms its own end when the page has no continuation", () => {
     const current = seedList("head", seed([m.m5], { older: "c:m5" }));
 
-    const next = appendPage(current, "older", {
+    const next = appendPage(current, "head", "older", {
       items: [m.m4],
       nextCursor: null,
     });
 
     expect(next.olderCursor).toBeNull();
+  });
+
+  // The read was issued against the unfiltered head and the reader filtered
+  // while it was in flight. Its memos do not match the filter, and its
+  // cursor walks the unfiltered list, so the arrival is not a continuation
+  // of anything on screen.
+  it("drops a page read for a view the list has left", () => {
+    const filtered = seedList(
+      "head:検索語",
+      seed([m.m5, m.m4], { older: "c:m4-filtered" }),
+    );
+
+    const next = appendPage(filtered, "head", "older", {
+      items: [m.m3, m.m2],
+      nextCursor: "c:m2-unfiltered",
+    });
+
+    expect(next).toBe(filtered);
+    expect(ids(next)).toEqual(["m5", "m4"]);
+    expect(next.olderCursor).toBe("c:m4-filtered");
+  });
+
+  // The mirror on the other end: a jump left while its newer side was
+  // being read must not have the arriving page prepended to the list that
+  // replaced it.
+  it("drops a newer page read for a view the list has left", () => {
+    const head = seedList("head", seed([m.m3, m.m2], { newer: "c:m3n" }));
+
+    const next = appendPage(head, "date:2026-07-22", "newer", {
+      items: [m.m5, m.m4],
+      nextCursor: "c:m5n-jump",
+    });
+
+    expect(next).toBe(head);
+    expect(ids(next)).toEqual(["m3", "m2"]);
+    expect(next.newerCursor).toBe("c:m3n");
   });
 });

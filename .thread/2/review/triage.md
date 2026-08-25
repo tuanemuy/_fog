@@ -116,3 +116,15 @@ fix内訳: domain 2 / usecase 2 / infrastructure 3 / frontend 8
 R4: 新規 5 / fix 2 / fix-editorial 3 / wont-fix 1 / defer 0 / 継承 1（**方針フェーズ: 省略** — Blocker ゼロ・7件・いずれも判定が一意に決まるためメインが直接仕分けた）
 
 fix内訳: domain 1 / usecase 1 / infrastructure 1 / frontend 2
+
+## R5 の指摘
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `TimelineBoard/index.tsx:loadMore/ビュー切替中の応答混入` | R5 | fix | 飛行中の追加読み込みの応答がビュー切替後のリストへ無条件に取り込まれ、絞り込み結果に非該当メモが並び、カーソルが別母集団のものに書き換わって欠落が生じる | 0 |
+
+R5: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（**方針フェーズ: 省略** — 新規1件・独立・fix 系のため review-loop.md の省略条件に該当）
+
+fix内訳: domain 0→休止 / usecase 0→休止 / infrastructure 0→休止 / frontend 1（継続）
+
+網羅性の確認: TC カバレッジ 67/67、P-04 機能 7/7・状態 6/6 成立。

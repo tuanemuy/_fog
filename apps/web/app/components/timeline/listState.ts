@@ -83,15 +83,25 @@ export function rebaseList(
  * The page can overlap what is already held — a memo posted between the
  * two reads shifts everything after it — so ids already in the list are
  * dropped rather than drawn twice.
+ *
+ * `key` is the view the read was issued under, and a page belongs only to
+ * the list it was read from: a read still in flight when the reader
+ * filters or jumps comes back describing a population this list no longer
+ * is, and taking it in would both put memos the view excludes on screen
+ * and continue from a cursor that walks another list. The key is asked for
+ * rather than assumed so that no caller can append without saying which
+ * list the page answers for.
  */
 export function appendPage(
   current: ListState,
+  key: string,
   direction: "older" | "newer",
   page: Readonly<{
     items: readonly TimelineItemView[];
     nextCursor: string | null;
   }>,
 ): ListState {
+  if (current.key !== key) return current;
   const known = new Set(current.items.map((item) => item.id));
   const fresh = page.items.filter((item) => !known.has(item.id));
   return {

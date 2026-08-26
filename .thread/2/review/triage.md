@@ -140,3 +140,14 @@ R6: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（**方
 fix内訳: domain 休止 / usecase 休止 / infrastructure 休止 / frontend 1（継続）
 
 R5 修正の検証: `LoadError` のキー付き化と `setLoading` の前提はいずれも正しいと確認。`appendPage` のキーガードのみ ABA の穴が残っていた。
+
+## R7 の指摘（Frontend のみ。他3観点は休止中）
+
+指摘なし。
+
+R7: 新規 0 / fix 0 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 不要 — 指摘ゼロ）
+
+fix内訳: domain 休止 / usecase 休止 / infrastructure 休止 / frontend 0
+
+R6 修正の検証: `epoch` が進む条件・上位集合のときに進めない判断・`loadMore` の依存配列、いずれも正しいと確認。
+**アクティブ観点で fix ゼロ。休止中の観点があるため、次に General Review 1体の確認ラウンド（R8）を行う。**

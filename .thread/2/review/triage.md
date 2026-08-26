@@ -128,3 +128,15 @@ R5: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（**方
 fix内訳: domain 0→休止 / usecase 0→休止 / infrastructure 0→休止 / frontend 1（継続）
 
 網羅性の確認: TC カバレッジ 67/67、P-04 機能 7/7・状態 6/6 成立。
+
+## R6 の指摘（Frontend のみ。他3観点は R5 の fix ゼロにより休止）
+
+| Key | 初出 | 判定 | 理由（一行） | 再指摘 |
+|---|---|---|---|---|
+| `listState.ts:appendPage/ABA` | R6 | fix | ビューキー・ガードが A→B→A を通し、`staleTime: Infinity` でキャッシュされたルートを往復すると飛行中だった応答が素通りしてリスト途中が欠落する | 0 |
+
+R6: 新規 1 / fix 1 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（**方針フェーズ: 省略** — 新規1件・独立・fix 系のため省略条件に該当）
+
+fix内訳: domain 休止 / usecase 休止 / infrastructure 休止 / frontend 1（継続）
+
+R5 修正の検証: `LoadError` のキー付き化と `setLoading` の前提はいずれも正しいと確認。`appendPage` のキーガードのみ ABA の穴が残っていた。

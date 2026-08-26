@@ -46,12 +46,11 @@ describe("rebaseList", () => {
   // client continue a list this seed is not part of, and joining them
   // would show memos the view excludes.
   it("drops what was read when the view changed", () => {
-    const current = appendPage(
-      seedList("head", seed([m.m5, m.m4], { older: "c:m4" })),
-      "head",
-      "older",
-      { items: [m.m3], nextCursor: "c:m3" },
-    );
+    const held = seedList("head", seed([m.m5, m.m4], { older: "c:m4" }));
+    const current = appendPage(held, held.epoch, "older", {
+      items: [m.m3],
+      nextCursor: "c:m3",
+    });
     const next = seed([m.m2], { older: "c:m2", newer: "c:m2n" });
 
     const rebased = rebaseList(current, "keyword:memo", next);
@@ -66,15 +65,14 @@ describe("rebaseList", () => {
   // reader is ten pages down. Taking the seed's older cursor here would
   // re-read the pages already on screen.
   it("keeps the current older cursor when the list runs past the seed", () => {
-    const current = appendPage(
-      seedList(
-        "date:2026-07-22",
-        seed([m.m4, m.m3], { older: "c:m3", newer: "c:m4n" }),
-      ),
+    const held = seedList(
       "date:2026-07-22",
-      "older",
-      { items: [m.m2, m.m1], nextCursor: "c:m1" },
+      seed([m.m4, m.m3], { older: "c:m3", newer: "c:m4n" }),
     );
+    const current = appendPage(held, held.epoch, "older", {
+      items: [m.m2, m.m1],
+      nextCursor: "c:m1",
+    });
     const next = seed([m.m5, m.m4], { older: "c:m4", newer: "c:m5n" });
 
     const rebased = rebaseList(current, "date:2026-07-22", next);
@@ -100,12 +98,14 @@ describe("rebaseList", () => {
   // continued by the button sits above the seed, so the seed's newer
   // cursor would re-read what is already at the top.
   it("keeps the current newer cursor when the list starts above the seed", () => {
-    const current = appendPage(
-      seedList("date:2026-07-22", seed([m.m3, m.m2], { newer: "c:m3n" })),
+    const held = seedList(
       "date:2026-07-22",
-      "newer",
-      { items: [m.m5, m.m4], nextCursor: "c:m5n" },
+      seed([m.m3, m.m2], { newer: "c:m3n" }),
     );
+    const current = appendPage(held, held.epoch, "newer", {
+      items: [m.m5, m.m4],
+      nextCursor: "c:m5n",
+    });
     const next = seed([m.m3, m.m2], { newer: "c:m3n", older: "c:m2" });
 
     const rebased = rebaseList(current, "date:2026-07-22", next);
@@ -147,7 +147,7 @@ describe("appendPage", () => {
   it("appends an older page to the tail without repeating what is held", () => {
     const current = seedList("head", seed([m.m5, m.m4], { older: "c:m4" }));
 
-    const next = appendPage(current, "head", "older", {
+    const next = appendPage(current, current.epoch, "older", {
       items: [m.m4, m.m3, m.m2],
       nextCursor: "c:m2",
     });
@@ -162,7 +162,7 @@ describe("appendPage", () => {
       seed([m.m3, m.m2], { older: "c:m2", newer: "c:m3n" }),
     );
 
-    const next = appendPage(current, "date:2026-07-22", "newer", {
+    const next = appendPage(current, current.epoch, "newer", {
       items: [m.m5, m.m4, m.m3],
       nextCursor: "c:m5n",
     });
@@ -177,7 +177,7 @@ describe("appendPage", () => {
   it("disarms its own end when the page has no continuation", () => {
     const current = seedList("head", seed([m.m5], { older: "c:m5" }));
 
-    const next = appendPage(current, "head", "older", {
+    const next = appendPage(current, current.epoch, "older", {
       items: [m.m4],
       nextCursor: null,
     });
@@ -190,18 +190,21 @@ describe("appendPage", () => {
   // cursor walks the unfiltered list, so the arrival is not a continuation
   // of anything on screen.
   it("drops a page read for a view the list has left", () => {
-    const filtered = seedList(
+    const head = seedList("head", seed([m.m5, m.m4], { older: "c:m4" }));
+    const inFlight = head.epoch;
+    const filtered = rebaseList(
+      head,
       "head:検索語",
-      seed([m.m5, m.m4], { older: "c:m4-filtered" }),
+      seed([m.m4], { older: "c:m4-filtered" }),
     );
 
-    const next = appendPage(filtered, "head", "older", {
+    const next = appendPage(filtered, inFlight, "older", {
       items: [m.m3, m.m2],
       nextCursor: "c:m2-unfiltered",
     });
 
     expect(next).toBe(filtered);
-    expect(ids(next)).toEqual(["m5", "m4"]);
+    expect(ids(next)).toEqual(["m4"]);
     expect(next.olderCursor).toBe("c:m4-filtered");
   });
 
@@ -209,9 +212,18 @@ describe("appendPage", () => {
   // being read must not have the arriving page prepended to the list that
   // replaced it.
   it("drops a newer page read for a view the list has left", () => {
-    const head = seedList("head", seed([m.m3, m.m2], { newer: "c:m3n" }));
+    const jumped = seedList(
+      "date:2026-07-22",
+      seed([m.m3, m.m2], { newer: "c:m3n-jump" }),
+    );
+    const inFlight = jumped.epoch;
+    const head = rebaseList(
+      jumped,
+      "head",
+      seed([m.m3, m.m2], { newer: "c:m3n" }),
+    );
 
-    const next = appendPage(head, "date:2026-07-22", "newer", {
+    const next = appendPage(head, inFlight, "newer", {
       items: [m.m5, m.m4],
       nextCursor: "c:m5n-jump",
     });
@@ -219,5 +231,94 @@ describe("appendPage", () => {
     expect(next).toBe(head);
     expect(ids(next)).toEqual(["m3", "m2"]);
     expect(next.newerCursor).toBe("c:m3n");
+  });
+
+  // A view key is a value, so leaving a view and coming back restores it —
+  // both routes are cached under `staleTime: Infinity`, so the round trip
+  // can settle without a single request. The list is a new one built from
+  // one seed, and a read issued three pages down before the trip would put
+  // its page directly under page one: the pages in between are then behind
+  // no cursor at all and only a reload brings them back.
+  it("drops a page read before the view was left and returned to", () => {
+    const head = seedList("head", seed([m.m5, m.m4], { older: "c:m4" }));
+    const scrolled = appendPage(head, head.epoch, "older", {
+      items: [m.m3],
+      nextCursor: "c:m3",
+    });
+    const inFlight = scrolled.epoch;
+
+    const filtered = rebaseList(
+      scrolled,
+      "head:検索語",
+      seed([m.m4], { older: "c:m4-filtered" }),
+    );
+    const back = rebaseList(
+      filtered,
+      "head",
+      seed([m.m5, m.m4], { older: "c:m4" }),
+    );
+
+    expect(back.key).toBe("head");
+    expect(ids(back)).toEqual(["m5", "m4"]);
+
+    const next = appendPage(back, inFlight, "older", {
+      items: [m.m2, m.m1],
+      nextCursor: null,
+    });
+
+    expect(next).toBe(back);
+    expect(ids(next)).toEqual(["m5", "m4"]);
+    expect(next.olderCursor).toBe("c:m4");
+  });
+
+  // The same hole without the round trip: enough written elsewhere between
+  // two reads of one view leaves the seed sharing nothing with the list, so
+  // the merge keeps the seed alone and the cursors move to it. The page
+  // still in flight continues a tail that is no longer under it.
+  it("drops a page read before a same-view rebase met nothing it held", () => {
+    const held = seedList("head", seed([m.m2, m.m1], { older: "c:m1" }));
+    const inFlight = held.epoch;
+
+    const rebased = rebaseList(
+      held,
+      "head",
+      seed([m.m5, m.m4], { older: "c:m4" }),
+    );
+
+    expect(ids(rebased)).toEqual(["m5", "m4"]);
+
+    const next = appendPage(rebased, inFlight, "older", {
+      items: [m.m1],
+      nextCursor: null,
+    });
+
+    expect(next).toBe(rebased);
+    expect(ids(next)).toEqual(["m5", "m4"]);
+    expect(next.olderCursor).toBe("c:m4");
+  });
+
+  // And the case the guard must not reach: the `router.invalidate()` after
+  // a post re-reads the same view and the seed still meets the list, so a
+  // page read before it continues exactly what it was read from.
+  it("takes a page read before the refetch a post triggers", () => {
+    const held = seedList("head", seed([m.m4, m.m3], { older: "c:m3" }));
+    const inFlight = held.epoch;
+
+    const rebased = rebaseList(
+      held,
+      "head",
+      seed([m.m5, m.m4], { older: "c:m4-refetched" }),
+    );
+
+    expect(ids(rebased)).toEqual(["m5", "m4", "m3"]);
+    expect(rebased.olderCursor).toBe("c:m3");
+
+    const next = appendPage(rebased, inFlight, "older", {
+      items: [m.m2, m.m1],
+      nextCursor: "c:m1",
+    });
+
+    expect(ids(next)).toEqual(["m5", "m4", "m3", "m2", "m1"]);
+    expect(next.olderCursor).toBe("c:m1");
   });
 });

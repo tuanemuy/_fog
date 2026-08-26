@@ -82,13 +82,13 @@ function pendingMemo(body: string, at: Date): TimelineItemView {
  * The direction travels with the message because the recovery is not the
  * same on both ends: the retry has to re-read the side the reader asked
  * for, and only a failure on the older side may disarm the sentinel. The
- * view key travels with it for the same reason `ListState` carries one —
- * a read that failed after the reader moved on failed for a list that is
+ * read series travels with it for the same reason `ListState` carries one
+ * — a read that failed after the reader moved on failed for a list that is
  * no longer on screen, and neither its message nor the sentinel it would
  * disarm belongs to the one that is.
  */
 type LoadError = Readonly<{
-  key: string;
+  epoch: number;
   direction: "older" | "newer";
   message: string;
 }>;
@@ -237,7 +237,7 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
   // A failure that landed after the reader had already moved on answers
   // for a list that is no longer on screen.
   const activeError =
-    loadError !== null && loadError.key === viewKey ? loadError : null;
+    loadError !== null && loadError.epoch === list.epoch ? loadError : null;
 
   const base = useMemo(
     () => (posted.length === 0 ? list.items : [...posted, ...list.items]),
@@ -335,42 +335,39 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
 
   const olderCursor = list.olderCursor;
   const newerCursor = list.newerCursor;
+  const epoch = list.epoch;
 
   const loadMore = useCallback(
     async (direction: "older" | "newer") => {
       const cursor = direction === "older" ? olderCursor : newerCursor;
       if (cursor === null || loading !== null) return;
-      const key = viewKey;
+      const issuedIn = epoch;
       setLoading(direction);
       try {
         const page = await loadTimeline({
           data: { cursor, direction, limit: pageSize, keyword },
         });
-        setList((current) => appendPage(current, key, direction, page));
+        setList((current) => appendPage(current, issuedIn, direction, page));
         // A read that succeeded answers for its own end of the list only;
         // a failure still standing on the other end — or on another list —
         // has not been resolved.
         setLoadError((current) =>
           current === null ||
-          (current.key === key && current.direction === direction)
+          (current.epoch === issuedIn && current.direction === direction)
             ? null
             : current,
         );
       } catch (error) {
-        setLoadError({ key, direction, message: displayError(error) });
+        setLoadError({
+          epoch: issuedIn,
+          direction,
+          message: displayError(error),
+        });
       } finally {
         setLoading(null);
       }
     },
-    [
-      keyword,
-      loadTimeline,
-      loading,
-      newerCursor,
-      olderCursor,
-      pageSize,
-      viewKey,
-    ],
+    [epoch, keyword, loadTimeline, loading, newerCursor, olderCursor, pageSize],
   );
 
   // The sentinel is what turns scrolling into a read: it sits below the

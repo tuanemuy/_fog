@@ -171,3 +171,15 @@ fix内訳: general 0（休止した domain / usecase / infrastructure を横断�
 - 台帳の総 Key 数: 72（fix 55 / fix-editorial 13 / wont-fix 1 / defer 2 / 継承 2）
 - defer で起票・追記した Issue: **#89**（spec と実装・実測の食い違い2件を束ねた）
 - wont-fix 1件: `timeline/TimelineBoard/index.tsx:newer-load/上方向スクロール駆動の不在`（ADR-014 で決着）
+
+## R9 の指摘（スコープラウンド・Phase 4 戻り）
+
+**対象:** `apps/web/app/presentation/errorDisplay.ts` / `apps/web/app/presentation/__tests__/errorDisplay.test.ts`
+
+指摘なし。
+
+R9: 新規 0 / fix 0 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 不要 — 指摘ゼロ）
+
+fix内訳: general 0（スコープラウンドのため全観点は起動しない。フルの fix ゼロは R8 で観測済み）
+
+**スコープラウンドで fix ゼロ。APPROVED。再検証（Phase 4）へ進む。**

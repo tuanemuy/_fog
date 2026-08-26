@@ -44,8 +44,8 @@ describe("toTimelineView", () => {
     });
   });
 
-  // ADR-007: an arrival aimed at one memo wins over both, and drops the
-  // filter rather than being sent somewhere it would then be hidden.
+  // An arrival aimed at one memo wins over both, and drops the filter
+  // rather than being sent somewhere it would then be hidden.
   it("lets a memo arrival win over a date and a keyword", () => {
     const view = toTimelineView({
       memoId: "m1",

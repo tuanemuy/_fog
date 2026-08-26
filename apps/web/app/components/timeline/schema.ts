@@ -62,7 +62,7 @@ export type TimelineSearch = z.infer<typeof timelineSearchSchema>;
  *
  * The three reads are exclusive: an arrival aimed at one memo wins over a
  * date, and a date over the plain head of the list. A positioned arrival
- * carries no keyword at all (ADR-007) — being sent to a memo and then not
+ * carries no keyword at all — being sent to a memo and then not
  * shown it because a filter was still on is the one outcome the caller
  * cannot have meant — and expressing that here is what keeps a seed read
  * without a filter from ever sitting above pages read with one.

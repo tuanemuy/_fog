@@ -43,9 +43,9 @@ export type SharedDeps = Readonly<{
  * request path cannot open one: it calls in, and the object runs the unit
  * of work on the far side. `identityGateway` / `memoGateway` are those
  * calls, and they are the only route from a usecase to stored state.
- * Repositories stay off the container for the same reason they always did
- * — the UoW context is their single point of issue, and that context
- * exists inside the object.
+ * Repositories stay off the container for the same reason: the UoW
+ * context is their single point of issue, and that context exists inside
+ * the object.
  *
  * `passwordHasher` is a deliberate exception — a domain port that is not a
  * repository, touches no storage, and must run *before* any transaction

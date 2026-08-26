@@ -428,9 +428,6 @@ function toAroundView(around: TimelineAround): TimelineAroundRpcView {
   };
 }
 
-// The value objects are rebuilt here rather than trusted from the wire:
-// this reconstruction is the second of the two input-validation points,
-// and the RPC hop is not a third one.
 function credentialKindOf(raw: string): CredentialKind {
   if (raw !== "email" && raw !== "sso") {
     throw new ValidationError("INVALID_RPC_INPUT", "Unknown credential kind");

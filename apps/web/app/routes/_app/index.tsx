@@ -33,9 +33,8 @@ export const Route = createFileRoute("/_app/")({
   // fresh one and drop the list back to the skeleton. Freshness after a
   // post comes from the explicit `router.invalidate()`. DEV keeps `0` so an
   // HMR edit is picked up on the next navigation instead of being masked by
-  // the cached promise — the same trade `__root.tsx` and
-  // `docs/frontend_implementation_example.md` make, and it means a revisit
-  // does drop to the skeleton under `pnpm dev`.
+  // the cached promise — the same trade `__root.tsx` makes, and it means a
+  // revisit does drop to the skeleton under `pnpm dev`.
   staleTime: import.meta.env.DEV ? 0 : Number.POSITIVE_INFINITY,
   loader: async ({ deps }) => {
     const { Feed } = await renderTimeline({ data: deps });

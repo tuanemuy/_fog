@@ -67,7 +67,7 @@ describe("renderErrorMessage", () => {
 
   // The `""` key carries a top-level type mismatch (`null` POSTed in place
   // of the object), whose message is zod's raw English default — the one
-  // fieldErrors entry no schema wrote Japanese wording for. Issue #59.
+  // fieldErrors entry no schema wrote Japanese wording for.
   it("substitutes generic wording for the field-less empty-string key", () => {
     const error: SerializedError = {
       kind: "validation",
@@ -254,9 +254,9 @@ describe("displayError", () => {
   // What a screen holds is not always what it caught. `TimelineBoard` and
   // `LogoutButton` both keep `extractSerializedError(error)` in state and
   // render it on a later pass, so the value reaching here is the payload,
-  // not the throw. Extracting it a second time answered `unknown` and
-  // every kind read as the same generic wording — an over-long memo body
-  // among them.
+  // not the throw. Extracting it a second time answers `unknown`, and
+  // every kind then reads as the same generic wording — an over-long memo
+  // body among them.
   it.each([
     [
       "business",

@@ -230,7 +230,7 @@ export function mergeTimelineItems(
 }
 
 /**
- * Which of the screen's three list states P-04 is in.
+ * Which of the screen's three list states the timeline is in.
  *
  * The distinction that matters is between "you have written nothing" and
  * "nothing here matches", and a positioned arrival that fell back to the

@@ -151,3 +151,23 @@ fix内訳: domain 休止 / usecase 休止 / infrastructure 休止 / frontend 0
 
 R6 修正の検証: `epoch` が進む条件・上位集合のときに進めない判断・`loadMore` の依存配列、いずれも正しいと確認。
 **アクティブ観点で fix ゼロ。休止中の観点があるため、次に General Review 1体の確認ラウンド（R8）を行う。**
+
+## R8 の指摘（確認ラウンド — General Review 1体）
+
+指摘なし。
+
+R8: 新規 0 / fix 0 / fix-editorial 0 / wont-fix 0 / defer 0 / 継承 0（方針フェーズ: 不要 — 指摘ゼロ）
+
+fix内訳: general 0（休止した domain / usecase / infrastructure を横断で確認）
+
+シナリオ: S-TL-01 / S-TL-02 / S-TL-03 いずれも UI から SQLite まで通しで成立。
+受け入れ基準: AC-1〜AC-7 のうち充足 7/7。
+
+## 完了
+
+**確認ラウンド（R8）で fix ゼロを観測。レビューループ完了（APPROVED）。**
+
+- 全8ラウンド。Blocker: R1 3件 / R2 3件 / R3 以降ゼロ。Warning: 27 → 19 → 16 → 7 → 1 → 1 → 0 → 0
+- 台帳の総 Key 数: 72（fix 55 / fix-editorial 13 / wont-fix 1 / defer 2 / 継承 2）
+- defer で起票・追記した Issue: **#89**（spec と実装・実測の食い違い2件を束ねた）
+- wont-fix 1件: `timeline/TimelineBoard/index.tsx:newer-load/上方向スクロール駆動の不在`（ADR-014 で決着）

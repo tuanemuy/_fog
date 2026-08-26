@@ -523,6 +523,11 @@ export function TimelineBoard({ seed, view, pageSize, nowMs }: Props) {
         </div>
       ) : null}
 
+      {/* The newer side continues by this button alone: there is no upward
+          scroll-driven read, because P-04's feature list in
+          `spec/pages/index.md` scopes the infinite scroll to the past.
+          TC-07 step 2 of `spec/manual-tests/timeline.md` reads "scroll up
+          and down" and does not agree with P-04; issue #89 tracks that. */}
       {activeError !== null && activeError.direction === "newer" ? (
         <LoadErrorNotice error={activeError} onRetry={retryLoad} />
       ) : newerCursor !== null ? (

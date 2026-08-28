@@ -29,3 +29,18 @@ export const rollbackMemoSchema = z.object({
   memoId: memoIdField,
   targetRevisionNumber: revisionNumberField,
 });
+
+/**
+ * Whether an id from the URL can produce a screen at all.
+ *
+ * Deliberately **stricter than `memoHistorySchema`**, in one direction
+ * only: a whitespace-only id passes `.min(1)` (the schema does not trim, so
+ * that a blank id fails as the domain's `BusinessRuleError` rather than as
+ * a transport failure) and then dies on `MemoId.create` inside the feed,
+ * past `MemoHistoryFeed`'s `isNotFoundError` catch — so it is trimmed here
+ * instead, to settle it as the screen state `spec/pages/index.md#P-05`
+ * defines for an unusable id. Everything this accepts, the schema accepts.
+ */
+export function isDisplayableMemoId(raw: string): boolean {
+  return raw.trim().length > 0 && raw.length <= MEMO_ID_MAX_LENGTH;
+}

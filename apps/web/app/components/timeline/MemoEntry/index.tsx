@@ -204,6 +204,16 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   const menuListRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const draftRef = useRef<HTMLTextAreaElement>(null);
+  const refocusDraft = useRef(false);
+
+  // An effect and not `requestAnimationFrame`: the editor is re-opened from
+  // inside `startSaving`, whose commit can land later than the next frame,
+  // so a frame callback would run while the textarea is still unmounted.
+  useEffect(() => {
+    if (!editing || !refocusDraft.current) return;
+    refocusDraft.current = false;
+    draftRef.current?.focus();
+  }, [editing]);
 
   // A popover that only closed on its own items would stay open behind the
   // next one the reader opens, and Escape is what a menu is expected to
@@ -319,6 +329,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     }
     startSaving(async () => {
       showBody(next);
+      setEditing(false);
       try {
         const result = await editMemo({
           data: { memoId: item.id, body: next, expectedVersion: version },
@@ -327,14 +338,17 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
         // reader decides whether to re-apply on top of what is there now.
         if (result.result === "conflict") {
           setFailure({ kind: "conflict", conflict: result.conflict });
+          refocusDraft.current = true;
+          setEditing(true);
           return;
         }
         setSaved({ body: result.memo.body, version: result.memo.version });
         setFailure(null);
-        setEditing(false);
         await router.invalidate();
       } catch (error) {
         setFailure({ kind: "error", message: displayError(error) });
+        refocusDraft.current = true;
+        setEditing(true);
       }
     });
   };
@@ -433,7 +447,9 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
             </div>
           </div>
         ) : (
-          <MemoBodyText body={body} />
+          <div className={saving ? "opacity-60" : ""}>
+            <MemoBodyText body={body} />
+          </div>
         )}
 
         {failure?.kind === "error" ? (

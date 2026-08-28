@@ -4,8 +4,10 @@ import { renderServerComponent } from "@tanstack/react-start/rsc";
 import { Suspense } from "react";
 import { MemoHistorySkeleton } from "@/components/memoHistory/MemoHistorySkeleton";
 import { MemoNotFound } from "@/components/memoHistory/MemoNotFound";
-import { memoHistorySchema } from "@/components/memoHistory/schema";
-import { MEMO_ID_MAX_LENGTH } from "@/components/timeline/schema";
+import {
+  isDisplayableMemoId,
+  memoHistorySchema,
+} from "@/components/memoHistory/schema";
 import { Deferred } from "@/components/ui/Deferred";
 import { TextLink } from "@/components/ui/TextLink";
 import { errorResponseMiddleware } from "@/presentation/errorResponseMiddleware";
@@ -38,16 +40,10 @@ export const Route = createFileRoute("/_app/memos/$memoId/history")({
   // back to the skeleton. DEV keeps `0` so an HMR edit is picked up.
   staleTime: import.meta.env.DEV ? 0 : Number.POSITIVE_INFINITY,
   loader: async ({ params }) => {
-    // An id this screen could never resolve is a state of the screen ("not
-    // found", #P-05), not an error surface — so it is settled here, before
-    // the server function, rather than by loosening its `inputValidator`:
-    // an id the transport boundary would reject never reaches the read, and
-    // one that is only whitespace would pass `min(1)` and then die on
-    // `MemoId.create` outside the feed's `isNotFoundError` catch.
-    if (
-      params.memoId.trim().length === 0 ||
-      params.memoId.length > MEMO_ID_MAX_LENGTH
-    ) {
+    // Settled before the server function so an id this screen could never
+    // resolve becomes a state of the screen (#P-05) instead of an error
+    // surface.
+    if (!isDisplayableMemoId(params.memoId)) {
       return { Feed: null };
     }
     const { Feed } = await renderHistory({ data: { memoId: params.memoId } });

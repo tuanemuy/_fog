@@ -4,7 +4,14 @@ import type { DiffMemoRevisionsOutput } from "@repo/core/application/memo/diffMe
 import type { RevisionSummaryView } from "@repo/core/application/memo/view";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useMemo, useRef, useState, useTransition } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import {
   type DiffLine,
   diffLines,
@@ -81,6 +88,13 @@ export function HistoryBoard({
   const [unchanged, setUnchanged] = useState(false);
   const [rollingBack, startRollback] = useTransition();
 
+  const confirmMessageId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  // Only an explicit close returns focus to the trigger; closing because the
+  // rollback succeeded must leave focus to the page we navigate to.
+  const restoreFocus = useRef(false);
+
   // A single revision has nothing to be compared with and nothing earlier
   // to be restored, so neither control is drawn at all
   // (`spec/pages/index.md` #P-05「リビジョンが1件のみ」).
@@ -133,11 +147,13 @@ export function HistoryBoard({
         const result = await rollback({
           data: { memoId, targetRevisionNumber },
         });
-        setConfirming(false);
         if (result.result === "unchanged") {
+          restoreFocus.current = true;
+          setConfirming(false);
           setUnchanged(true);
           return;
         }
+        setConfirming(false);
         // Both routes cache their loader data indefinitely, so the write has
         // to invalidate before the move or the timeline we land on — and this
         // history list, on the way back — would still hold the old body.
@@ -150,6 +166,18 @@ export function HistoryBoard({
       }
     });
   };
+
+  // Either branch of the confirmation unmounts the button that was pressed, so
+  // focus has to be placed by hand or it falls to `<body>`.
+  useEffect(() => {
+    if (confirming) {
+      confirmRef.current?.focus();
+      return;
+    }
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    triggerRef.current?.focus();
+  }, [confirming]);
 
   // The LCS table is up to `MAX_TABLE_CELLS` cells; the other four pieces of
   // state on this island re-render it, and only a new pair changes the answer.
@@ -246,8 +274,16 @@ export function HistoryBoard({
           ) : null}
 
           {confirming ? (
+            // Not `role="alertdialog"`: there is no focus trap and no
+            // `aria-modal`, and the list behind stays operable, so naming it a
+            // dialog would promise what this block does not implement — P-05
+            // asks for a confirmation, not for a modal.
             <div className="mt-lg flex flex-col items-end gap-md">
-              <p className="text-sm text-neutral-700">
+              <p
+                id={confirmMessageId}
+                role="alert"
+                className="text-sm text-neutral-700"
+              >
                 {revisionLabel(pair.base.revisionNumber)}の内容に戻しますか？
                 履歴は消えず、同じ内容が新しい版として積まれます。
               </p>
@@ -255,13 +291,18 @@ export function HistoryBoard({
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setConfirming(false)}
+                  onClick={() => {
+                    restoreFocus.current = true;
+                    setConfirming(false);
+                  }}
                   disabled={rollingBack}
                 >
                   キャンセル
                 </Button>
                 <Button
+                  ref={confirmRef}
                   type="button"
+                  aria-describedby={confirmMessageId}
                   onClick={() => confirmRollback(pair.base.revisionNumber)}
                   pending={rollingBack}
                   pendingLabel="戻しています…"
@@ -272,7 +313,11 @@ export function HistoryBoard({
             </div>
           ) : (
             <div className="mt-lg flex justify-end">
-              <Button type="button" onClick={() => setConfirming(true)}>
+              <Button
+                ref={triggerRef}
+                type="button"
+                onClick={() => setConfirming(true)}
+              >
                 {revisionLabel(pair.base.revisionNumber)}の内容に戻す
               </Button>
             </div>

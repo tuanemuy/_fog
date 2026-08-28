@@ -2,7 +2,7 @@ import { isNotFoundError } from "@repo/core/application/errors";
 import type { ListMemoRevisionsOutput } from "@repo/core/application/memo/listMemoRevisions";
 import { cache } from "react";
 import { HistoryBoard } from "@/components/memoHistory/HistoryBoard";
-import { TextLink } from "@/components/ui/TextLink";
+import { MemoNotFound } from "@/components/memoHistory/MemoNotFound";
 import { requireUserId } from "@/presentation/currentUser";
 import { guardStreamedRender } from "@/presentation/errorResponseMiddleware";
 import { serverData } from "@/presentation/serverAction";
@@ -58,19 +58,5 @@ export async function MemoHistoryFeed({ memoId }: { memoId: string }) {
       latestRevisionNumber={history.latestRevisionNumber}
       revisions={history.revisions}
     />
-  );
-}
-
-function MemoNotFound() {
-  return (
-    <div className="py-2xl text-center">
-      <p className="text-base text-neutral-600">メモが見つかりませんでした</p>
-      <p className="mt-sm text-sm text-neutral-500">
-        完全に削除されたか、URL が正しくない可能性があります。
-      </p>
-      <p className="mt-md text-sm">
-        <TextLink to="/">タイムラインへ戻る</TextLink>
-      </p>
-    </div>
   );
 }

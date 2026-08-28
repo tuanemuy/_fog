@@ -215,6 +215,42 @@ describe("MemoRepository.save", () => {
     });
   });
 
+  // The knowledge side owns `source_ids`; an edit must not speak for it.
+  // Nothing writes a non-empty list in this slice, so the value is planted
+  // the way that side would have left it.
+  it("leaves the source ids the knowledge side projected", async () => {
+    await withMemo(async (seam, storage) => {
+      storage.sql.exec(
+        "UPDATE search_entries SET source_ids = ? WHERE id = ?",
+        JSON.stringify(["doc-1", "doc-2"]),
+        MEMO_ID,
+      );
+      const found = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.findById(MEMO_ID),
+      );
+      if (found === null) throw new Error("expected the memo");
+
+      await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.save(
+          Memo.edit(
+            found.entity,
+            { body: "書き直した本文", actor: Actor.user(found.entity.userId) },
+            NOW,
+          ).memo,
+          found.expectedVersion,
+        ),
+      );
+
+      const stored = storage.sql
+        .exec<{ source_ids: string }>(
+          "SELECT source_ids FROM search_entries WHERE id = ?",
+          MEMO_ID,
+        )
+        .toArray()[0]?.source_ids;
+      expect(JSON.parse(stored ?? "null")).toEqual(["doc-1", "doc-2"]);
+    });
+  });
+
   it("removes the search entry when the memo goes to the trash", async () => {
     await withMemo(async (seam, storage) => {
       const found = await seam.runUnitOfWork((ctx) =>

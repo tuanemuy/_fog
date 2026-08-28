@@ -5,11 +5,10 @@ Implementation example assuming TanStack Start (with React Server Components ena
 The `todo` domain used throughout is the template's own sample and has been deleted from this repository — read the `apps/web/app/{components,routes}/todo/…` paths below as illustrations of a pattern, not as files to open. What this repository actually ships:
 
 - three-layer mutation (server component → `"use client"` island → React 19 primitive): `apps/web/app/components/auth/{LoginForm,SignupForm}` (`useActionState`) and `apps/web/app/components/settings/LogoutButton` (`useTransition`)
-- per-fragment streaming with a shape-matched skeleton: `apps/web/app/routes/_app/settings.tsx` + `apps/web/app/components/settings/SettingsSkeleton`
+- per-fragment streaming with a shape-matched skeleton: `apps/web/app/routes/_app/settings.tsx` + `apps/web/app/components/settings/SettingsSkeleton`, and `apps/web/app/routes/_app/memos.$memoId.history.tsx` + `apps/web/app/components/memoHistory/MemoHistorySkeleton` for the variant that pairs the skeleton with `pendingComponent: () => null`
 - shared shell in the parent route's `component`: `apps/web/app/routes/_app.tsx` + `apps/web/app/components/layout/AppShell`
 - **list ownership in a client island** (`useOptimistic` over the loader-seeded list, plus cursor paging held beside it): `apps/web/app/routes/_app/index.tsx` + `apps/web/app/components/timeline/{TimelineFeed,TimelineBoard}`. The composer lives in the same island because it is drawn outside the list and its submit is a membership change
-
-**There is still no in-item reference implementation.** The optimistic sections below split into two halves: the list-ownership half is the timeline above, while the in-item half (a leaf-owned toggle or inline rename, with its own `useOptimistic` and error UI) describes the intended pattern with no code behind it until an editable leaf lands.
+- **in-item mutation** (an inline rewrite the leaf survives: a leaf-owned `useOptimistic`, the leaf's own server function, and the leaf's own error UI): `apps/web/app/components/timeline/MemoEntry`
 
 Basic design principles:
 

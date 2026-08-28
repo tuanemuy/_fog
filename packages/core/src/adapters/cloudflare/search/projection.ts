@@ -102,6 +102,54 @@ function findEntryRow(sql: SqlStorage, id: string): EntryRow | null {
 }
 
 /**
+ * The `source_ids` the entry for `id` currently holds, or `[]` when there
+ * is no entry.
+ *
+ * For a writer that does not own the relationship — a memo's repository
+ * cannot see the documents written from it — carrying this value forward
+ * is what "built from the target's latest state"
+ * (`spec/domains/search.md#IndexEntry`) means for that one field: the
+ * stored value *is* the latest state, and passing `[]` instead would
+ * silently undo whatever {@link rebuildSearchEntry} last wrote.
+ *
+ * Reading it here rather than in the caller keeps every statement against
+ * `search_entries` inside this module.
+ */
+export function currentSourceIds(
+  sql: SqlStorage,
+  id: string,
+): readonly string[] {
+  const row = sql
+    .exec<{ source_ids: string }>(
+      "SELECT source_ids FROM search_entries WHERE id = ?",
+      id,
+    )
+    .toArray()[0];
+  if (row === undefined) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.source_ids);
+  } catch (error) {
+    throw new SystemError(
+      SystemErrorCode.DataIntegrityError,
+      "search_entries.source_ids does not hold JSON",
+      error,
+    );
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.some((value) => typeof value !== "string")
+  ) {
+    throw new SystemError(
+      SystemErrorCode.DataIntegrityError,
+      "search_entries.source_ids does not hold an array of ids",
+    );
+  }
+  return parsed;
+}
+
+/**
  * Subtracts a row's current terms from the index.
  *
  * The old values are read back from `search_entries` **in this same

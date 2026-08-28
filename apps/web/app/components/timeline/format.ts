@@ -1,4 +1,7 @@
-import type { TimelineItemView } from "@repo/core/application/memo/view";
+import type {
+  ActorView,
+  TimelineItemView,
+} from "@repo/core/application/memo/view";
 import type { TimelineView } from "@/components/timeline/schema";
 import type { TimelineSeed } from "@/components/timeline/types";
 
@@ -255,6 +258,19 @@ export function selectTimelineBody(
     default:
       return view.keyword === null ? "empty" : "noMatch";
   }
+}
+
+/**
+ * Who got in first, as the conflict warning names them.
+ *
+ * A human actor reads "別のセッション" rather than the history screen's
+ * "あなた" because this sentence names the side that interrupted the edit
+ * and not the reader — and the interrupting side is the same account
+ * whenever a second session did it, which is exactly the case where
+ * "あなた" would make the warning read as the opposite of its point.
+ */
+export function conflictActorLabel(actor: ActorView): string {
+  return actor.kind === "user" ? "別のセッション" : actor.clientName;
 }
 
 /**

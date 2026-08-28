@@ -40,7 +40,11 @@ import type {
 import { isCodedError } from "@repo/core/lib/error";
 import { readSelfLocator } from "../migrationGate";
 import { updateMatchedRow } from "../rowRunner";
-import { removeSearchEntry, upsertSearchEntry } from "../search/projection";
+import {
+  currentSourceIds,
+  removeSearchEntry,
+  upsertSearchEntry,
+} from "../search/projection";
 
 const LIMIT_MIN = 1;
 const LIMIT_MAX = 100;
@@ -576,10 +580,12 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
           id: memo.id,
           body: memo.body,
           timestamp: memo.postedAt,
-          // Limit: always empty, as it is on `insert` — the reverse lookup
-          // from a memo to the documents it is a source of belongs to the
-          // knowledge side, which is a separate slice.
-          sourceIds: [],
+          // Carried over, not rebuilt: the reverse lookup from a memo to
+          // the documents it is a source of is owned by the knowledge
+          // side, which this repository cannot see. Writing `[]` here
+          // would erase what that side last projected — an edit is not a
+          // statement about the memo's sources.
+          sourceIds: currentSourceIds(sql, memo.id),
         });
       }),
 

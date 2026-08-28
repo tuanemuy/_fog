@@ -17,11 +17,14 @@ import {
   useTransition,
 } from "react";
 import {
-  actorLabel,
   revisionLabel,
   revisionTimeLabel,
 } from "@/components/memoHistory/format";
-import { memoElementId, timeLabel } from "@/components/timeline/format";
+import {
+  conflictActorLabel,
+  memoElementId,
+  timeLabel,
+} from "@/components/timeline/format";
 import { MemoBodyText } from "@/components/timeline/memoText";
 import { MEMO_BODY_MAX_LENGTH } from "@/components/timeline/schema";
 import { FormMessage } from "@/components/ui/FormMessage";
@@ -280,7 +283,25 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     requestAnimationFrame(() => draftRef.current?.focus());
   };
 
+  // The draft is dropped by this, so the editor stays up — and the warning
+  // with it — until the newer body has actually arrived; closing first
+  // would blank the memo mid-flight.
+  const reloadAndClose = () => {
+    startReloading(async () => {
+      await router.invalidate();
+      setFailure(null);
+      setEditing(false);
+    });
+  };
+
   const cancelEditing = () => {
+    // Once the warning has been shown, this component knows the displayed
+    // body is stale, and closing without reconciling would leave that body
+    // on screen with nothing left saying so.
+    if (failure?.kind === "conflict") {
+      reloadAndClose();
+      return;
+    }
     setEditing(false);
     setFailure(null);
   };
@@ -427,16 +448,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
             saving={saving}
             reloading={reloading}
             onSaveAnyway={() => save(failure.conflict.currentVersion)}
-            onReload={() => {
-              // The draft is dropped by this, so the editor stays up — and
-              // the warning with it — until the newer body has actually
-              // arrived; closing first would blank the memo mid-flight.
-              startReloading(async () => {
-                await router.invalidate();
-                setFailure(null);
-                setEditing(false);
-              });
-            }}
+            onReload={reloadAndClose}
           />
         ) : null}
       </div>
@@ -472,7 +484,7 @@ function EditConflictNotice({
       className="mt-sm rounded-md bg-warning-bg p-(--pad-input) text-sm text-warning-dark"
     >
       <p>
-        編集中に{actorLabel(conflict.latestRevision.actor)}
+        編集中に{conflictActorLabel(conflict.latestRevision.actor)}
         がこのメモを更新しました（
         {revisionTimeLabel(conflict.latestRevision.createdAt)} ・{" "}
         {revisionLabel(conflict.latestRevision.revisionNumber)}）。

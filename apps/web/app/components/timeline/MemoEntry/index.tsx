@@ -160,7 +160,15 @@ function TimeLabel({ at }: { at: Date }) {
   );
 }
 
-/** What a save can end as, beyond the body simply being rewritten. */
+/**
+ * What the round trip can answer with, beyond the body simply being
+ * rewritten.
+ *
+ * Only the save's own reply builds one of these. The local empty-draft
+ * guard deliberately has no shape here and holds no message of its own —
+ * it is derived from the draft below — so it cannot displace a conflict,
+ * which `cancelEditing` reads to decide whether closing has to reconcile.
+ */
 type EditFailure = Readonly<
   | { kind: "conflict"; conflict: ConflictView }
   | { kind: "error"; message: string }
@@ -175,8 +183,15 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.body);
   const [failure, setFailure] = useState<EditFailure | null>(null);
+  const [emptyDraftRejected, setEmptyDraftRejected] = useState(false);
   const [saving, startSaving] = useTransition();
   const [reloading, startReloading] = useTransition();
+
+  // Derived rather than stored, which is what keeps the local guard from
+  // ever holding a message: there is no slot that could still say "empty"
+  // about a draft that has since been typed into, and none that could be
+  // written into `failure`.
+  const emptyDraft = emptyDraftRejected && draft.trim().length === 0;
 
   // What a save has already been acknowledged with, held here and not only
   // in `useOptimistic` because the route's loader forwards its RSC payload
@@ -219,18 +234,19 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
 
   // Closing unmounts the textarea and both editor buttons, so focus would
   // fall to `<body>`; the menu trigger is where this memo's actions start,
-  // and the same place Escape on the menu returns to. The flag is what tells
-  // the two closes apart from the one `save` performs before it may re-open.
+  // and the same place Escape on the menu returns to. All three closes raise
+  // the flag; what it rules out is the first render, where `editing` starts
+  // false with nothing having been closed.
   useEffect(() => {
     if (editing || !refocusMenu.current) return;
     refocusMenu.current = false;
     menuButtonRef.current?.focus();
   }, [editing]);
 
-  // The save button is disabled — or already gone with the closed editor —
-  // by the time a failure lands, so focus is on `<body>`. A save that failed
-  // outright names no field, so the banner takes it; a conflict has a draft
-  // to keep typing in and goes to the textarea instead.
+  // Only the round trip writes `failure`, and it closed the editor before
+  // sending, so nothing being typed into is focused when the answer lands. A
+  // save that failed outright names no field, so the banner takes it; a
+  // conflict has a draft to keep typing in and goes to the textarea instead.
   useEffect(() => {
     if (failure?.kind !== "error") return;
     errorMessageRef.current?.focus();
@@ -308,6 +324,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     setMenuOpen(false);
     setDraft(saved?.body ?? item.body);
     setFailure(null);
+    setEmptyDraftRejected(false);
     setEditing(true);
     // Focus after the textarea exists; `requestAnimationFrame` is enough
     // because the state change above commits before the next frame.
@@ -345,9 +362,12 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     const version = expectedVersion ?? saved?.version ?? item.version;
     const next = draft;
     // An empty memo is not a thing the domain has, and asking it to say so
-    // costs a round trip — so this one never leaves the browser.
+    // costs a round trip — so this one never leaves the browser. It stays
+    // out of `failure` on purpose: `そのまま保存` and Ctrl+Enter both reach
+    // here while a conflict is showing, and overwriting it would drop the
+    // reconciliation `cancelEditing` runs off that warning.
     if (next.trim().length === 0) {
-      setFailure({ kind: "error", message: "メモを入力してください" });
+      setEmptyDraftRejected(true);
       return;
     }
     startSaving(async () => {
@@ -450,6 +470,12 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
               maxLength={MEMO_BODY_MAX_LENGTH}
               className="max-h-[50vh] w-full resize-none rounded-md bg-bg-input p-(--pad-input) text-base text-neutral-900 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
             />
+            {/* Announced but never focused, unlike every other use of this
+                banner: the reader is typing in the box right above it, and
+                that box is the one place the message points at. */}
+            {emptyDraft ? (
+              <FormMessage>メモを入力してください</FormMessage>
+            ) : null}
             <div className="flex items-center justify-end gap-md">
               <button
                 type="button"

@@ -210,9 +210,17 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     setSaved(null);
   }
 
-  const [body, showBody] = useOptimistic(
-    saved?.body ?? item.body,
-    (_current: string, next: string) => next,
+  // The editor's open state rides along with the body, and it has to: a
+  // plain `setState` made inside an action does not commit until that action
+  // settles, so `setEditing(false)` at the top of the save lands with the
+  // answer a round trip later. Only the optimistic value renders while the
+  // action is in flight — reading `editing` straight from `useState` here is
+  // what leaves the optimistic body with no render it is ever visible in.
+  // The reducer takes only the body and always closes, so there is no shape
+  // in which a save optimistically *opens* the editor.
+  const [view, showSaving] = useOptimistic(
+    { body: saved?.body ?? item.body, editing },
+    (_current, next: string) => ({ body: next, editing: false }),
   );
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -224,13 +232,16 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   const refocusMenu = useRef(false);
 
   // An effect and not `requestAnimationFrame`: the editor is re-opened from
-  // inside `startSaving`, whose commit can land later than the next frame,
-  // so a frame callback would run while the textarea is still unmounted.
+  // inside `startSaving`, whose commit lands when the action settles rather
+  // than on the next frame, so a frame callback would run while the textarea
+  // is still unmounted. Both focus effects key off what is on screen —
+  // `view.editing` — because focus follows the rendered editor, not the
+  // state that is still waiting for the round trip.
   useEffect(() => {
-    if (!editing || !refocusDraft.current) return;
+    if (!view.editing || !refocusDraft.current) return;
     refocusDraft.current = false;
     draftRef.current?.focus();
-  }, [editing]);
+  }, [view.editing]);
 
   // Closing unmounts the textarea and both editor buttons, so focus would
   // fall to `<body>`; the menu trigger is where this memo's actions start,
@@ -238,10 +249,10 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   // the flag; what it rules out is the first render, where `editing` starts
   // false with nothing having been closed.
   useEffect(() => {
-    if (editing || !refocusMenu.current) return;
+    if (view.editing || !refocusMenu.current) return;
     refocusMenu.current = false;
     menuButtonRef.current?.focus();
-  }, [editing]);
+  }, [view.editing]);
 
   // Only the round trip writes `failure`, and it closed the editor before
   // sending, so nothing being typed into is focused when the answer lands. A
@@ -315,10 +326,10 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   // `rows`, which is the shape a cleared editor returns to.
   useEffect(() => {
     const node = draftRef.current;
-    if (node === null || !editing) return;
+    if (node === null || !view.editing) return;
     node.style.height = "auto";
     if (draft.length > 0) node.style.height = `${node.scrollHeight}px`;
-  }, [draft, editing]);
+  }, [draft, view.editing]);
 
   const startEditing = () => {
     setMenuOpen(false);
@@ -371,7 +382,10 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
       return;
     }
     startSaving(async () => {
-      showBody(next);
+      // Closes the editor and shows the new body in the same optimistic
+      // render; `setEditing(false)` alongside it is what makes that closure
+      // survive the action settling.
+      showSaving(next);
       refocusMenu.current = true;
       setEditing(false);
       try {
@@ -446,7 +460,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
       </div>
 
       <div className="pt-xs">
-        {editing ? (
+        {view.editing ? (
           <div className="flex flex-col gap-sm">
             <textarea
               ref={draftRef}
@@ -497,7 +511,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
           </div>
         ) : (
           <div className={saving ? "opacity-60" : ""}>
-            <MemoBodyText body={body} />
+            <MemoBodyText body={view.body} />
           </div>
         )}
 

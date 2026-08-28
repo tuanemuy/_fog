@@ -204,7 +204,9 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   const menuListRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const draftRef = useRef<HTMLTextAreaElement>(null);
+  const errorMessageRef = useRef<HTMLParagraphElement>(null);
   const refocusDraft = useRef(false);
+  const refocusMenu = useRef(false);
 
   // An effect and not `requestAnimationFrame`: the editor is re-opened from
   // inside `startSaving`, whose commit can land later than the next frame,
@@ -214,6 +216,25 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     refocusDraft.current = false;
     draftRef.current?.focus();
   }, [editing]);
+
+  // Closing unmounts the textarea and both editor buttons, so focus would
+  // fall to `<body>`; the menu trigger is where this memo's actions start,
+  // and the same place Escape on the menu returns to. The flag is what tells
+  // the two closes apart from the one `save` performs before it may re-open.
+  useEffect(() => {
+    if (editing || !refocusMenu.current) return;
+    refocusMenu.current = false;
+    menuButtonRef.current?.focus();
+  }, [editing]);
+
+  // The save button is disabled — or already gone with the closed editor —
+  // by the time a failure lands, so focus is on `<body>`. A save that failed
+  // outright names no field, so the banner takes it; a conflict has a draft
+  // to keep typing in and goes to the textarea instead.
+  useEffect(() => {
+    if (failure?.kind !== "error") return;
+    errorMessageRef.current?.focus();
+  }, [failure]);
 
   // A popover that only closed on its own items would stay open behind the
   // next one the reader opens, and Escape is what a menu is expected to
@@ -300,6 +321,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     startReloading(async () => {
       await router.invalidate();
       setFailure(null);
+      refocusMenu.current = true;
       setEditing(false);
     });
   };
@@ -312,6 +334,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
       reloadAndClose();
       return;
     }
+    refocusMenu.current = true;
     setEditing(false);
     setFailure(null);
   };
@@ -329,6 +352,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     }
     startSaving(async () => {
       showBody(next);
+      refocusMenu.current = true;
       setEditing(false);
       try {
         const result = await editMemo({
@@ -347,7 +371,6 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
         await router.invalidate();
       } catch (error) {
         setFailure({ kind: "error", message: displayError(error) });
-        refocusDraft.current = true;
         setEditing(true);
       }
     });
@@ -454,7 +477,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
 
         {failure?.kind === "error" ? (
           <div className="pt-sm">
-            <FormMessage>{failure.message}</FormMessage>
+            <FormMessage ref={errorMessageRef}>{failure.message}</FormMessage>
           </div>
         ) : null}
 

@@ -39,7 +39,7 @@ type Props = {
   latestRevisionNumber: number;
   /**
    * `revisionNumber` ascending, as the usecase returns them — and drawn in
-   * that order too (ADR-007).
+   * that order too (`.thread/3/adr.md` ADR-007).
    */
   revisions: readonly RevisionSummaryView[];
 };
@@ -91,6 +91,7 @@ export function HistoryBoard({
   const confirmMessageId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const rollbackMessageRef = useRef<HTMLParagraphElement>(null);
   // Only an explicit close returns focus to the trigger; closing because the
   // rollback succeeded must leave focus to the page we navigate to.
   const restoreFocus = useRef(false);
@@ -178,6 +179,15 @@ export function HistoryBoard({
     restoreFocus.current = false;
     triggerRef.current?.focus();
   }, [confirming]);
+
+  // A failed rollback leaves `confirming` alone, so the effect above never
+  // re-runs — and 戻す was `disabled` for the whole round trip, so focus is
+  // already on `<body>`. The failure names no control to go back to, so the
+  // banner takes it.
+  useEffect(() => {
+    if (rollbackError === null) return;
+    rollbackMessageRef.current?.focus();
+  }, [rollbackError]);
 
   // The LCS table is up to `MAX_TABLE_CELLS` cells; the other four pieces of
   // state on this island re-render it, and only a new pair changes the answer.
@@ -269,7 +279,9 @@ export function HistoryBoard({
 
           {rollbackError !== null ? (
             <div className="mt-lg">
-              <FormMessage>{rollbackError}</FormMessage>
+              <FormMessage ref={rollbackMessageRef}>
+                {rollbackError}
+              </FormMessage>
             </div>
           ) : null}
 

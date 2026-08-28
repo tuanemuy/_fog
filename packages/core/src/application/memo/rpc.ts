@@ -44,6 +44,28 @@ export type PostMemoRpcInput = Readonly<{
   actor: ActorRpcInput;
 }>;
 
+/**
+ * Who a stored revision records, flattened.
+ *
+ * **Both variants, unlike {@link ActorRpcInput}.** This one travels
+ * outward, and the AI client's variant is readable long before an AI entry
+ * point exists to write one: the history screen has to name the client
+ * that edited a memo. `userId` is not carried — the object being addressed
+ * *is* the user.
+ */
+export type ActorRpcView = Readonly<
+  { kind: "user" } | { kind: "aiClient"; clientName: string }
+>;
+
+export type RevisionSummaryRowView = Readonly<{
+  revisionNumber: number;
+  actor: ActorRpcView;
+  createdAt: number;
+}>;
+
+export type RevisionRowView = RevisionSummaryRowView &
+  Readonly<{ body: string }>;
+
 export type TimelinePageRpcInput = Readonly<{
   cursor: string | null;
   direction: "older" | "newer";
@@ -95,3 +117,78 @@ export type ShowMemoInTimelineRpcView = TimelineAroundRpcView &
     targetState: "found" | "trashed" | "notFound";
     targetMemoId: string;
   }>;
+
+/**
+ * Editing one memo.
+ *
+ * `expectedVersion` is the `version` the editor was opened on. It is the
+ * whole of the conflict detection, and it is required: leaving it out
+ * would make "save over whatever is there now" the default.
+ */
+export type EditMemoRpcInput = Readonly<{
+  userId: string;
+  memoId: string;
+  body: string;
+  expectedVersion: number;
+  actor: ActorRpcInput;
+}>;
+
+export type ConflictRpcView = Readonly<{
+  currentBody: string;
+  currentVersion: number;
+  latestRevision: RevisionSummaryRowView;
+}>;
+
+/**
+ * The edit's answer.
+ *
+ * **`"conflict"` is a result and not a failure.** Somebody else having
+ * edited in the meantime is exactly what the warning UI exists for, and
+ * nothing is written on that branch — which is what distinguishes it from
+ * the `ConflictError("OPTIMISTIC_LOCK_FAILURE")` a write losing its OCC
+ * guard raises.
+ */
+export type EditMemoRpcView = Readonly<{
+  result: "saved" | "unchanged" | "conflict";
+  memo: MemoRowView;
+  conflict: ConflictRpcView | null;
+}>;
+
+export type ListMemoRevisionsRpcInput = Readonly<{ memoId: string }>;
+
+export type ListMemoRevisionsRpcView = Readonly<{
+  memoId: string;
+  latestRevisionNumber: number;
+  revisions: readonly RevisionSummaryRowView[];
+}>;
+
+export type DiffMemoRevisionsRpcInput = Readonly<{
+  memoId: string;
+  baseRevisionNumber: number;
+  targetRevisionNumber: number;
+}>;
+
+export type DiffMemoRevisionsRpcView = Readonly<{
+  base: RevisionRowView;
+  target: RevisionRowView;
+}>;
+
+/**
+ * Rolling one memo back to the content of a past revision.
+ *
+ * **No `expectedVersion`, on purpose.** A rollback is an explicit "put
+ * that content back" from the history screen, and a newer edit by somebody
+ * else does not change what was asked for — the old content is stacked as
+ * a new revision, so the interleaved edit stays in the history either way.
+ */
+export type RollbackMemoRpcInput = Readonly<{
+  userId: string;
+  memoId: string;
+  targetRevisionNumber: number;
+  actor: ActorRpcInput;
+}>;
+
+export type RollbackMemoRpcView = Readonly<{
+  result: "rolledBack" | "unchanged";
+  memo: MemoRowView;
+}>;

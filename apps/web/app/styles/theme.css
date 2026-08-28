@@ -95,6 +95,7 @@
   --spacing-sheet-md: var(--sheet-w-md);
   --spacing-sheet-inset: var(--nav-sheet-inset);
   --spacing-sidebar: var(--sidebar-w);
+  --spacing-popover: var(--popover-min-w);
   --spacing-icon-lg: var(--icon-lg);
   --spacing-icon-md: var(--icon-md);
   --spacing-icon-sm: var(--icon-sm);

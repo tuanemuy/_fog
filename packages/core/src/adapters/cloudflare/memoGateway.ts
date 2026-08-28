@@ -27,6 +27,26 @@ export function createMemoGateway(
         userDataStub(bindings, input.userId).postMemo(input),
       ),
 
+    editMemo: (input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, input.userId).editMemo(input),
+      ),
+
+    rollbackMemo: (input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, input.userId).rollbackMemo(input),
+      ),
+
+    readMemoRevisions: (userId, input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, userId).readMemoRevisions(input),
+      ),
+
+    readRevisionPair: (userId, input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, userId).readRevisionPair(input),
+      ),
+
     readTimelinePage: (userId, query) =>
       callDurableObject(() =>
         userDataStub(bindings, userId).readTimelinePage(query),

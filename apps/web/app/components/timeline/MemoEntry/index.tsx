@@ -1,10 +1,95 @@
-import type { TimelineItemView } from "@repo/core/application/memo/view";
-import { memo } from "react";
+"use client";
+
+import type {
+  ConflictView,
+  TimelineItemView,
+} from "@repo/core/application/memo/view";
+import { Link, useRouter } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import {
+  memo,
+  useEffect,
+  useId,
+  useOptimistic,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
+import {
+  actorLabel,
+  revisionLabel,
+  revisionTimeLabel,
+} from "@/components/memoHistory/format";
 import { memoElementId, timeLabel } from "@/components/timeline/format";
 import { MemoBodyText } from "@/components/timeline/memoText";
+import { MEMO_BODY_MAX_LENGTH } from "@/components/timeline/schema";
+import { FormMessage } from "@/components/ui/FormMessage";
+import { displayError } from "@/presentation/errorDisplay";
+import { editMemoFn } from "./action";
+
+const ICON_BUTTON =
+  "inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-sm text-neutral-500 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
+
+const POP_ITEM =
+  "flex w-full cursor-pointer items-center gap-sm rounded-md p-(--pad-menu) text-left text-sm font-medium text-neutral-900 no-underline transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
+
+const EDIT_ACTION =
+  "cursor-pointer rounded-sm text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-default disabled:text-neutral-400";
+
+function MenuIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      className="size-icon-sm"
+    >
+      <circle cx="3" cy="8" r="1.4" fill="currentColor" />
+      <circle cx="8" cy="8" r="1.4" fill="currentColor" />
+      <circle cx="13" cy="8" r="1.4" fill="currentColor" />
+    </svg>
+  );
+}
+
+function EditIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      className="size-icon-sm flex-none text-neutral-500"
+    >
+      <path
+        d="M13.5 3.5L16.5 6.5L7 16H4V13L13.5 3.5Z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function HistoryIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      className="size-icon-sm flex-none text-neutral-500"
+    >
+      <circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M10 6.2V10L12.6 11.6"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 /**
- * One memo in the timeline.
+ * One memo in the timeline, with the actions that act on it alone.
  *
  * `id` is on the element because a positioned arrival scrolls to it, and
  * `highlighted` is what marks the memo that arrival was aimed at.
@@ -12,11 +97,16 @@ import { MemoBodyText } from "@/components/timeline/memoText";
  * `pending` is a memo that has been typed and not yet acknowledged. It is
  * dimmed rather than hidden or badged: the point of showing it at once is
  * that the list already reads the way it will, and anything louder would
- * undo that.
+ * undo that. Such a memo has no id on the server yet, so it carries no
+ * action menu.
  *
- * **The per-memo action menu is deliberately absent.** Editing, history
- * and deletion belong to the slices that implement them; a menu whose
- * every item did nothing would be worse than no menu.
+ * **The leaf owns editing, and that follows from what editing is.** An
+ * inline edit does not change which memos are in the list — this component
+ * survives it — so the optimistic body belongs here, item-local, together
+ * with the server function and the failure UI. Membership changes (a post,
+ * a delete) cannot be owned here and are the list island's; deletion in
+ * particular is another slice's and is deliberately absent from the menu
+ * rather than present and inert.
  *
  * **Memoized on purpose.** The composer's draft lives in the island that
  * owns the list, so every keystroke re-renders the whole timeline; `item`
@@ -41,17 +131,318 @@ export const MemoEntry = memo(function MemoEntry({
         highlighted ? "-mx-md rounded-md bg-primary-lighter px-md" : ""
       } ${pending ? "opacity-60" : ""}`}
     >
-      <div className="flex items-center justify-between gap-sm">
-        <span className="block text-xs font-medium tabular-nums tracking-label text-neutral-400">
-          {timeLabel(item.postedAt)}
-        </span>
-        {pending ? (
-          <span className="text-xs text-neutral-400">送信中…</span>
-        ) : null}
-      </div>
-      <div className="pt-xs">
-        <MemoBodyText body={item.body} />
-      </div>
+      {pending ? (
+        <>
+          <div className="flex items-center justify-between gap-sm">
+            <TimeLabel at={item.postedAt} />
+            <span className="text-xs text-neutral-400">送信中…</span>
+          </div>
+          <div className="pt-xs">
+            <MemoBodyText body={item.body} />
+          </div>
+        </>
+      ) : (
+        <MemoEntryBody item={item} />
+      )}
     </article>
   );
 });
+
+function TimeLabel({ at }: { at: Date }) {
+  return (
+    <span className="block text-xs font-medium tabular-nums tracking-label text-neutral-400">
+      {timeLabel(at)}
+    </span>
+  );
+}
+
+/** What a save can end as, beyond the body simply being rewritten. */
+type EditFailure = Readonly<
+  | { kind: "conflict"; conflict: ConflictView }
+  | { kind: "error"; message: string }
+>;
+
+function MemoEntryBody({ item }: { item: TimelineItemView }) {
+  const router = useRouter();
+  const editMemo = useServerFn(editMemoFn);
+  const menuId = useId();
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(item.body);
+  const [failure, setFailure] = useState<EditFailure | null>(null);
+  const [saving, startSaving] = useTransition();
+
+  // The body a save has already been acknowledged for, held here and not
+  // only in `useOptimistic` because the route's loader forwards its RSC
+  // payload unresolved: `router.invalidate()` settles a round trip before
+  // the page carrying the new body arrives, and a body that ended with the
+  // transition would flick back to the old text in between.
+  const [saved, setSaved] = useState<string | null>(null);
+  const [fromServer, setFromServer] = useState(item);
+  if (fromServer !== item) {
+    setFromServer(item);
+    setSaved(null);
+  }
+
+  const [body, showBody] = useOptimistic(
+    saved ?? item.body,
+    (_current: string, next: string) => next,
+  );
+
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const draftRef = useRef<HTMLTextAreaElement>(null);
+
+  // A popover that only closed on its own items would stay open behind the
+  // next one the reader opens, and Escape is what a menu is expected to
+  // answer to.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const node = menuRef.current;
+      if (node !== null && !node.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMenuOpen(false);
+      menuButtonRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  // The box follows what is in it, as the composer's does, so a memo is
+  // edited in the shape it is read. Emptying it hands the height back to
+  // `rows`, which is the shape a cleared editor returns to.
+  useEffect(() => {
+    const node = draftRef.current;
+    if (node === null || !editing) return;
+    node.style.height = "auto";
+    if (draft.length > 0) node.style.height = `${node.scrollHeight}px`;
+  }, [draft, editing]);
+
+  const startEditing = () => {
+    setMenuOpen(false);
+    setDraft(saved ?? item.body);
+    setFailure(null);
+    setEditing(true);
+    // Focus after the textarea exists; `requestAnimationFrame` is enough
+    // because the state change above commits before the next frame.
+    requestAnimationFrame(() => draftRef.current?.focus());
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    setFailure(null);
+  };
+
+  const save = (expectedVersion: number) => {
+    const next = draft;
+    // An empty memo is not a thing the domain has, and asking it to say so
+    // costs a round trip — so this one never leaves the browser.
+    if (next.trim().length === 0) {
+      setFailure({ kind: "error", message: "メモを入力してください" });
+      return;
+    }
+    startSaving(async () => {
+      showBody(next);
+      try {
+        const result = await editMemo({
+          data: { memoId: item.id, body: next, expectedVersion },
+        });
+        // Somebody else got there first: nothing was written, and the
+        // reader decides whether to re-apply on top of what is there now.
+        if (result.result === "conflict" && result.conflict !== null) {
+          setFailure({ kind: "conflict", conflict: result.conflict });
+          return;
+        }
+        setSaved(result.memo.body);
+        setFailure(null);
+        setEditing(false);
+        await router.invalidate();
+      } catch (error) {
+        setFailure({ kind: "error", message: displayError(error) });
+      }
+    });
+  };
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-sm">
+        <TimeLabel at={item.postedAt} />
+        <div ref={menuRef} className="relative flex-none">
+          <button
+            type="button"
+            ref={menuButtonRef}
+            aria-label="メモの操作"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-controls={menuOpen ? menuId : undefined}
+            onClick={() => setMenuOpen((open) => !open)}
+            className={ICON_BUTTON}
+          >
+            <MenuIcon />
+          </button>
+          {menuOpen ? (
+            <div
+              id={menuId}
+              role="menu"
+              className="absolute right-0 top-7 z-20 min-w-popover rounded-popover bg-bg-card p-xs shadow-md"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={startEditing}
+                className={POP_ITEM}
+              >
+                <EditIcon />
+                編集
+              </button>
+              <Link
+                role="menuitem"
+                to="/memos/$memoId/history"
+                params={{ memoId: item.id }}
+                onClick={() => setMenuOpen(false)}
+                className={POP_ITEM}
+              >
+                <HistoryIcon />
+                履歴
+              </Link>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="pt-xs">
+        {editing ? (
+          <div className="flex flex-col gap-sm">
+            <textarea
+              ref={draftRef}
+              rows={2}
+              value={draft}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  cancelEditing();
+                  return;
+                }
+                // A memo is a block of text, so Enter is a newline and the
+                // chord is what saves — the same rule as the composer's.
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  save(item.version);
+                }
+              }}
+              aria-label="メモを編集（Ctrl+Enter / ⌘+Enter で保存）"
+              maxLength={MEMO_BODY_MAX_LENGTH}
+              className="max-h-[50vh] w-full resize-none rounded-md bg-bg-input p-(--pad-input) text-base text-neutral-900 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            />
+            <div className="flex items-center justify-end gap-md">
+              <button
+                type="button"
+                onClick={cancelEditing}
+                disabled={saving}
+                className={`${EDIT_ACTION} text-neutral-600 hover:text-neutral-900`}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => save(item.version)}
+                disabled={saving || draft.trim().length === 0}
+                className={`${EDIT_ACTION} text-primary-dark hover:text-primary-darker`}
+              >
+                {saving ? "保存中…" : "保存"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <MemoBodyText body={body} />
+        )}
+
+        {failure?.kind === "error" ? (
+          <div className="pt-sm">
+            <FormMessage>{failure.message}</FormMessage>
+          </div>
+        ) : null}
+
+        {failure?.kind === "conflict" ? (
+          <EditConflictNotice
+            conflict={failure.conflict}
+            saving={saving}
+            onSaveAnyway={() => save(failure.conflict.currentVersion)}
+            onReload={() => {
+              setFailure(null);
+              setEditing(false);
+              void router.invalidate();
+            }}
+          />
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+/**
+ * The warning shown when the memo moved on while it was being edited.
+ *
+ * It names who and when, and shows what is there now, because the choice
+ * it asks for — keep typing, or write over it — cannot be made without
+ * both. "そのまま保存" re-runs the save against
+ * `conflict.currentVersion`, so the interleaved edit stays in the history
+ * rather than being overwritten.
+ */
+function EditConflictNotice({
+  conflict,
+  saving,
+  onSaveAnyway,
+  onReload,
+}: {
+  conflict: ConflictView;
+  saving: boolean;
+  onSaveAnyway: () => void;
+  onReload: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="mt-sm rounded-md bg-warning-bg p-(--pad-input) text-sm text-warning-dark"
+    >
+      <p>
+        編集中に{actorLabel(conflict.latestRevision.actor)}
+        がこのメモを更新しました（
+        {revisionTimeLabel(conflict.latestRevision.createdAt)} ・{" "}
+        {revisionLabel(conflict.latestRevision.revisionNumber)}）。
+      </p>
+      <p className="mt-sm whitespace-pre-wrap wrap-break-word rounded-md bg-bg-card p-(--pad-input) text-neutral-900">
+        {conflict.currentBody}
+      </p>
+      <div className="mt-sm flex items-center justify-end gap-md">
+        <button
+          type="button"
+          onClick={onReload}
+          disabled={saving}
+          className={`${EDIT_ACTION} text-neutral-700 hover:text-neutral-900`}
+        >
+          最新を読み込む
+        </button>
+        <button
+          type="button"
+          onClick={onSaveAnyway}
+          disabled={saving}
+          className={`${EDIT_ACTION} text-primary-dark hover:text-primary-darker`}
+        >
+          {saving ? "保存中…" : "そのまま保存"}
+        </button>
+      </div>
+    </div>
+  );
+}

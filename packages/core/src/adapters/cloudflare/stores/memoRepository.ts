@@ -1,4 +1,5 @@
 import {
+  ConflictError,
   SystemError,
   SystemErrorCode,
   ValidationError,
@@ -7,10 +8,22 @@ import type {
   ExpectedVersion,
   Versioned,
 } from "@repo/core/domain/common/transactionalRepository";
-import { isRehydrationError } from "@repo/core/domain/error";
-import type { UserId } from "@repo/core/domain/identity/valueObject";
-import type { ActiveMemo, Memo } from "@repo/core/domain/memo/entity";
-import { Memo as MemoEntity } from "@repo/core/domain/memo/entity";
+import { isRehydrationError, RehydrationError } from "@repo/core/domain/error";
+import type { Actor, UserId } from "@repo/core/domain/identity/valueObject";
+import {
+  Actor as ActorFactory,
+  AiClientConnectionId,
+  ClientName,
+} from "@repo/core/domain/identity/valueObject";
+import type {
+  ActiveMemo,
+  Memo,
+  MemoRevision,
+} from "@repo/core/domain/memo/entity";
+import {
+  Memo as MemoEntity,
+  MemoRevision as MemoRevisionEntity,
+} from "@repo/core/domain/memo/entity";
 import type {
   MemoRepository,
   TimelineAnchor,
@@ -21,11 +34,13 @@ import type {
 } from "@repo/core/domain/memo/ports/memoRepository";
 import type {
   MemoId,
+  RevisionNumber,
   TimelineCursor,
 } from "@repo/core/domain/memo/valueObject";
 import { isCodedError } from "@repo/core/lib/error";
 import { readSelfLocator } from "../migrationGate";
-import { upsertSearchEntry } from "../search/projection";
+import { updateMatchedRow } from "../rowRunner";
+import { removeSearchEntry, upsertSearchEntry } from "../search/projection";
 
 const LIMIT_MIN = 1;
 const LIMIT_MAX = 100;
@@ -44,6 +59,19 @@ type MemoRow = Readonly<{
 
 const MEMO_COLUMNS =
   "id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at";
+
+type RevisionRow = Readonly<{
+  memo_id: string;
+  revision_number: number;
+  actor_type: string;
+  actor_connection_id: string | null;
+  actor_client_name: string | null;
+  body: string;
+  created_at: number;
+}>;
+
+const REVISION_COLUMNS =
+  "memo_id, revision_number, actor_type, actor_connection_id, actor_client_name, body, created_at";
 
 const BODY_MATCHES = "body LIKE ? ESCAPE '\\'";
 
@@ -264,11 +292,13 @@ export function timelineNearestStatement(
  * statement here carries a tenant predicate: there is no row of another
  * user to exclude.
  *
- * **`insert` writes the search entry in the same `transactionSync` as the
- * memo row.** That is the whole of the index's consistency guarantee — a
- * memo written without its entry raises nothing and simply never appears
- * in search results — and it is why the projection is called from inside
- * this module rather than arranged by a caller.
+ * **`insert` and `save` write the search entry in the same
+ * `transactionSync` as the memo row.** That is the whole of the index's
+ * consistency guarantee — a memo written without its entry raises nothing
+ * and simply never appears in search results, and one edited without it
+ * goes on being found by the words it no longer contains — and it is why
+ * the projection is called from inside this module rather than arranged by
+ * a caller.
  */
 export function createMemoRepository(sql: SqlStorage): MemoRepository {
   let cachedUserId: UserId | null = null;
@@ -310,6 +340,53 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
       );
     }
     return memo;
+  }
+
+  /**
+   * Rebuilds the `Actor` a revision row recorded.
+   *
+   * **`Actor.userId` has no column**, by design: every row inside this
+   * object belongs to the user the object *is*, so the owner is read back
+   * from `_meta.self_locator` rather than stored a second time where the
+   * two could disagree.
+   *
+   * A row the `CHECK` constraint should have made impossible — an unknown
+   * `actor_type`, an AI client missing its connection or its name — is a
+   * `RehydrationError` so that {@link mapDbError} files it as an integrity
+   * fault. The value-object factories are wrapped for the same reason: a
+   * `BusinessRuleError` raised over *stored* data would otherwise travel
+   * out as though the caller had typed something invalid.
+   */
+  function toActor(row: RevisionRow): Actor {
+    try {
+      if (row.actor_type === "user") return ActorFactory.user(ownerId());
+      if (row.actor_type !== "ai_client") {
+        throw new Error(`Unknown actor type: ${row.actor_type}`);
+      }
+      if (row.actor_connection_id === null || row.actor_client_name === null) {
+        throw new Error("An AI client revision is missing its identity");
+      }
+      return ActorFactory.aiClient(
+        ownerId(),
+        AiClientConnectionId.create(row.actor_connection_id),
+        ClientName.create(row.actor_client_name),
+      );
+    } catch (error) {
+      throw new RehydrationError(
+        `Failed to rehydrate the actor of a memo revision (memoId=${row.memo_id}, revisionNumber=${row.revision_number})`,
+        error,
+      );
+    }
+  }
+
+  function toRevision(row: RevisionRow): MemoRevision {
+    return MemoRevisionEntity.reconstruct({
+      memoId: row.memo_id,
+      revisionNumber: row.revision_number,
+      actor: toActor(row),
+      body: row.body,
+      createdAt: new Date(row.created_at),
+    });
   }
 
   /**
@@ -449,6 +526,63 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
         );
       }),
 
+    /**
+     * Overwrites the memo row under its OCC guard and moves the search
+     * entry with it, in the transaction this runs inside.
+     *
+     * `posted_at` is not assigned: the timeline position is fixed at
+     * creation, and leaving the column out of the statement is what says
+     * so — an edit that reordered the timeline would raise nothing.
+     *
+     * The guard is `(id, version)` and its matched-row count is read back;
+     * zero is a caller-visible conflict, never a retry. The projection
+     * runs only after that check, so a losing write leaves the index
+     * exactly as it found it.
+     */
+    save: (memo: Memo, expectedVersion: ExpectedVersion<Memo>) =>
+      mapDbError("Failed to save the memo", () => {
+        const trashedAt = memo.status === "trashed" ? memo.trashedAt : null;
+        const purgeAfter = memo.status === "trashed" ? memo.purgeAfter : null;
+        const matched = updateMatchedRow(
+          sql,
+          `UPDATE memos
+           SET body = ?, latest_revision_number = ?, status = ?,
+               trashed_at = ?, purge_after = ?, version = ?, updated_at = ?
+           WHERE id = ? AND version = ?`,
+          memo.body,
+          memo.latestRevisionNumber,
+          memo.status,
+          trashedAt === null ? null : trashedAt.getTime(),
+          purgeAfter === null ? null : purgeAfter.getTime(),
+          memo.version,
+          memo.updatedAt.getTime(),
+          memo.id,
+          expectedVersion as number,
+        );
+        if (!matched) {
+          // Reaches the client as-is, so it names neither the memo nor the
+          // version that was expected.
+          throw new ConflictError(
+            "OPTIMISTIC_LOCK_FAILURE",
+            "Optimistic lock failure: the memo was modified concurrently",
+          );
+        }
+        if (memo.status === "trashed") {
+          removeSearchEntry(sql, memo.id);
+          return;
+        }
+        upsertSearchEntry(sql, {
+          type: "memo",
+          id: memo.id,
+          body: memo.body,
+          timestamp: memo.postedAt,
+          // Limit: always empty, as it is on `insert` — the reverse lookup
+          // from a memo to the documents it is a source of belongs to the
+          // knowledge side, which is a separate slice.
+          sourceIds: [],
+        });
+      }),
+
     findById: (id: MemoId): Versioned<ActiveMemo> | null =>
       mapDbError("Failed to read the memo", () => {
         const row = sql
@@ -585,6 +719,34 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
           olderCursor:
             older.hasMore && oldest !== undefined ? cursorOf(oldest) : null,
         };
+      }),
+
+    listRevisions: (memoId: MemoId): readonly MemoRevision[] =>
+      mapDbError("Failed to read the memo revisions", () =>
+        sql
+          .exec<RevisionRow>(
+            `SELECT ${REVISION_COLUMNS} FROM memo_revisions
+             WHERE memo_id = ? ORDER BY revision_number ASC`,
+            memoId,
+          )
+          .toArray()
+          .map(toRevision),
+      ),
+
+    findRevision: (
+      memoId: MemoId,
+      revisionNumber: RevisionNumber,
+    ): MemoRevision | null =>
+      mapDbError("Failed to read the memo revision", () => {
+        const row = sql
+          .exec<RevisionRow>(
+            `SELECT ${REVISION_COLUMNS} FROM memo_revisions
+             WHERE memo_id = ? AND revision_number = ?`,
+            memoId,
+            revisionNumber,
+          )
+          .toArray()[0];
+        return row === undefined ? null : toRevision(row);
       }),
   };
 }

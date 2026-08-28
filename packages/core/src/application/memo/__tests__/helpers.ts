@@ -114,6 +114,128 @@ export async function trashMemo(userId: string, memoId: string): Promise<void> {
   });
 }
 
+export function actorOf(userId: string) {
+  return Actor.user(UserId.create(userId));
+}
+
+export type RevisionRow = Readonly<{
+  memo_id: string;
+  revision_number: number;
+  actor_type: string;
+  actor_connection_id: string | null;
+  actor_client_name: string | null;
+  body: string;
+  created_at: number;
+}>;
+
+export async function revisionRowsOf(
+  userId: string,
+  memoId: string,
+): Promise<RevisionRow[]> {
+  return inUserDataStorage(userId, (storage) =>
+    storage.sql
+      .exec<RevisionRow>(
+        "SELECT * FROM memo_revisions WHERE memo_id = ? ORDER BY revision_number",
+        memoId,
+      )
+      .toArray(),
+  );
+}
+
+/**
+ * Writes the rows an AI client's edit would have left, by hand.
+ *
+ * **There is no usecase that produces one.** `update_memo` is the AI
+ * surface's, and that surface is a different slice — but the *reading*
+ * side of an AI-written revision ships here: the history list names the
+ * client, the diff carries it, and the conflict warning says who got
+ * there first. Those are exactly the assertions that have nothing to
+ * assert without a row of this shape.
+ *
+ * Deliberately raw SQL rather than a port call: the search projection is
+ * not touched, so a suite that also measures the index is measuring the
+ * writes its own usecase made and not this fixture's.
+ */
+export async function applyAiEdit(
+  userId: string,
+  memoId: string,
+  edit: Readonly<{ body: string; clientName: string; connectionId?: string }>,
+): Promise<number> {
+  return inUserDataStorage(userId, (storage) => {
+    const current = storage.sql
+      .exec<{ latest_revision_number: number }>(
+        "SELECT latest_revision_number FROM memos WHERE id = ?",
+        memoId,
+      )
+      .toArray()[0];
+    if (current === undefined) throw new Error(`No such memo: ${memoId}`);
+    const revisionNumber = current.latest_revision_number + 1;
+    const at = Date.now();
+    storage.sql.exec(
+      `INSERT INTO memo_revisions (
+         memo_id, revision_number, actor_type,
+         actor_connection_id, actor_client_name, body, created_at
+       ) VALUES (?, ?, 'ai_client', ?, ?, ?, ?)`,
+      memoId,
+      revisionNumber,
+      edit.connectionId ?? "conn-1",
+      edit.clientName,
+      edit.body,
+      at,
+    );
+    storage.sql.exec(
+      `UPDATE memos
+       SET body = ?, latest_revision_number = ?, version = version + 1, updated_at = ?
+       WHERE id = ?`,
+      edit.body,
+      revisionNumber,
+      at,
+      memoId,
+    );
+    return revisionNumber;
+  });
+}
+
+/**
+ * The value written into `search_entries.body` to see whether the
+ * projection ran.
+ *
+ * Re-projecting an unchanged memo keeps the same rowid and writes the same
+ * text, so "the entry is what it was" cannot distinguish a projection that
+ * ran from one that did not. A value only the projection would overwrite
+ * can.
+ */
+export const PROJECTION_MARK = "__projection-mark__";
+
+/**
+ * Writes the mark into the column the projection owns.
+ *
+ * **This deliberately desynchronises `search_entries` from `search_fts`**:
+ * the base row is rewritten without the delete-and-add command that keeps
+ * the index in step with it. A case using this must therefore not also
+ * assert what a full-text search finds — the mark is for the no-op path,
+ * where the question is only whether the projection ran at all.
+ */
+export async function markSearchEntry(
+  userId: string,
+  id: string,
+): Promise<void> {
+  await inUserDataStorage(userId, (storage) => {
+    storage.sql.exec(
+      "UPDATE search_entries SET body = ? WHERE id = ?",
+      PROJECTION_MARK,
+      id,
+    );
+  });
+}
+
+/** Renames a table out from under the writes, so the next one throws. */
+export async function hideTable(userId: string, table: string): Promise<void> {
+  await inUserDataStorage(userId, (storage) => {
+    storage.sql.exec(`ALTER TABLE ${table} RENAME TO ${table}_hidden`);
+  });
+}
+
 function matchArgument(term: string): string {
   return `"${term.replace(/"/g, '""')}"`;
 }

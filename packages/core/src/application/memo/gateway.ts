@@ -20,9 +20,17 @@
  * synchronous.
  */
 import type {
+  DiffMemoRevisionsRpcInput,
+  DiffMemoRevisionsRpcView,
+  EditMemoRpcInput,
+  EditMemoRpcView,
   JumpToDateRpcInput,
+  ListMemoRevisionsRpcInput,
+  ListMemoRevisionsRpcView,
   MemoRowView,
   PostMemoRpcInput,
+  RollbackMemoRpcInput,
+  RollbackMemoRpcView,
   ShowMemoInTimelineRpcInput,
   ShowMemoInTimelineRpcView,
   TimelineAroundRpcView,
@@ -33,6 +41,22 @@ import type {
 export interface MemoGateway {
   /** Writes the memo, its first revision and its search entry in one go. */
   postMemo(input: PostMemoRpcInput): Promise<MemoRowView>;
+
+  /** Rewrites the body, stacking a revision and remaking the search entry. */
+  editMemo(input: EditMemoRpcInput): Promise<EditMemoRpcView>;
+
+  /** Stacks the content of a past revision as a new one. */
+  rollbackMemo(input: RollbackMemoRpcInput): Promise<RollbackMemoRpcView>;
+
+  readMemoRevisions(
+    userId: string,
+    input: ListMemoRevisionsRpcInput,
+  ): Promise<ListMemoRevisionsRpcView>;
+
+  readRevisionPair(
+    userId: string,
+    input: DiffMemoRevisionsRpcInput,
+  ): Promise<DiffMemoRevisionsRpcView>;
 
   readTimelinePage(
     userId: string,

@@ -1,16 +1,18 @@
 import { runInDurableObject } from "cloudflare:test";
-import { isSystemError } from "@repo/core/application/errors";
+import { isConflictError, isSystemError } from "@repo/core/application/errors";
 import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
 import { Actor, UserId } from "@repo/core/domain/identity/valueObject";
 import { Memo } from "@repo/core/domain/memo/entity";
-import { MemoId } from "@repo/core/domain/memo/valueObject";
+import { MemoId, RevisionNumber } from "@repo/core/domain/memo/valueObject";
 import { describe, expect, it } from "vitest";
 import {
+  countRows,
   initialiseUserData,
   nextUserId,
   seamOf,
   type UnitOfWorkSeam,
 } from "../../__tests__/helpers";
+import { readSelfLocator } from "../../migrationGate";
 import {
   type MemoStatement,
   timelineNearestStatement,
@@ -57,6 +59,49 @@ function trash(storage: DurableObjectStorage): void {
     now + 30 * 86_400_000,
     MEMO_ID,
   );
+}
+
+/** Writes a revision an AI client would have written. No usecase does. */
+function insertAiRevision(
+  storage: DurableObjectStorage,
+  revisionNumber: number,
+  body: string,
+  clientName: string,
+): void {
+  storage.sql.exec(
+    `INSERT INTO memo_revisions (
+       memo_id, revision_number, actor_type,
+       actor_connection_id, actor_client_name, body, created_at
+     ) VALUES (?, ?, 'ai_client', 'conn-1', ?, ?, ?)`,
+    MEMO_ID,
+    revisionNumber,
+    clientName,
+    body,
+    NOW.getTime(),
+  );
+}
+
+/**
+ * What the index answers for a term on its own, with no content table in
+ * the query — the only way an orphaned term is observable at all.
+ */
+function indexedRowids(storage: DurableObjectStorage, term: string): number[] {
+  return storage.sql
+    .exec<{ rowid: number }>(
+      "SELECT rowid FROM search_fts WHERE search_fts MATCH ? ORDER BY rowid",
+      `"${term.replace(/"/g, '""')}"`,
+    )
+    .toArray()
+    .map((row) => row.rowid);
+}
+
+async function capture(fn: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await fn();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the operation to throw");
 }
 
 async function codeOf(operation: Promise<unknown>): Promise<string> {
@@ -118,6 +163,139 @@ describe("MemoRepository.findById", () => {
       );
 
       expect(found).toBeNull();
+    });
+  });
+});
+
+/**
+ * The OCC guard, at the only level it is observable.
+ *
+ * A usecase cannot reach it: the read and the write it guards run inside
+ * one `transactionSync`, so nothing can interleave between them. What the
+ * guard is for is the case a caller *keeps* a token across transactions,
+ * and only a direct call can hold one long enough to be stale — which is
+ * why the contract is pinned here and not in the usecase suites
+ * (TC-editMemo-018 / TC-rollbackMemo-014).
+ */
+describe("MemoRepository.save", () => {
+  it("refuses a stale token without writing (OPTIMISTIC_LOCK_FAILURE)", async () => {
+    await withMemo(async (seam) => {
+      const found = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.findById(MEMO_ID),
+      );
+      if (found === null) throw new Error("expected the memo");
+      const edited = Memo.edit(
+        found.entity,
+        { body: "先に書かれた本文", actor: Actor.user(found.entity.userId) },
+        NOW,
+      ).memo;
+      // The first save consumes version 0; the token below still says 0.
+      await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.save(edited, found.expectedVersion),
+      );
+
+      const second = Memo.edit(
+        found.entity,
+        { body: "遅れて来た本文", actor: Actor.user(found.entity.userId) },
+        NOW,
+      ).memo;
+      const error = await capture(() =>
+        seam.runUnitOfWork((ctx) =>
+          ctx.memoRepository.save(second, found.expectedVersion),
+        ),
+      );
+
+      expect(isConflictError(error) && error.code).toBe(
+        "OPTIMISTIC_LOCK_FAILURE",
+      );
+      const current = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.findById(MEMO_ID),
+      );
+      expect(current?.entity.body).toBe("先に書かれた本文");
+    });
+  });
+
+  it("removes the search entry when the memo goes to the trash", async () => {
+    await withMemo(async (seam, storage) => {
+      const found = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.findById(MEMO_ID),
+      );
+      if (found === null) throw new Error("expected the memo");
+      const purgeAfter = new Date(NOW.getTime() + 30 * 86_400_000);
+
+      await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.save(
+          Memo.softDelete(found.entity, purgeAfter, NOW),
+          found.expectedVersion,
+        ),
+      );
+
+      // Asked of the index alone: an entry removed without subtracting its
+      // terms leaves them matching a row that is gone, and a join through
+      // `search_entries` would hide exactly that.
+      expect(indexedRowids(storage, "本文")).toEqual([]);
+      expect(countRows(storage, "search_entries")).toBe(0);
+    });
+  });
+});
+
+describe("MemoRepository revision reads", () => {
+  it("answers every revision ascending, rebuilding each actor", async () => {
+    await withMemo(async (seam, storage) => {
+      insertAiRevision(storage, 2, "AI が書いた本文", "Claude Code");
+
+      const revisions = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listRevisions(MEMO_ID),
+      );
+
+      expect(revisions.map((revision) => revision.revisionNumber)).toEqual([
+        1, 2,
+      ]);
+      // No column carries `Actor.userId`: the owner comes back from
+      // `_meta.self_locator`, which is the object's own identity.
+      const owner = readSelfLocator(storage.sql);
+      expect(revisions[0]?.actor).toEqual({ kind: "user", userId: owner });
+      expect(revisions[1]?.actor).toEqual({
+        kind: "aiClient",
+        userId: owner,
+        connectionId: "conn-1",
+        clientName: "Claude Code",
+      });
+      expect(revisions[1]?.body).toBe("AI が書いた本文");
+    });
+  });
+
+  it("answers null for a revision number that was never written", async () => {
+    await withMemo(async (seam) => {
+      const found = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.findRevision(MEMO_ID, RevisionNumber.create(2)),
+      );
+
+      expect(found).toBeNull();
+    });
+  });
+
+  it("answers an empty list for a memo that is not there", async () => {
+    await withMemo(async (seam) => {
+      const revisions = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listRevisions(MemoId.create("memo-absent")),
+      );
+
+      expect(revisions).toEqual([]);
+    });
+  });
+
+  it("reports a revision row the CHECK could not have written as an integrity fault", async () => {
+    await withMemo(async (seam, storage) => {
+      // `actor_client_name` blank is a name no `ClientName` can hold, and
+      // the table's CHECK only demands that it be non-NULL.
+      insertAiRevision(storage, 2, "AI が書いた本文", "");
+
+      const code = await codeOf(
+        seam.runUnitOfWork((ctx) => ctx.memoRepository.listRevisions(MEMO_ID)),
+      );
+
+      expect(code).toBe("DATA_INTEGRITY_ERROR");
     });
   });
 });

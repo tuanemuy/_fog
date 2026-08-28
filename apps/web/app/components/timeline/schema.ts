@@ -133,6 +133,22 @@ export const postMemoSchema = z.object({
     .max(MEMO_BODY_MAX_LENGTH, { message: "メモが長すぎます" }),
 });
 
+/**
+ * The inline edit's payload.
+ *
+ * `expectedVersion` is bounded to an integer and no further: 0 is the
+ * lower bound `Version` owns, and restating it here would answer a
+ * negative with a transport failure rather than with the domain's refusal.
+ */
+export const editMemoSchema = z.object({
+  memoId: z.string().min(1).max(128),
+  body: z
+    .string({ message: "メモを入力してください" })
+    .min(1, { message: "メモを入力してください" })
+    .max(MEMO_BODY_MAX_LENGTH, { message: "メモが長すぎます" }),
+  expectedVersion: z.number().int(),
+});
+
 export const loadTimelineSchema = z.object({
   cursor: cursorField,
   direction: z.union([z.literal("older"), z.literal("newer")]),

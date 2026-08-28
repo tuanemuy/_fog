@@ -148,11 +148,10 @@ export type ConflictRpcView = Readonly<{
  * the `ConflictError("OPTIMISTIC_LOCK_FAILURE")` a write losing its OCC
  * guard raises.
  */
-export type EditMemoRpcView = Readonly<{
-  result: "saved" | "unchanged" | "conflict";
-  memo: MemoRowView;
-  conflict: ConflictRpcView | null;
-}>;
+export type EditMemoRpcView = Readonly<
+  | { result: "saved" | "unchanged"; memo: MemoRowView }
+  | { result: "conflict"; memo: MemoRowView; conflict: ConflictRpcView }
+>;
 
 export type ListMemoRevisionsRpcInput = Readonly<{ memoId: string }>;
 

@@ -23,7 +23,7 @@ export const loadRevisionPairFn = createServerFn({ method: "GET" })
       () => import("@repo/core/application/memo/diffMemoRevisions"),
     );
     const userId = await requireUserId();
-    return module.diffMemoRevisions({ container, input: { userId, ...data } });
+    return module.diffMemoRevisions({ container, input: { ...data, userId } });
   });
 
 /**

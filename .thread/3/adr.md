@@ -150,3 +150,47 @@ Issue #3 本文の両行は「**新リビジョンとイベント**」という�
 - 良い点: 「発行された SQL 文の形」ではなく観測可能な状態を見る、という本 Issue の方針を崩さない
 - トレードオフ: テストが `search_entries` のスキーマ（`body` 列が projection の書き込み先であること）に依存する。projection の実装が列構成を変えたらこのヘルパーも直す必要がある
 - トレードオフ: 番兵を書いた時点で `search_fts` と `search_entries` は一時的に不整合になる。同じテスト内で全文検索の結果を見ないことが前提であり、そのことをヘルパーの JSDoc に書いてある
+
+---
+
+## ADR-007: リビジョン一覧はモックと逆の昇順で描く
+
+### Context
+
+`spec/design/pages/memo-history.html:741,757` の `revision-list` は `12:31 PM` → `12:30 PM` の降順で、P-04 のタイムラインも新しい順である。一方 `spec/pages/index.md#P-05` は並び順を規定していない。実装はユースケースの返す昇順（古い順）のまま描いており、モックとは逆になっている。
+
+### Decision
+
+**リビジョン一覧は昇順（古い順）で描く。**
+
+理由は ADR-003 と噛み合うかどうかにある。ADR-003 で「1回目の選択＝比較元＝ロールバック対象」と決めた以上、読者が上から順に選ぶ動作がロールバック対象として妥当な版を指すのは昇順のときだけである。降順にすると上から順に選んだ1回目が最新版になり、「最新の内容に戻す」という無意味なロールバックが既定の動線になってしまう。
+
+### Consequences
+
+- 良い点: 上から順に2つ選ぶという素直な操作が、そのまま「古い版に戻す」という意図に一致する
+- トレードオフ: 履歴が伸びると直近の変更が下に来るので、最新付近を見たいときはスクロールが要る
+
+---
+
+## ADR-008: 編集結果は型で判別ユニオンにするが、`spec/usecases/memo.md` の出力DTO表は変えない
+
+### Context
+
+レビュー R1 で backend と frontend が同一原因を別々に挙げた（W-001 / W-007）。`EditMemoOutput` が `result: "saved" | "unchanged" | "conflict"` と `conflict: ConflictView | null` の**直積**で、「`conflict` のときのみ非 null」という不変条件を JSDoc の散文だけが持っていた。呼び出し側（`MemoEntry`）は `result.result === "conflict" && result.conflict !== null` で穴を埋めており、その `false` 枝がそのまま保存成功の表示へ落ちる — 他者の本文を自分の保存成功として見せる経路が型で塞がれていなかった。
+
+型を判別ユニオンに締めるのは CLAUDE.md「Make illegal states unrepresentable at the type level before falling back to runtime checks」から一意に出る。争点は**その変更に合わせて `spec/usecases/memo.md:207-213` の出力DTO表も union の記述へ寄せるか**だった。
+
+### Decision
+
+**型（`EditMemoRpcView` / `EditMemoOutput`）は判別ユニオンにする。`spec/usecases/memo.md` は変更しない。**
+
+`X | null（"..." のときのみ非 null）` は memo 固有の書き方ではなく、**ハウス記法である**: `spec/usecases/knowledge.md:369` に同型の `conflict`、`spec/usecases/identity.md:430` に同型の `revokedAt` がある。memo だけ union 表記へ寄せると、同じ契約の形が spec の中で2通りになる。
+
+そして表の内容は union 化の前後で**変わっていない** — フィールドも、`conflict` が非 null になる条件も同じで、変わったのはその条件を散文で持つか型で持つかだけである。spec が持つのは Issue をまたぐ決定（境界・用語・ルール・契約）であって、その契約を実装側でどこまで型に落とすかは spec の持ち分ではない。したがってこれは spec-revise を要する変更ではない。
+
+### Consequences
+
+- 良い点: 「`conflict` 枝以外に `conflict` は存在しない」が型で語られ、呼び出し側の実行時チェックと落下パスが消える。narrow の反転で `TS2339` が出ることを確認済み（core の型 → server function → クライアントまで効いている）
+- 良い点: 3ファイルにまたがるハウス記法が割れない
+- トレードオフ: spec の表を読んだだけでは union であることが分からず、型を見に行く必要がある。ただし表の記述は誤りではなく、より緩い記述であるにとどまる
+- **`spec/usecases/knowledge.md#editDocument` を実装するスライスは同じ選択に出会う。** そこでも型は union、spec は据え置きに揃えること（片方だけ表を変えると、まさにこの ADR が避けた「同じ契約の形が2通り」を作る）

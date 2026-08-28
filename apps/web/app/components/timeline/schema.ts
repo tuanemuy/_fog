@@ -36,6 +36,21 @@ export const KEYWORD_MAX_LENGTH = 200;
 const keywordField = z.string().max(KEYWORD_MAX_LENGTH);
 
 /**
+ * The `memoId` ceiling, shared with every boundary that carries one.
+ *
+ * The same id travels in the timeline's URL, in the inline edit's payload
+ * and in the history screen's own schemas, and each of those is a separate
+ * transport boundary that decides on its own whether to let the value
+ * through. A boundary reading a smaller number would refuse an id the
+ * others just accepted, so the shape of that refusal would depend on which
+ * screen the reader came from. Sharing the constant is what keeps that
+ * from being possible.
+ */
+export const MEMO_ID_MAX_LENGTH = 128;
+
+const memoIdField = z.string().min(1).max(MEMO_ID_MAX_LENGTH);
+
+/**
  * The URL's own state, as the transport boundary sees it.
  *
  * The three fields stay flat and independent here because the router types
@@ -52,7 +67,7 @@ export const timelineSearchSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional()
     .catch(undefined),
-  memoId: z.string().min(1).max(128).optional().catch(undefined),
+  memoId: memoIdField.optional().catch(undefined),
 });
 
 export type TimelineSearch = z.infer<typeof timelineSearchSchema>;
@@ -141,7 +156,7 @@ export const postMemoSchema = z.object({
  * negative with a transport failure rather than with the domain's refusal.
  */
 export const editMemoSchema = z.object({
-  memoId: z.string().min(1).max(128),
+  memoId: memoIdField,
   body: z
     .string({ message: "メモを入力してください" })
     .min(1, { message: "メモを入力してください" })

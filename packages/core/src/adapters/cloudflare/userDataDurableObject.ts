@@ -364,15 +364,11 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
           now,
         );
         if (newRevision === null) {
-          return {
-            result: "unchanged",
-            memo: toMemoRowView(memo),
-            conflict: null,
-          };
+          return { result: "unchanged", memo: toMemoRowView(memo) };
         }
         ctx.memoRepository.save(memo, found.expectedVersion);
         ctx.memoRepository.insertRevision(newRevision);
-        return { result: "saved", memo: toMemoRowView(memo), conflict: null };
+        return { result: "saved", memo: toMemoRowView(memo) };
       });
     });
   }

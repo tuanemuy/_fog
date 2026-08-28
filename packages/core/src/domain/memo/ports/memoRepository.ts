@@ -62,8 +62,8 @@ export type TimelineAround = Readonly<{
  *   without a cursor → `ValidationError`
  *
  * **Limit: this is the slice's share of the port.** `hardDelete`, the
- * trash reads and the bulk id reads declared in `spec/domains/memo.md`
- * arrive with the slices that own them.
+ * trash reads, the bulk id reads and `recalculatePurgeAfter` declared in
+ * `spec/domains/memo.md` arrive with the slices that own them.
  */
 export interface MemoRepository {
   /** First-time persistence (version 0). No OCC token, and none needed. */

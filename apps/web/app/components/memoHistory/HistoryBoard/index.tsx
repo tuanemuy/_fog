@@ -2,9 +2,9 @@
 
 import type { DiffMemoRevisionsOutput } from "@repo/core/application/memo/diffMemoRevisions";
 import type { RevisionSummaryView } from "@repo/core/application/memo/view";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import {
   type DiffLine,
   diffLines,
@@ -30,7 +30,10 @@ import { loadRevisionPairFn, rollbackMemoFn } from "./action";
 type Props = {
   memoId: string;
   latestRevisionNumber: number;
-  /** `revisionNumber` ascending, as the usecase returns them. */
+  /**
+   * `revisionNumber` ascending, as the usecase returns them — and drawn in
+   * that order too (ADR-007).
+   */
   revisions: readonly RevisionSummaryView[];
 };
 
@@ -64,6 +67,7 @@ export function HistoryBoard({
   revisions,
 }: Props) {
   const navigate = useNavigate();
+  const router = useRouter();
   const loadPair = useServerFn(loadRevisionPairFn);
   const rollback = useServerFn(rollbackMemoFn);
 
@@ -82,12 +86,20 @@ export function HistoryBoard({
   // (`spec/pages/index.md` #P-05「リビジョンが1件のみ」).
   const comparable = revisions.length > 1;
 
+  // Re-picking does not cancel the read already in flight, so a slow answer
+  // to an abandoned pair could land on top of the current one and leave the
+  // row badges naming a pair the diff panel does not show. Each pick opens a
+  // new epoch and only the epoch still current may write.
+  const epoch = useRef(0);
+
   const pick = (revisionNumber: number) => {
     const next = nextSelection(selection, revisionNumber);
     setSelection(next);
     setConfirming(false);
     setUnchanged(false);
     setRollbackError(null);
+    epoch.current += 1;
+    const issuedIn = epoch.current;
 
     const picked = selectedPair(next);
     if (picked === null) {
@@ -104,9 +116,11 @@ export function HistoryBoard({
             targetRevisionNumber: picked.target,
           },
         });
+        if (epoch.current !== issuedIn) return;
         setPair(result);
         setDiffError(null);
       } catch (error) {
+        if (epoch.current !== issuedIn) return;
         setPair(null);
         setDiffError(displayError(error));
       }
@@ -124,6 +138,10 @@ export function HistoryBoard({
           setUnchanged(true);
           return;
         }
+        // Both routes cache their loader data indefinitely, so the write has
+        // to invalidate before the move or the timeline we land on — and this
+        // history list, on the way back — would still hold the old body.
+        await router.invalidate();
         // Back to the timeline, positioned on the memo that just changed —
         // the arrival the "履歴" menu item came from, in reverse.
         await navigate({ to: "/", search: { memoId } });
@@ -133,8 +151,12 @@ export function HistoryBoard({
     });
   };
 
-  const lines: readonly DiffLine[] | null =
-    pair === null ? null : diffLines(pair.base.body, pair.target.body);
+  // The LCS table is up to `MAX_TABLE_CELLS` cells; the other four pieces of
+  // state on this island re-render it, and only a new pair changes the answer.
+  const lines: readonly DiffLine[] | null = useMemo(
+    () => (pair === null ? null : diffLines(pair.base.body, pair.target.body)),
+    [pair],
+  );
 
   return (
     <>

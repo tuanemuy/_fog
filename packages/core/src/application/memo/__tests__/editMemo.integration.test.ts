@@ -81,10 +81,13 @@ describe("editMemo (integration)", () => {
     });
 
     expect(result.result).toBe("saved");
-    expect(result.conflict).toBeNull();
+    expect("conflict" in result).toBe(false);
     expect(result.memo.body).toBe("書き換えた本文");
     expect(result.memo.version).toBe(1);
     expect(result.memo.latestRevisionNumber).toBe(2);
+    // memo writes no Outbox event: `spec/async/index.md` declares the User
+    // Data DO's roster of event types as empty.
+    await expect(countRowsOf(userId, "outbox_events")).resolves.toBe(0);
   });
 
   /**
@@ -182,7 +185,7 @@ describe("editMemo (integration)", () => {
     });
 
     expect(result.result).toBe("unchanged");
-    expect(result.conflict).toBeNull();
+    expect("conflict" in result).toBe(false);
     expect(result.memo.version).toBe(0);
     expect(result.memo.latestRevisionNumber).toBe(1);
     await expect(countRowsOf(userId, "memo_revisions")).resolves.toBe(1);
@@ -213,6 +216,7 @@ describe("editMemo (integration)", () => {
     });
 
     expect(result.result).toBe("conflict");
+    if (result.result !== "conflict") throw new Error("expected a conflict");
     expect(result.memo.body).toBe("AI が書き換えた本文");
     expect(result.conflict).toEqual({
       currentBody: "AI が書き換えた本文",
@@ -252,8 +256,9 @@ describe("editMemo (integration)", () => {
         actor: actorOf(userId),
       },
     });
+    if (conflicted.result !== "conflict")
+      throw new Error("expected a conflict");
     const conflict = conflicted.conflict;
-    if (conflict === null) throw new Error("expected a conflict");
 
     const result = await editMemo({
       container,
@@ -304,8 +309,9 @@ describe("editMemo (integration)", () => {
     });
 
     expect(result.result).toBe("conflict");
-    expect(result.conflict?.latestRevision.actor).toEqual({ kind: "user" });
-    expect(result.conflict?.currentVersion).toBe(1);
+    if (result.result !== "conflict") throw new Error("expected a conflict");
+    expect(result.conflict.latestRevision.actor).toEqual({ kind: "user" });
+    expect(result.conflict.currentVersion).toBe(1);
   });
 
   it("reports an absent memo as not found (TC-editMemo-013)", async () => {

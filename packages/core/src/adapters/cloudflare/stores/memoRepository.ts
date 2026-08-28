@@ -721,6 +721,14 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
         };
       }),
 
+    /**
+     * **Limit: every revision comes back whole, `body` included.** A caller
+     * that only wants "who, and when" — the history list projects the rows
+     * to summaries — still pays one full body read per revision plus the
+     * `MemoBody.create` code-point scan behind each `reconstruct`, and that
+     * cost grows with the length of the history rather than with what is
+     * rendered.
+     */
     listRevisions: (memoId: MemoId): readonly MemoRevision[] =>
       mapDbError("Failed to read the memo revisions", () =>
         sql

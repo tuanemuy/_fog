@@ -8,6 +8,7 @@ import { Link, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
   memo,
+  type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
   useId,
   useOptimistic,
@@ -172,13 +173,19 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   const [draft, setDraft] = useState(item.body);
   const [failure, setFailure] = useState<EditFailure | null>(null);
   const [saving, startSaving] = useTransition();
+  const [reloading, startReloading] = useTransition();
 
-  // The body a save has already been acknowledged for, held here and not
-  // only in `useOptimistic` because the route's loader forwards its RSC
-  // payload unresolved: `router.invalidate()` settles a round trip before
-  // the page carrying the new body arrives, and a body that ended with the
-  // transition would flick back to the old text in between.
-  const [saved, setSaved] = useState<string | null>(null);
+  // What a save has already been acknowledged with, held here and not only
+  // in `useOptimistic` because the route's loader forwards its RSC payload
+  // unresolved: `router.invalidate()` settles a round trip before the page
+  // carrying the new body arrives, and a body that ended with the
+  // transition would flick back to the old text in between. The version
+  // travels with the body because they are one answer: carrying the text
+  // forward without its OCC token makes the next save in that same window
+  // report a conflict against the reader's own edit.
+  const [saved, setSaved] = useState<{ body: string; version: number } | null>(
+    null,
+  );
   const [fromServer, setFromServer] = useState(item);
   if (fromServer !== item) {
     setFromServer(item);
@@ -186,11 +193,12 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
   }
 
   const [body, showBody] = useOptimistic(
-    saved ?? item.body,
+    saved?.body ?? item.body,
     (_current: string, next: string) => next,
   );
 
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuListRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const draftRef = useRef<HTMLTextAreaElement>(null);
 
@@ -218,6 +226,40 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     };
   }, [menuOpen]);
 
+  const menuItems = () =>
+    Array.from(
+      menuListRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ??
+        [],
+    );
+
+  // `role="menu"` promises a widget whose focus is managed, so opening has
+  // to put focus inside it — the same move the nav sheet makes.
+  useEffect(() => {
+    if (!menuOpen) return;
+    menuListRef.current
+      ?.querySelector<HTMLElement>('[role="menuitem"]')
+      ?.focus();
+  }, [menuOpen]);
+
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = menuItems();
+    if (items.length === 0) return;
+    const from = items.indexOf(document.activeElement as HTMLElement);
+    const to =
+      event.key === "ArrowDown"
+        ? (from + 1) % items.length
+        : event.key === "ArrowUp"
+          ? (from - 1 + items.length) % items.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? items.length - 1
+              : null;
+    if (to === null) return;
+    event.preventDefault();
+    items[to]?.focus();
+  };
+
   // The box follows what is in it, as the composer's does, so a memo is
   // edited in the shape it is read. Emptying it hands the height back to
   // `rows`, which is the shape a cleared editor returns to.
@@ -230,7 +272,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
 
   const startEditing = () => {
     setMenuOpen(false);
-    setDraft(saved ?? item.body);
+    setDraft(saved?.body ?? item.body);
     setFailure(null);
     setEditing(true);
     // Focus after the textarea exists; `requestAnimationFrame` is enough
@@ -243,7 +285,10 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
     setFailure(null);
   };
 
-  const save = (expectedVersion: number) => {
+  // Omitting `expectedVersion` means "the newest token this component has
+  // been handed"; "そのまま保存" is the one caller that names another.
+  const save = (expectedVersion?: number) => {
+    const version = expectedVersion ?? saved?.version ?? item.version;
     const next = draft;
     // An empty memo is not a thing the domain has, and asking it to say so
     // costs a round trip — so this one never leaves the browser.
@@ -255,15 +300,15 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
       showBody(next);
       try {
         const result = await editMemo({
-          data: { memoId: item.id, body: next, expectedVersion },
+          data: { memoId: item.id, body: next, expectedVersion: version },
         });
         // Somebody else got there first: nothing was written, and the
         // reader decides whether to re-apply on top of what is there now.
-        if (result.result === "conflict" && result.conflict !== null) {
+        if (result.result === "conflict") {
           setFailure({ kind: "conflict", conflict: result.conflict });
           return;
         }
-        setSaved(result.memo.body);
+        setSaved({ body: result.memo.body, version: result.memo.version });
         setFailure(null);
         setEditing(false);
         await router.invalidate();
@@ -293,7 +338,9 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
           {menuOpen ? (
             <div
               id={menuId}
+              ref={menuListRef}
               role="menu"
+              onKeyDown={onMenuKeyDown}
               className="absolute right-0 top-7 z-20 min-w-popover rounded-popover bg-bg-card p-xs shadow-md"
             >
               <button
@@ -338,7 +385,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
                 // chord is what saves — the same rule as the composer's.
                 if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                   event.preventDefault();
-                  save(item.version);
+                  save();
                 }
               }}
               aria-label="メモを編集（Ctrl+Enter / ⌘+Enter で保存）"
@@ -349,15 +396,15 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
               <button
                 type="button"
                 onClick={cancelEditing}
-                disabled={saving}
+                disabled={saving || reloading}
                 className={`${EDIT_ACTION} text-neutral-600 hover:text-neutral-900`}
               >
                 キャンセル
               </button>
               <button
                 type="button"
-                onClick={() => save(item.version)}
-                disabled={saving || draft.trim().length === 0}
+                onClick={() => save()}
+                disabled={saving || reloading || draft.trim().length === 0}
                 className={`${EDIT_ACTION} text-primary-dark hover:text-primary-darker`}
               >
                 {saving ? "保存中…" : "保存"}
@@ -378,11 +425,17 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
           <EditConflictNotice
             conflict={failure.conflict}
             saving={saving}
+            reloading={reloading}
             onSaveAnyway={() => save(failure.conflict.currentVersion)}
             onReload={() => {
-              setFailure(null);
-              setEditing(false);
-              void router.invalidate();
+              // The draft is dropped by this, so the editor stays up — and
+              // the warning with it — until the newer body has actually
+              // arrived; closing first would blank the memo mid-flight.
+              startReloading(async () => {
+                await router.invalidate();
+                setFailure(null);
+                setEditing(false);
+              });
             }}
           />
         ) : null}
@@ -403,11 +456,13 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
 function EditConflictNotice({
   conflict,
   saving,
+  reloading,
   onSaveAnyway,
   onReload,
 }: {
   conflict: ConflictView;
   saving: boolean;
+  reloading: boolean;
   onSaveAnyway: () => void;
   onReload: () => void;
 }) {
@@ -429,15 +484,15 @@ function EditConflictNotice({
         <button
           type="button"
           onClick={onReload}
-          disabled={saving}
+          disabled={saving || reloading}
           className={`${EDIT_ACTION} text-neutral-700 hover:text-neutral-900`}
         >
-          最新を読み込む
+          {reloading ? "読み込み中…" : "最新を読み込む"}
         </button>
         <button
           type="button"
           onClick={onSaveAnyway}
-          disabled={saving}
+          disabled={saving || reloading}
           className={`${EDIT_ACTION} text-primary-dark hover:text-primary-darker`}
         >
           {saving ? "保存中…" : "そのまま保存"}

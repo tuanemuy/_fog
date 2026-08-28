@@ -107,6 +107,9 @@ describe("rollbackMemo (integration)", () => {
       [3, "ゾウの記録"],
       [4, "アルパカの記録"],
     ]);
+    // memo writes no Outbox event: `spec/async/index.md` declares the User
+    // Data DO's roster of event types as empty.
+    await expect(countRowsOf(userId, "outbox_events")).resolves.toBe(0);
   });
 
   it("remakes the index and advances the version, leaving postedAt (TC-rollbackMemo-002)", async () => {

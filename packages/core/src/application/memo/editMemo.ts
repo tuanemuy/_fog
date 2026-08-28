@@ -24,12 +24,9 @@ export type EditMemoInput = {
   actor: UserActor;
 };
 
-export type EditMemoOutput = {
-  result: "saved" | "unchanged" | "conflict";
-  memo: MemoView;
-  /** Non-null on `"conflict"` alone. */
-  conflict: ConflictView | null;
-};
+export type EditMemoOutput =
+  | { result: "saved" | "unchanged"; memo: MemoView }
+  | { result: "conflict"; memo: MemoView; conflict: ConflictView };
 
 /**
  * Edits a memo's body (S-TL-04).
@@ -65,9 +62,12 @@ export async function editMemo({
     expectedVersion: input.expectedVersion,
     actor: { kind: input.actor.kind },
   });
-  return {
-    result: result.result,
-    memo: toMemoView(result.memo),
-    conflict: result.conflict === null ? null : toConflictView(result.conflict),
-  };
+  if (result.result === "conflict") {
+    return {
+      result: "conflict",
+      memo: toMemoView(result.memo),
+      conflict: toConflictView(result.conflict),
+    };
+  }
+  return { result: result.result, memo: toMemoView(result.memo) };
 }

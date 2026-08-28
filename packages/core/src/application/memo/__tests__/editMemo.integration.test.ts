@@ -227,8 +227,6 @@ describe("editMemo (integration)", () => {
         createdAt: expect.any(Date),
       },
     });
-    // Nothing was written: the reader's text is not in the memo and no
-    // revision was stacked for it.
     await expect(memoRowOf(userId, memo.id)).resolves.toMatchObject({
       body: "AI が書き換えた本文",
       version: 1,

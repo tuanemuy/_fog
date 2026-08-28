@@ -99,7 +99,6 @@ describe("rollbackMemo (integration)", () => {
     expect(result.result).toBe("rolledBack");
     expect(result.memo.body).toBe("アルパカの記録");
     expect(result.memo.latestRevisionNumber).toBe(4);
-    // History is never rewound: 1..3 are all still there.
     const revisions = await revisionRowsOf(userId, memo.id);
     expect(revisions.map((row) => [row.revision_number, row.body])).toEqual([
       [1, "アルパカの記録"],

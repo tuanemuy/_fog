@@ -19,8 +19,6 @@ const PAGE_TITLE = "メモの履歴";
 
 const renderHistory = createServerFn({ method: "GET" })
   .middleware([errorResponseMiddleware, noStoreMiddleware])
-  // `memoId` comes out of the URL, so it is external input and is checked
-  // at this boundary before any read runs.
   .inputValidator(validateInput(memoHistorySchema))
   .handler(async ({ data }) => {
     const { MemoHistoryFeed } = await import(

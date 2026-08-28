@@ -39,7 +39,7 @@ type Props = {
   latestRevisionNumber: number;
   /**
    * `revisionNumber` ascending, as the usecase returns them — and drawn in
-   * that order too (`.thread/3/adr.md` ADR-007).
+   * that order too.
    */
   revisions: readonly RevisionSummaryView[];
 };

@@ -144,8 +144,6 @@ describe("listMemoRevisions (integration)", () => {
       input: { userId, memoId: memo.id },
     });
 
-    // Linear and gapless: the rollback stacked a third revision rather
-    // than removing the second.
     expect(result.revisions.map((r) => r.revisionNumber)).toEqual([1, 2, 3]);
     expect(result.latestRevisionNumber).toBe(3);
   });

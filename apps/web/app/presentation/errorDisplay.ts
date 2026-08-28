@@ -1,5 +1,7 @@
 import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
+import { MemoErrorCode } from "@repo/core/domain/memo/errorCode";
 import {
+  asSerializedError,
   extractSerializedError,
   type SerializedError,
 } from "@/presentation/errorResponse";
@@ -29,6 +31,10 @@ function renderBusinessMessage(code: string | null): string | null {
       return "パスワードは8文字以上128文字以下で入力してください";
     case IdentityErrorCode.InvalidEmail:
       return "メールアドレスの形式が正しくありません";
+    case MemoErrorCode.BodyTooLong:
+      return "メモは10,000文字以内で入力してください";
+    case MemoErrorCode.EmptyBody:
+      return "メモを入力してください";
     default:
       return null;
   }
@@ -99,8 +105,27 @@ export function renderErrorMessage(error: SerializedError): string {
   }
 }
 
+/**
+ * What the two display entry points render, from anything a UI holds.
+ *
+ * **Not every such value is a thrown one.** A form that keeps its failure
+ * in state stores the payload its `catch` already extracted and renders it
+ * on later passes; `extractSerializedError` reads a *thrown value*, so a
+ * payload handed back to it matches neither stage and lands on `unknown` —
+ * the whole `kind` table collapses to one wording. Recognising a payload
+ * that is already well-formed is what makes rendering idempotent.
+ *
+ * Display-only, and deliberately so: the stage decides wording alone.
+ * Status, redaction and the server-side log are settled at the transport
+ * boundary before any payload can reach a screen, so this widens nothing
+ * `extractSerializedError`'s invariant holds shut.
+ */
+function toDisplayError(error: unknown): SerializedError {
+  return asSerializedError(error) ?? extractSerializedError(error);
+}
+
 export function displayError(error: unknown): string {
-  return renderErrorMessage(extractSerializedError(error));
+  return renderErrorMessage(toDisplayError(error));
 }
 
 export function sanitizeRouteError(error: unknown): string {
@@ -109,5 +134,5 @@ export function sanitizeRouteError(error: unknown): string {
   } else {
     console.error("Route error");
   }
-  return renderErrorMessage(extractSerializedError(error));
+  return renderErrorMessage(toDisplayError(error));
 }

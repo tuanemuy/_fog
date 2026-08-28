@@ -1,11 +1,19 @@
 import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
+import { MemoErrorCode } from "@repo/core/domain/memo/errorCode";
+import { MemoBody } from "@repo/core/domain/memo/valueObject";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   displayError,
   renderErrorMessage,
   sanitizeRouteError,
 } from "../errorDisplay";
-import { AppServerError, type SerializedError } from "../errorResponse";
+import {
+  AppServerError,
+  extractSerializedError,
+  redactForClient,
+  type SerializedError,
+  serializeError,
+} from "../errorResponse";
 
 // `renderErrorMessage` is what the route error boundary shows when no
 // form owns the failure, and it is the only place `FIELD_LABELS` is
@@ -59,7 +67,7 @@ describe("renderErrorMessage", () => {
 
   // The `""` key carries a top-level type mismatch (`null` POSTed in place
   // of the object), whose message is zod's raw English default — the one
-  // fieldErrors entry no schema wrote Japanese wording for. Issue #59.
+  // fieldErrors entry no schema wrote Japanese wording for.
   it("substitutes generic wording for the field-less empty-string key", () => {
     const error: SerializedError = {
       kind: "validation",
@@ -134,6 +142,24 @@ describe("renderErrorMessage", () => {
         message: "Password must be between 8 and 128 characters",
       },
       "パスワードは8文字以上128文字以下で入力してください",
+    ],
+    [
+      "an over-long memo body",
+      {
+        kind: "business",
+        code: MemoErrorCode.BodyTooLong,
+        message: "Memo body exceeds maximum length (10000)",
+      },
+      "メモは10,000文字以内で入力してください",
+    ],
+    [
+      "a blank memo body",
+      {
+        kind: "business",
+        code: MemoErrorCode.EmptyBody,
+        message: "Memo body cannot be empty",
+      },
+      "メモを入力してください",
     ],
     [
       "an already-registered address",
@@ -223,6 +249,56 @@ describe("displayError", () => {
 
   it("treats a bare throw as an unknown failure", () => {
     expect(displayError(new Error("boom"))).toBe("エラーが発生しました");
+  });
+
+  // What a screen holds is not always what it caught. `TimelineBoard` and
+  // `LogoutButton` both keep `extractSerializedError(error)` in state and
+  // render it on a later pass, so the value reaching here is the payload,
+  // not the throw. Extracting it a second time answers `unknown`, and
+  // every kind then reads as the same generic wording — an over-long memo
+  // body among them.
+  it.each([
+    [
+      "business",
+      {
+        kind: "business",
+        code: MemoErrorCode.BodyTooLong,
+        message: "Memo body exceeds maximum length (10000)",
+      },
+      "メモは10,000文字以内で入力してください",
+    ],
+    [
+      "system",
+      { kind: "system", code: null, message: "System error" },
+      "システムエラーが発生しました",
+    ],
+  ] as ReadonlyArray<readonly [string, SerializedError, string]>)(
+    "renders a %s payload the caller had already extracted",
+    (_label, serialized, expected) => {
+      const held = extractSerializedError(new AppServerError(serialized));
+
+      expect(displayError(held)).toBe(expected);
+    },
+  );
+
+  // The whole hop the composer's failure takes, assembled from the real
+  // parts: the rule that refuses the body, the server boundary's
+  // projection and redaction, the island's `catch`, and the render pass
+  // after it. Each half is pinned elsewhere; only together do they say
+  // that a 10,001st character reaches the reader as a length.
+  it("carries an over-long memo body from the domain rule to the wording on screen", () => {
+    let thrown: unknown;
+    try {
+      MemoBody.create("あ".repeat(10_001));
+    } catch (error) {
+      thrown = error;
+    }
+
+    const held = extractSerializedError(
+      new AppServerError(redactForClient(serializeError(thrown))),
+    );
+
+    expect(displayError(held)).toBe("メモは10,000文字以内で入力してください");
   });
 });
 

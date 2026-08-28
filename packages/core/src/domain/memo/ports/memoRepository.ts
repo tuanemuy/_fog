@@ -1,0 +1,108 @@
+import type { Versioned } from "@repo/core/domain/common/transactionalRepository";
+import type { ActiveMemo, Memo, MemoRevision } from "../entity";
+import type { MemoId, TimelineCursor } from "../valueObject";
+
+export type TimelinePageQuery = Readonly<{
+  /** `null` reads from the head (newest). `direction: "newer"` requires one. */
+  cursor: TimelineCursor | null;
+  direction: "older" | "newer";
+  /** 1–100. Out of range is a `ValidationError` at the adapter boundary. */
+  limit: number;
+  /** Substring match on the body. `null` (or blank) means no filter. */
+  keyword: string | null;
+}>;
+
+export type TimelinePage = Readonly<{
+  items: readonly ActiveMemo[];
+  /** The continuation in the same direction; `null` is that end. */
+  nextCursor: TimelineCursor | null;
+}>;
+
+export type TimelineAnchor = Readonly<
+  { kind: "date"; date: Date } | { kind: "memo"; memoId: MemoId }
+>;
+
+export type TimelineAroundQuery = Readonly<{
+  limit: number;
+  keyword: string | null;
+}>;
+
+export type TimelineAround = Readonly<{
+  items: readonly ActiveMemo[];
+  olderCursor: TimelineCursor | null;
+  newerCursor: TimelineCursor | null;
+}>;
+
+/**
+ * Persistence and reads for the `Memo` aggregate (the memo and its
+ * revisions).
+ *
+ * **Every method is synchronous.** The unit of work is one
+ * `transactionSync`, which cannot await, so the contract returns values
+ * rather than promises.
+ *
+ * **No method takes a `userId`.** It was consumed selecting this user's
+ * Durable Object, and no row of another user exists inside it — ownership
+ * is guaranteed by reachability, so passing a stranger's id simply answers
+ * "not there" (`null` / an empty array) rather than being refused.
+ *
+ * **Maintaining the search index is part of the write, not a port.** The
+ * `search_entries` / `search_fts` projection is updated inside the same
+ * transaction as the row it describes; there is no injectable seam for it,
+ * because one would allow the index to be written from outside that
+ * transaction.
+ *
+ * Errors:
+ * - a driver failure → `SystemError(DatabaseError)`
+ * - a stored row that cannot be rehydrated → `SystemError(DataIntegrityError)`
+ * - an undecodable cursor, a `limit` out of range, `direction: "newer"`
+ *   without a cursor → `ValidationError`
+ *
+ * **Limit: this is the slice's share of the port.** `save`,
+ * `hardDelete`, the revision reads, the trash reads and the bulk id reads
+ * declared in `spec/domains/memo.md` arrive with the slices that own them.
+ */
+export interface MemoRepository {
+  /** First-time persistence (version 0). No OCC token, and none needed. */
+  insert(memo: ActiveMemo): void;
+
+  /**
+   * Appends one revision. Written in the **same** unit of work as the
+   * memo it belongs to; the `(memo_id, revision_number)` primary key is
+   * the last line of defence for history being linear.
+   */
+  insertRevision(revision: MemoRevision): void;
+
+  /** Active memos only — a trashed one answers `null` (the AI sees no trash). */
+  findById(id: MemoId): Versioned<ActiveMemo> | null;
+
+  /** Any state. The human UI's read path; never wired to the AI surface. */
+  findByIdIncludingTrashed(id: MemoId): Versioned<Memo> | null;
+
+  /**
+   * Bidirectional cursor paging over active memos. `items` is always
+   * `postedAt` descending whichever way it read, so the caller renders one
+   * order.
+   */
+  findTimelinePage(query: TimelinePageQuery): TimelinePage;
+
+  /**
+   * The page around an anchor, plus a cursor for each direction.
+   *
+   * `kind: "date"` seeks the head of that day, or — when the day holds no
+   * memo — the nearest memo on either side. **A `date` names the day it
+   * ends**: the anchor is an instant, and the day is the 24 hours up to
+   * and including it, which is what keeps the timezone on the caller's
+   * side. `kind: "memo"` seeks the given memo and includes it in `items`.
+   *
+   * `keyword` filters the anchor as well as its surroundings, so an
+   * anchor the filter excludes is an anchor that resolves to nothing. An
+   * anchor that resolves to nothing — absent, trashed, filtered out, or a
+   * date with no memo anywhere — is an empty result, not an error: how
+   * that reads on screen is the usecase's to decide.
+   */
+  findTimelineAround(
+    anchor: TimelineAnchor,
+    query: TimelineAroundQuery,
+  ): TimelineAround;
+}

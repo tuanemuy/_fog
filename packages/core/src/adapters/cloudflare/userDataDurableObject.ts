@@ -10,6 +10,17 @@ import type {
   RecordCredentialLocatorInput,
   UserSettingsView,
 } from "@repo/core/application/identity/rpc";
+import type {
+  ActorRpcInput,
+  JumpToDateRpcInput,
+  MemoRowView,
+  PostMemoRpcInput,
+  ShowMemoInTimelineRpcInput,
+  ShowMemoInTimelineRpcView,
+  TimelineAroundRpcView,
+  TimelinePageRpcInput,
+  TimelinePageRpcView,
+} from "@repo/core/application/memo/rpc";
 import { SystemClock } from "@repo/core/application/ports/clock";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
@@ -17,7 +28,15 @@ import type { CredentialRef } from "@repo/core/domain/identity/entity";
 import { User } from "@repo/core/domain/identity/entity";
 import type { CredentialLocator } from "@repo/core/domain/identity/ports/credentialLocatorStore";
 import type { CredentialKind } from "@repo/core/domain/identity/ports/credentialMappingRepository";
-import { CredentialId } from "@repo/core/domain/identity/valueObject";
+import {
+  Actor,
+  CredentialId,
+  UserId,
+} from "@repo/core/domain/identity/valueObject";
+import type { ActiveMemo } from "@repo/core/domain/memo/entity";
+import { Memo } from "@repo/core/domain/memo/entity";
+import type { TimelineAround } from "@repo/core/domain/memo/ports/memoRepository";
+import { MemoId, TimelineCursor } from "@repo/core/domain/memo/valueObject";
 import {
   AsyncWorkDurableObject,
   type StateWorkerEnv,
@@ -25,6 +44,7 @@ import {
 import { isInitialized } from "./migrationGate";
 import { canonicalPayloadDigest } from "./payloadDigest";
 import { USER_DATA_MIGRATION_PLAN } from "./schema/userData";
+import { assertTimelineLimit } from "./stores/memoRepository";
 import { UserDataUnitOfWorkProvider } from "./unitOfWork";
 
 /**
@@ -222,6 +242,135 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     });
   }
 
+  /**
+   * Posts a memo: the memo row, its first revision and the search entry,
+   * in one `transactionSync`.
+   *
+   * **The domain transition happens here rather than in the usecase**, on
+   * the shape identity already follows: the request container holds no
+   * unit of work, because the transaction scope is this object. So the
+   * value objects are rebuilt at this entry — the second validation
+   * point — the aggregate is created, and the usecase on the far side
+   * orchestrates the round trip and projects the result.
+   *
+   * `now` is this object's clock and `memoId` came from the caller's
+   * `IdGenerator`: neither is ambient, and the domain reads neither.
+   *
+   * **No event is emitted, and none exists to emit.** The memo domain
+   * defines no event type — the revision table already holds the business
+   * history, and no consumer is waiting on one.
+   */
+  async postMemo(input: PostMemoRpcInput): Promise<RpcEnvelope<MemoRowView>> {
+    return this.envelope(async () => {
+      const now = this.config.clock.now();
+      const userId = UserId.create(input.userId);
+      const { memo, initialRevision } = Memo.create(
+        {
+          id: input.memoId,
+          userId,
+          body: input.body,
+          actor: toActor(input.actor, userId),
+        },
+        now,
+      );
+      await this.runUnitOfWork((ctx) => {
+        ctx.memoRepository.insert(memo);
+        ctx.memoRepository.insertRevision(initialRevision);
+      });
+      return toMemoRowView(memo);
+    });
+  }
+
+  /** One page of the timeline, read from a cursor position in one direction. */
+  async readTimelinePage(
+    query: TimelinePageRpcInput,
+  ): Promise<RpcEnvelope<TimelinePageRpcView>> {
+    return this.envelope(async () => {
+      const cursor =
+        query.cursor === null ? null : TimelineCursor.create(query.cursor);
+      const page = await this.runUnitOfWork((ctx) =>
+        ctx.memoRepository.findTimelinePage({
+          cursor,
+          direction: query.direction,
+          limit: query.limit,
+          keyword: query.keyword,
+        }),
+      );
+      return {
+        items: page.items.map(toMemoRowView),
+        nextCursor: page.nextCursor,
+      } satisfies TimelinePageRpcView;
+    });
+  }
+
+  /** The page around a date, or around the nearest memo to it. */
+  async readTimelineAroundDate(
+    input: JumpToDateRpcInput,
+  ): Promise<RpcEnvelope<TimelineAroundRpcView>> {
+    return this.envelope(async () => {
+      const date = toInstant(input.dateMs);
+      const around = await this.runUnitOfWork((ctx) =>
+        ctx.memoRepository.findTimelineAround(
+          { kind: "date", date },
+          { limit: input.limit, keyword: input.keyword },
+        ),
+      );
+      return toAroundView(around);
+    });
+  }
+
+  /**
+   * The page a given memo sits in, for the "jump to it in the timeline"
+   * arrivals from other screens.
+   *
+   * The state is decided from `findByIdIncludingTrashed`, which is the
+   * human UI's read path: a trashed memo has to be distinguishable from an
+   * absent one here, because the screen says something different for each.
+   * A memo belonging to somebody else is simply not in this object, so it
+   * reads as absent without a check of its own.
+   */
+  async readTimelineAroundMemo(
+    input: ShowMemoInTimelineRpcInput,
+  ): Promise<RpcEnvelope<ShowMemoInTimelineRpcView>> {
+    return this.envelope(async () => {
+      const memoId = MemoId.create(input.memoId);
+      // Checked before the lookup, not after: an absent or trashed target
+      // never reaches `findTimelineAround`, so leaving the range to that
+      // method would let a malformed request pass whenever the memo
+      // happens not to be there.
+      assertTimelineLimit(input.limit);
+      const result = await this.runUnitOfWork((ctx) => {
+        const found = ctx.memoRepository.findByIdIncludingTrashed(memoId);
+        if (found === null) return { targetState: "notFound" } as const;
+        if (found.entity.status === "trashed") {
+          return { targetState: "trashed" } as const;
+        }
+        return {
+          targetState: "found",
+          around: ctx.memoRepository.findTimelineAround(
+            { kind: "memo", memoId },
+            { limit: input.limit, keyword: null },
+          ),
+        } as const;
+      });
+
+      if (result.targetState !== "found") {
+        return {
+          targetState: result.targetState,
+          targetMemoId: memoId,
+          items: [],
+          olderCursor: null,
+          newerCursor: null,
+        } satisfies ShowMemoInTimelineRpcView;
+      }
+      return {
+        targetState: "found",
+        targetMemoId: memoId,
+        ...toAroundView(result.around),
+      } satisfies ShowMemoInTimelineRpcView;
+    });
+  }
+
   private recordedPayloadDigest(operationId: string): string | null {
     return (
       this.ctx.storage.sql
@@ -234,9 +383,51 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
   }
 }
 
-// The value objects are rebuilt here rather than trusted from the wire:
-// this reconstruction is the second of the two input-validation points,
-// and the RPC hop is not a third one.
+function toActor(input: ActorRpcInput, userId: UserId): Actor {
+  if (input.kind !== "user") {
+    throw new ValidationError("INVALID_RPC_INPUT", "Unknown actor kind");
+  }
+  return Actor.user(userId);
+}
+
+function toMemoRowView(memo: ActiveMemo): MemoRowView {
+  return {
+    id: memo.id,
+    body: memo.body,
+    postedAt: memo.postedAt.getTime(),
+    updatedAt: memo.updatedAt.getTime(),
+    latestRevisionNumber: memo.latestRevisionNumber,
+    version: memo.version,
+  };
+}
+
+/**
+ * The instant a date jump anchors on, rebuilt from the wire.
+ *
+ * An invalid `Date` does not raise on its own: it binds as `NULL` and the
+ * comparison answers with a silently empty page, so the check has to
+ * happen here. `Number.isFinite` alone does not cover it either — a finite
+ * millisecond past the `Date` range yields the same invalid instant.
+ */
+function toInstant(dateMs: number): Date {
+  const at = new Date(dateMs);
+  if (!Number.isFinite(dateMs) || Number.isNaN(at.getTime())) {
+    throw new ValidationError(
+      "INVALID_RPC_INPUT",
+      "dateMs must be a finite epoch millisecond within the Date range",
+    );
+  }
+  return at;
+}
+
+function toAroundView(around: TimelineAround): TimelineAroundRpcView {
+  return {
+    items: around.items.map(toMemoRowView),
+    olderCursor: around.olderCursor,
+    newerCursor: around.newerCursor,
+  };
+}
+
 function credentialKindOf(raw: string): CredentialKind {
   if (raw !== "email" && raw !== "sso") {
     throw new ValidationError("INVALID_RPC_INPUT", "Unknown credential kind");

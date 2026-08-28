@@ -1,4 +1,5 @@
 import { trippingIdentityGateway } from "@repo/core/application/__tests__/fakes";
+import { trippingMemoGateway } from "@repo/core/application/__tests__/fakes/fakeMemoGateway";
 import { installContainerStore } from "@repo/core/application/di/containerStore";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import {
@@ -80,6 +81,9 @@ function installContainer(
       },
     ),
     identityTuning: createIdentityTuning(),
+    memoGateway: trippingMemoGateway((name) => {
+      throw new Error(`the presentation layer must not touch ${name}`);
+    }),
     passwordHasher: {
       hash: async () => {
         throw new Error("reading the session must not hash");

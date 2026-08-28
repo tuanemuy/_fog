@@ -22,6 +22,7 @@ import {
   createCredentialMappingWriter,
 } from "./stores/credentialMappingStore";
 import { writeEnqueuedJob } from "./stores/jobWriter";
+import { createMemoRepository } from "./stores/memoRepository";
 import {
   writeRecordedOperation,
   writeUpdatedOperation,
@@ -122,6 +123,7 @@ export class UserDataUnitOfWorkProvider extends DurableObjectUnitOfWorkProvider<
     return {
       ...this.commonContext<UserDataJobKind>(),
       userSettingsRepository: createUserSettingsRepository(sql, now),
+      memoRepository: createMemoRepository(sql),
       accountStore: createAccountStore(sql, now),
       credentialLocatorStore: createCredentialLocatorStore(sql, now),
       recordOperation: (input) => writeRecordedOperation(sql, input, now),

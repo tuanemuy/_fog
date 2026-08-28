@@ -57,18 +57,30 @@ function columnCount(storage: DurableObjectStorage, table: string): number {
 // each statement actually gets is asserted in
 // `alarmSchedule.integration.test.ts`.
 describe("User Data DO schema v1", () => {
-  it("creates exactly the seven tables and seven indexes, with the declared column counts", async () => {
+  it("creates exactly the declared tables and indexes, with the declared column counts", async () => {
     const userId = nextUserId();
     const stub = await initialiseUserData(userId);
 
     await runInDurableObject(stub, (_instance, state) => {
+      // The four `search_fts_*` entries are SQLite's, created for the
+      // FTS5 virtual table; they are listed rather than filtered so that
+      // one of them disappearing — which would mean the virtual table is
+      // no longer what it says — is visible here.
       expect(tablesOf(state.storage)).toEqual([
         "_meta",
         "account",
         "credential_locators",
         "jobs",
+        "memo_revisions",
+        "memos",
         "operations",
         "outbox_events",
+        "search_entries",
+        "search_fts",
+        "search_fts_config",
+        "search_fts_data",
+        "search_fts_docsize",
+        "search_fts_idx",
         "user_settings",
       ]);
 
@@ -77,18 +89,91 @@ describe("User Data DO schema v1", () => {
         "jobs_completed_idx",
         "jobs_lease_idx",
         "jobs_runnable_idx",
+        "memos_purge_idx",
+        "memos_timeline_idx",
+        "memos_trash_idx",
         "outbox_completed_idx",
         "outbox_lease_idx",
         "outbox_runnable_idx",
+        "search_entries_id_uq",
+        "search_entries_order_idx",
+        "search_entries_topic_idx",
       ]);
 
       expect(columnCount(state.storage, "account")).toBe(8);
       expect(columnCount(state.storage, "user_settings")).toBe(4);
       expect(columnCount(state.storage, "credential_locators")).toBe(11);
+      expect(columnCount(state.storage, "memos")).toBe(9);
+      expect(columnCount(state.storage, "memo_revisions")).toBe(7);
+      expect(columnCount(state.storage, "search_entries")).toBe(8);
       expect(columnCount(state.storage, "jobs")).toBe(11);
       expect(columnCount(state.storage, "outbox_events")).toBe(13);
       expect(columnCount(state.storage, "operations")).toBe(7);
       expect(columnCount(state.storage, "_meta")).toBe(2);
+    });
+  });
+
+  // `search_entries.rowid` has to be the *true* rowid: `search_fts` names
+  // it as `content_rowid`, and the delete command the projection issues is
+  // handed that value. A surrogate INTEGER column would look identical in
+  // the column count above and break the index silently.
+  it("makes search_entries.rowid the table's rowid alias", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO search_entries (rowid, id, type, topic_id, title, body, timestamp, source_ids)
+         VALUES (7, 'memo-1', 'memo', NULL, '', 'body', 1, '[]')`,
+      );
+      const row = state.storage.sql
+        .exec<{ rowid: number; alias: number }>(
+          "SELECT rowid, rowid AS alias FROM search_entries WHERE id = 'memo-1'",
+        )
+        .toArray()[0];
+      expect(row?.rowid).toBe(7);
+      expect(row?.alias).toBe(7);
+    });
+  });
+
+  it("constrains the discriminated union of `memos`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(() =>
+        state.storage.sql.exec(
+          `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+           VALUES ('m', 'b', 1, 1, 'active', 1, 1, 0, 1)`,
+        ),
+      ).toThrow();
+      expect(() =>
+        state.storage.sql.exec(
+          `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+           VALUES ('m', 'b', 1, 1, 'trashed', NULL, NULL, 0, 1)`,
+        ),
+      ).toThrow();
+    });
+  });
+
+  // The composite primary key is the last line of defence for a memo's
+  // history being linear, and the index list above cannot see it: the
+  // implicit `sqlite_autoindex_memo_revisions_1` is filtered out by
+  // `indexesOf`, and the column count would not move if the key were
+  // dropped.
+  it("keeps `(memo_id, revision_number)` unique in `memo_revisions`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+         VALUES ('m', 'b', 1, 1, 'active', NULL, NULL, 0, 1)`,
+      );
+      const insert = () =>
+        state.storage.sql.exec(
+          `INSERT INTO memo_revisions (memo_id, revision_number, actor_type, actor_connection_id, actor_client_name, body, created_at)
+           VALUES ('m', 1, 'user', NULL, NULL, 'b', 1)`,
+        );
+      insert();
+      expect(insert).toThrow();
     });
   });
 

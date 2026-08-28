@@ -7,14 +7,16 @@ import {
 } from "./plan";
 
 /**
- * User Data DO, schema v1 — **seven tables and that is all of them**:
- * `account`, `user_settings`, `credential_locators`, `jobs`,
- * `outbox_events`, `operations`, `_meta`.
+ * User Data DO, schema v1 — the eleven declared tables:
+ * `account`, `user_settings`, `credential_locators`, `memos`,
+ * `memo_revisions`, `search_entries`, `search_fts`, `jobs`,
+ * `outbox_events`, `operations`, `_meta` — plus the four shadow tables
+ * SQLite creates for the FTS5 virtual one (see {@link USER_DATA_TABLES}).
  *
- * The memo tables / FTS5 / `migration_progress` are deliberately absent;
- * they belong to the slice that owns them (#10). Until the first
- * production deployment those slices **extend v1 in place** rather than
- * adding a v2 (see {@link MigrationPlan}).
+ * The knowledge tables and `migration_progress` are still absent; they
+ * belong to the slices that own them. Until the first production
+ * deployment those slices **extend v1 in place** rather than adding a v2
+ * (see {@link MigrationPlan}).
  */
 function applyV1(sql: SqlStorage): void {
   applyAsyncWorkTables(sql);
@@ -118,7 +120,130 @@ function applyV1(sql: SqlStorage): void {
     created_at INTEGER NOT NULL
   )`);
 
+  applyMemoTables(sql);
+  applySearchTables(sql);
+
   applyMetaTable(sql);
+}
+
+/**
+ * `memos` + `memo_revisions` — the memo aggregate.
+ *
+ * The discriminated union of the domain is carried by a `CHECK` rather
+ * than by two tables: being `trashed` and holding a `purge_after` are the
+ * same fact, and the constraint is what stops a row from claiming one
+ * without the other.
+ *
+ * `memos_timeline_idx` is partial on `status = 'active'` and ordered
+ * `(posted_at DESC, id DESC)` because that pair *is* the cursor: paging
+ * compares the row value `(posted_at, id)` against it in both directions,
+ * and the `id` leg is what makes memos posted in the same millisecond
+ * order stably instead of drifting between pages. The `keyword` filter is
+ * a `LIKE` evaluated inside that index range — it is **not** full-text
+ * search, which is a separate contract (`SearchIndexPort.query`).
+ *
+ * `memo_revisions` has no surrogate id: identity is
+ * `(memo_id, revision_number)`, and that composite primary key is the last
+ * line of defence for history being linear. `actor_client_name` is a
+ * display snapshot, so a revision keeps naming the AI client it was
+ * written by even after that connection is renamed or revoked;
+ * `Actor.userId` is not a column at all, since the Durable Object's own
+ * identity supplies it on rehydration.
+ */
+function applyMemoTables(sql: SqlStorage): void {
+  sql.exec(`CREATE TABLE IF NOT EXISTS memos (
+    id TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    latest_revision_number INTEGER NOT NULL CHECK (latest_revision_number >= 1),
+    posted_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('active','trashed')),
+    trashed_at INTEGER,
+    purge_after INTEGER,
+    version INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK (
+      (status = 'active'  AND trashed_at IS NULL     AND purge_after IS NULL) OR
+      (status = 'trashed' AND trashed_at IS NOT NULL AND purge_after IS NOT NULL)
+    )
+  )`);
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS memos_timeline_idx ON memos (posted_at DESC, id DESC) WHERE status = 'active'`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS memos_trash_idx ON memos (trashed_at DESC) WHERE status = 'trashed'`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS memos_purge_idx ON memos (purge_after) WHERE status = 'trashed'`,
+  );
+
+  sql.exec(`CREATE TABLE IF NOT EXISTS memo_revisions (
+    memo_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+    revision_number INTEGER NOT NULL CHECK (revision_number >= 1),
+    actor_type TEXT NOT NULL CHECK (actor_type IN ('user','ai_client')),
+    actor_connection_id TEXT,
+    actor_client_name TEXT,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (memo_id, revision_number),
+    CHECK (
+      (actor_type = 'user'
+        AND actor_connection_id IS NULL AND actor_client_name IS NULL)
+      OR
+      (actor_type = 'ai_client'
+        AND actor_connection_id IS NOT NULL AND actor_client_name IS NOT NULL)
+    )
+  )`);
+}
+
+/**
+ * `search_entries` + `search_fts` — the search projection.
+ *
+ * **`rowid INTEGER PRIMARY KEY` is not a stylistic choice.** It is a true
+ * rowid alias, so the value is not renumbered by a `VACUUM`, and
+ * `search_fts` names it as its `content_rowid`: the delete command the
+ * projection issues has to be handed a stable INTEGER rowid. The `id`
+ * column (a `MemoId` / `DocumentId`) is separate, and its uniqueness is
+ * taken by the **named** index below rather than by a column constraint —
+ * writing `UNIQUE` on the column would add a second, unnameable index over
+ * the same column.
+ *
+ * `search_fts` is **external-content**: it indexes `title` / `body` and
+ * stores neither, reading them back from `search_entries` by rowid. That
+ * is also why it is not populated when created, and why every write goes
+ * through `search/projection.ts` — see that module for the delete command
+ * form that external content requires.
+ *
+ * The `rowid` never leaves the Durable Object: what identifies an entry
+ * outside it is `id`.
+ */
+function applySearchTables(sql: SqlStorage): void {
+  sql.exec(`CREATE TABLE IF NOT EXISTS search_entries (
+    rowid INTEGER PRIMARY KEY,
+    id TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('memo','document')),
+    topic_id TEXT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    timestamp INTEGER NOT NULL,
+    source_ids TEXT NOT NULL
+  )`);
+  sql.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS search_entries_id_uq ON search_entries (id)",
+  );
+  sql.exec(
+    "CREATE INDEX IF NOT EXISTS search_entries_topic_idx ON search_entries (topic_id) WHERE topic_id IS NOT NULL",
+  );
+  sql.exec(
+    "CREATE INDEX IF NOT EXISTS search_entries_order_idx ON search_entries (timestamp DESC, type, id)",
+  );
+
+  sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+    title,
+    body,
+    content='search_entries',
+    content_rowid='rowid',
+    tokenize='trigram'
+  )`);
 }
 
 /**
@@ -137,12 +262,35 @@ export const USER_DATA_MIGRATION_PLAN: MigrationPlan<UserDataMigrationJobKind> =
     steps: [{ version: 1, apply: applyV1 }],
   };
 
+/**
+ * Every table the plan leaves behind, in `sqlite_master` order.
+ *
+ * **The four `search_fts_*` entries are not declared DDL.** SQLite creates
+ * them for the FTS5 virtual table and owns their contents; they are listed
+ * because the roster is compared against what the object actually holds,
+ * and a roster that quietly omitted them would have to be maintained
+ * alongside a filter that hid them.
+ *
+ * **For comparing against observation only — never iterate it to issue DDL
+ * or DML.** Dropping, emptying or exporting the four SQLite owns corrupts
+ * the index without raising anything. A path that has to walk the tables
+ * (recovery, export) needs a roster of its own that names what it may
+ * touch.
+ */
 export const USER_DATA_TABLES = [
   "_meta",
   "account",
   "credential_locators",
   "jobs",
+  "memo_revisions",
+  "memos",
   "operations",
   "outbox_events",
+  "search_entries",
+  "search_fts",
+  "search_fts_config",
+  "search_fts_data",
+  "search_fts_docsize",
+  "search_fts_idx",
   "user_settings",
 ] as const;

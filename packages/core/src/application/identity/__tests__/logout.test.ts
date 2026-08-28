@@ -4,7 +4,11 @@ import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { isBusinessRuleError } from "@repo/core/domain/error";
 import { describe, expect, it } from "vitest";
 import { content } from "../../../config";
-import { FakeLogger, trippingIdentityGateway } from "../../__tests__/fakes";
+import {
+  FakeLogger,
+  trippingIdentityGateway,
+  trippingMemoGateway,
+} from "../../__tests__/fakes";
 import { logout } from "../logout";
 import { createIdentityTuning } from "../tuning";
 
@@ -27,6 +31,7 @@ function trippingContainer(): {
       config: { ...content, appUrl: "http://localhost:3000" },
       identityGateway: trippingIdentityGateway(trip),
       identityTuning: createIdentityTuning(),
+      memoGateway: trippingMemoGateway(trip),
       passwordHasher: {
         hash: async () => trip("passwordHasher.hash"),
         verify: async () => trip("passwordHasher.verify"),

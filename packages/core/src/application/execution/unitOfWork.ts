@@ -12,6 +12,7 @@ import type {
   CredentialMappingWriter,
 } from "@repo/core/domain/identity/ports/credentialMappingRepository";
 import type { UserSettingsRepository } from "@repo/core/domain/identity/ports/userSettingsRepository";
+import type { MemoRepository } from "@repo/core/domain/memo/ports/memoRepository";
 
 /**
  * The canonical unit-of-work contract.
@@ -129,10 +130,15 @@ export interface CommonUnitOfWorkContext<
 }
 
 /**
- * User Data DO context — the complete roster today: one aggregate
- * repository, two non-aggregate stores, the `operations` registration
- * points and the two common ones. The memo side is added by the slice
- * that owns it (#10).
+ * User Data DO context — the complete roster today: two aggregate
+ * repositories, two non-aggregate stores, the `operations` registration
+ * points and the two common ones.
+ *
+ * **The search projection is not on it, and will not be.** The index is
+ * maintained inside `MemoRepository`'s own write, in the same
+ * `transactionSync`; putting it here would make it injectable, and
+ * therefore callable from outside the transaction whose atomicity is the
+ * only thing keeping the index true.
  *
  * `accountStore` is on the context but is **not** one of the nine
  * non-aggregate stores: `account` carries an OCC `version` and sits on the
@@ -145,6 +151,7 @@ export interface CommonUnitOfWorkContext<
 export interface UserDataUnitOfWorkContext
   extends CommonUnitOfWorkContext<UserDataJobKind> {
   userSettingsRepository: UserSettingsRepository;
+  memoRepository: MemoRepository;
   accountStore: AccountStore;
   credentialLocatorStore: CredentialLocatorStore;
   recordOperation(input: RecordOperationInput): void;

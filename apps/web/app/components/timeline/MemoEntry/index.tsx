@@ -2,6 +2,7 @@
 
 import type {
   ConflictView,
+  SourceDocumentView,
   TimelineItemView,
 } from "@repo/core/application/memo/view";
 import { Link, useRouter } from "@tanstack/react-router";
@@ -512,6 +513,7 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
         ) : (
           <div className={saving ? "opacity-60" : ""}>
             <MemoBodyText body={view.body} />
+            <SourceDocumentLinks documents={item.sourceDocuments} />
           </div>
         )}
 
@@ -532,6 +534,72 @@ function MemoEntryBody({ item }: { item: TimelineItemView }) {
         ) : null}
       </div>
     </>
+  );
+}
+
+const DOC_LINK =
+  "inline-flex items-center gap-1.5 rounded-full [border:var(--border-input)] bg-bg-card px-3 py-1.5 text-xs font-medium no-underline transition-colors";
+
+function JumpArrowIcon({ muted }: { muted: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      className={`size-icon-xs flex-none ${
+        muted ? "text-neutral-300" : "text-primary"
+      }`}
+    >
+      <path
+        d="M5 15L15 5M15 5H7.5M15 5V12.5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * The documents this memo was used as a source for (S-TL-07).
+ *
+ * A soft-deleted one keeps its place — the trail from the memo to what it
+ * fed still reads — but leads nowhere and says so, which is why it is a
+ * `<span>` and not a disabled link. A hard-deleted one has no link left at
+ * all and never reaches this list, so a memo nothing points at draws
+ * nothing rather than an empty row.
+ */
+function SourceDocumentLinks({
+  documents,
+}: {
+  documents: readonly SourceDocumentView[];
+}) {
+  if (documents.length === 0) return null;
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center gap-sm">
+      {documents.map((document) =>
+        document.isTrashed ? (
+          <span
+            key={document.documentId}
+            className={`${DOC_LINK} border-dashed text-neutral-400`}
+          >
+            <JumpArrowIcon muted />
+            削除済みのドキュメント
+          </span>
+        ) : (
+          <Link
+            key={document.documentId}
+            to="/documents/$documentId"
+            params={{ documentId: document.documentId }}
+            className={`${DOC_LINK} text-neutral-600 hover:border-primary-light hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+          >
+            <JumpArrowIcon muted={false} />
+            {document.title}
+          </Link>
+        ),
+      )}
+    </div>
   );
 }
 

@@ -117,6 +117,24 @@ function JumpIcon({ muted }: { muted: boolean }) {
   );
 }
 
+function PlusIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      className="size-icon-xs flex-none text-primary"
+    >
+      <path
+        d="M10 4V16M4 10H16"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 type TopicState = Readonly<{
   name: string;
   description: string | null;
@@ -512,7 +530,7 @@ export function TopicDetailBoard({
 
       <h4 className={SECTION_LABEL}>ドキュメント</h4>
       {documents.length === 0 ? (
-        <div className="mt-3 py-lg">
+        <div className="mt-3 pt-lg">
           <p className="text-base text-neutral-600">
             このトピックにはまだドキュメントがありません
           </p>
@@ -523,24 +541,42 @@ export function TopicDetailBoard({
       ) : (
         <ul className="mt-3">
           {documents.map((document) => (
-            // Not a link: the document screen belongs to a later slice, and
-            // an affordance that leads nowhere is worse than none.
             <li
               key={document.id}
-              className={`${ROW} border-t border-neutral-100 first:border-t-0`}
+              className="border-t border-neutral-100 first:border-t-0"
             >
-              <span className="min-w-0 flex-1">
-                <span className="block text-base font-medium text-neutral-900">
-                  {document.title}
+              <Link
+                to="/documents/$documentId"
+                params={{ documentId: document.id }}
+                className={`${ROW} hover:bg-neutral-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus`}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-base font-medium text-neutral-900">
+                    {document.title}
+                  </span>
+                  <span className="mt-1.5 block text-xs text-neutral-400">
+                    {updatedLabel(document.updatedAt)}
+                  </span>
                 </span>
-                <span className="mt-1.5 block text-xs text-neutral-400">
-                  {updatedLabel(document.updatedAt)}
-                </span>
-              </span>
+                <JumpIcon muted={false} />
+              </Link>
             </li>
           ))}
         </ul>
       )}
+      {/* Outside the two branches above, so the way to write the first
+          document is reachable from the empty state as well as from a
+          list that already has some (`spec/pages/index.md#P-07`). */}
+      <Link
+        to="/topics/$topicId/documents/new"
+        params={{ topicId: topic.id }}
+        className={`${ROW} mt-3 border-t border-neutral-100 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus`}
+      >
+        <PlusIcon />
+        <span className="text-base font-medium text-primary-dark">
+          新しいドキュメント
+        </span>
+      </Link>
 
       {relatedMemos.length > 0 ? (
         <>

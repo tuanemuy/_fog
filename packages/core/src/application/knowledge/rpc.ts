@@ -91,3 +91,92 @@ export type GetTopicRpcView = Readonly<{
   documents: readonly TopicDocumentRowView[];
   relatedMemos: readonly RelatedMemoRowView[];
 }>;
+
+/**
+ * Who a revision records, flattened.
+ *
+ * **Both variants, unlike the memo domain's input actor.**
+ * `create_document` is published to the AI surface as well as to the human
+ * one (`spec/usecases/knowledge.md`), so a shape that could only say "a
+ * person" would make the two entries differ in what they can record —
+ * which is exactly what the AI path must not do.
+ */
+export type ActorRpcInput = Readonly<
+  | { kind: "user" }
+  | { kind: "aiClient"; connectionId: string; clientName: string }
+>;
+
+/** One document, flattened. `DocumentView`'s fields before they become `Date`s. */
+export type DocumentRowView = Readonly<{
+  id: string;
+  topicId: string;
+  title: string;
+  body: string;
+  latestRevision: number;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+}>;
+
+/**
+ * Creating a document, its first revision and its source links.
+ *
+ * `documentId` / `revisionId` are minted by the caller from `IdGenerator`,
+ * because id generation is a port and the object must not have an ambient
+ * one. `changeReason` arrives already defaulted: supplying「作成」when a
+ * person left the field blank is the usecase's, and the domain only ever
+ * sees a non-empty reason.
+ */
+export type CreateDocumentRpcInput = Readonly<{
+  documentId: string;
+  revisionId: string;
+  userId: string;
+  topicId: string;
+  title: string;
+  body: string;
+  sourceMemoIds: readonly string[];
+  changeReason: string;
+  actor: ActorRpcInput;
+}>;
+
+/** The created document, with the source ids it ended up citing. */
+export type CreateDocumentRpcView = DocumentRowView &
+  Readonly<{ sourceMemoIds: readonly string[] }>;
+
+export type GetDocumentRpcInput = Readonly<{ documentId: string }>;
+
+/**
+ * A memo one document was written from.
+ *
+ * `deleted` is carried rather than filtered out: a trashed memo still
+ * appears as「削除済みのメモ」and simply does not lead anywhere. A
+ * hard-deleted one has no link left and therefore never appears at all.
+ */
+export type SourceMemoRowView = Readonly<{
+  memoId: string;
+  snippet: string;
+  postedAt: number;
+  deleted: boolean;
+  linkedAt: number;
+}>;
+
+export type ListDocumentSourceMemosRpcInput = Readonly<{ documentId: string }>;
+
+export type ListDocumentSourceMemosRpcView = Readonly<{
+  sourceMemos: readonly SourceMemoRowView[];
+}>;
+
+/** A document one memo is a source of, on the same terms as the reverse. */
+export type ReferencingDocumentRowView = Readonly<{
+  documentId: string;
+  title: string;
+  topicId: string;
+  deleted: boolean;
+  linkedAt: number;
+}>;
+
+export type ListDocumentsReferencingMemoRpcInput = Readonly<{ memoId: string }>;
+
+export type ListDocumentsReferencingMemoRpcView = Readonly<{
+  documents: readonly ReferencingDocumentRowView[];
+}>;

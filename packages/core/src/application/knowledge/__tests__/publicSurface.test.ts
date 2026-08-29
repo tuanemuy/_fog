@@ -1,6 +1,16 @@
+import {
+  Actor,
+  AiClientConnectionId,
+  ClientName,
+  UserId,
+} from "@repo/core/domain/identity/valueObject";
 import { describe, expect, it } from "vitest";
+import type { CreateDocumentInput } from "../createDocument";
 import type { CreateTopicInput } from "../createTopic";
+import type { GetDocumentInput } from "../getDocument";
 import type { GetTopicInput } from "../getTopic";
+import type { ListDocumentSourceMemosInput } from "../listDocumentSourceMemos";
+import type { ListDocumentsReferencingMemoInput } from "../listDocumentsReferencingMemo";
 import type { ListTopicsInput } from "../listTopics";
 import type { UpdateTopicInput } from "../updateTopic";
 
@@ -34,8 +44,53 @@ describe("the knowledge usecases' public surface", () => {
     ).toBe(true);
   });
 
-  it("gives the human-only read none either — the exclusion is the wiring", () => {
+  it("gives the human-only reads none either — the exclusion is the wiring", () => {
     const noActor = <T>(_input: "actor" extends keyof T ? never : T) => true;
     expect(noActor<GetTopicInput>({ userId: "u", topicId: "t" })).toBe(true);
+    // `getDocument` is published to both and still has no actor: nothing
+    // in reading a document could branch on who asked (TC-getDocument-008).
+    expect(noActor<GetDocumentInput>({ userId: "u", documentId: "d" })).toBe(
+      true,
+    );
+    expect(
+      noActor<ListDocumentSourceMemosInput>({ userId: "u", documentId: "d" }),
+    ).toBe(true);
+    expect(
+      noActor<ListDocumentsReferencingMemoInput>({ userId: "u", memoId: "m" }),
+    ).toBe(true);
+  });
+
+  /**
+   * **`createDocument` is the one entry here that takes an `actor`, and it
+   * takes the whole union.** It is published to both surfaces, so the
+   * revision it writes has to be able to name a person *or* a client; the
+   * human-only editing entries narrow theirs to `UserActor` instead, and
+   * that narrowing is what makes an AI client editing through them a type
+   * error rather than a check somebody could forget.
+   *
+   * Narrowing this one would turn the file red, which is the only thing
+   * that would notice.
+   */
+  it("lets the shared write name either kind of author", () => {
+    const userId = UserId.create("user-1");
+    const accepts = (_input: CreateDocumentInput) => true;
+    const base = {
+      userId: "user-1",
+      topicId: "t",
+      title: "題",
+      body: "",
+      sourceMemoIds: [],
+    };
+    expect(accepts({ ...base, actor: Actor.user(userId) })).toBe(true);
+    expect(
+      accepts({
+        ...base,
+        actor: Actor.aiClient(
+          userId,
+          AiClientConnectionId.create("conn-1"),
+          ClientName.create("Claude"),
+        ),
+      }),
+    ).toBe(true);
   });
 });

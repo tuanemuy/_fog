@@ -1,20 +1,31 @@
 import { NotFoundError } from "@repo/core/application/errors";
 import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
 import type {
+  DocumentRowView,
   GetTopicRpcView,
+  ListDocumentSourceMemosRpcView,
+  ListDocumentsReferencingMemoRpcView,
   ListTopicsRpcView,
+  ReferencingDocumentRowView,
   RelatedMemoRowView,
+  SourceMemoRowView,
   TopicDocumentRowView,
   TopicRowView,
 } from "@repo/core/application/knowledge/rpc";
+import type { SourceDocumentRowView } from "@repo/core/application/memo/rpc";
 import { codePointLength } from "@repo/core/domain/common/text";
 import type { Versioned } from "@repo/core/domain/common/transactionalRepository";
 import type {
   ActiveDocument,
+  Document,
   LiveTopic,
 } from "@repo/core/domain/knowledge/entity";
-import type { TopicId } from "@repo/core/domain/knowledge/valueObject";
+import type {
+  DocumentId,
+  TopicId,
+} from "@repo/core/domain/knowledge/valueObject";
 import type { Memo } from "@repo/core/domain/memo/entity";
+import type { MemoId } from "@repo/core/domain/memo/valueObject";
 
 /**
  * The reads the topic screens are composed of, as pure functions over the
@@ -69,6 +80,23 @@ export function topicNotFound(): NotFoundError {
   return new NotFoundError("TOPIC_NOT_FOUND", "The topic was not found");
 }
 
+/** The same one answer, for documents. */
+export function documentNotFound(): NotFoundError {
+  return new NotFoundError("DOCUMENT_NOT_FOUND", "The document was not found");
+}
+
+/**
+ * The same one answer, for memos.
+ *
+ * It never names an id, which matters most where several were asked for at
+ * once: telling a caller *which* of the memos it cited was refused would
+ * leak the existence of a trashed one as surely as accepting it would
+ * (S-AI-03).
+ */
+export function memoNotFound(): NotFoundError {
+  return new NotFoundError("MEMO_NOT_FOUND", "The memo was not found");
+}
+
 export function toTopicRowView(topic: LiveTopic): TopicRowView {
   return {
     id: topic.id,
@@ -81,7 +109,7 @@ export function toTopicRowView(topic: LiveTopic): TopicRowView {
   };
 }
 
-function toDocumentRowView(
+function toTopicDocumentRowView(
   document: Versioned<ActiveDocument>,
 ): TopicDocumentRowView {
   return {
@@ -127,10 +155,10 @@ export function readTopicList(
   for (const document of documents) {
     const bucket = byTopic.get(document.entity.topicId);
     if (bucket === undefined) {
-      byTopic.set(document.entity.topicId, [toDocumentRowView(document)]);
+      byTopic.set(document.entity.topicId, [toTopicDocumentRowView(document)]);
       continue;
     }
-    bucket.push(toDocumentRowView(document));
+    bucket.push(toTopicDocumentRowView(document));
   }
 
   return {
@@ -172,7 +200,7 @@ export function readTopicDetail(
 
   return {
     topic: toTopicRowView(found.entity),
-    documents: documents.map(toDocumentRowView),
+    documents: documents.map(toTopicDocumentRowView),
     // Newest first, as the timeline these link into is drawn. The id
     // breaks the ties: `listByIdsIncludingTrashed` declares its order to be
     // outside its contract, so two memos posted at the same instant would
@@ -184,4 +212,177 @@ export function readTopicDetail(
       )
       .map(toRelatedMemoRowView),
   };
+}
+
+export function toDocumentRowView(document: Document): DocumentRowView {
+  return {
+    id: document.id,
+    topicId: document.topicId,
+    title: document.title,
+    body: document.body,
+    latestRevision: document.latestRevision,
+    version: document.version,
+    createdAt: document.createdAt.getTime(),
+    updatedAt: document.updatedAt.getTime(),
+  };
+}
+
+/**
+ * One document, read the way the reading screens need it.
+ *
+ * `findById` answers active documents only, so a document in the trash is
+ * "not there" here — which is what keeps the AI surface's `get` from ever
+ * seeing one, and leaves the trash screens as the one place it can be read.
+ */
+export function readDocument(
+  ctx: KnowledgeReadContext,
+  documentId: DocumentId,
+): DocumentRowView {
+  const found = ctx.documentRepository.findById(documentId);
+  if (found === null) throw documentNotFound();
+  return toDocumentRowView(found.entity);
+}
+
+function toSourceMemoRowView(memo: Memo, linkedAt: Date): SourceMemoRowView {
+  return {
+    memoId: memo.id,
+    snippet: snippetOf(memo.body),
+    postedAt: memo.postedAt.getTime(),
+    deleted: memo.status === "trashed",
+    linkedAt: linkedAt.getTime(),
+  };
+}
+
+/**
+ * The memos one document was written from.
+ *
+ * **Three reads — `2 + ⌈distinct memo ids / 100⌉` statements — whatever the
+ * number of sources.** Existence is decided by `findByIdIncludingTrashed`
+ * rather than by the link list: a document in the trash keeps its sources
+ * readable from the human UI, and an empty list would otherwise be
+ * indistinguishable from a document that is not there.
+ *
+ * A memo the bulk read does not return was hard-deleted — its link went
+ * with it (ADR-003) — so it is dropped rather than shown as a gap.
+ */
+export function readDocumentSourceMemos(
+  ctx: KnowledgeReadContext,
+  documentId: DocumentId,
+): ListDocumentSourceMemosRpcView {
+  const found = ctx.documentRepository.findByIdIncludingTrashed(documentId);
+  if (found === null) throw documentNotFound();
+
+  const links = ctx.documentRepository.listSourceLinksByDocument(documentId);
+  const memos = ctx.memoRepository.listByIdsIncludingTrashed(
+    links.map((link) => link.memoId),
+  );
+  const byId = new Map(memos.map((memo) => [memo.id as string, memo]));
+
+  const sourceMemos: SourceMemoRowView[] = [];
+  for (const link of links) {
+    const memo = byId.get(link.memoId);
+    if (memo === undefined) continue;
+    sourceMemos.push(toSourceMemoRowView(memo, link.createdAt));
+  }
+  // Newest first, as the timeline these link into is drawn; the id breaks
+  // the ties, since the bulk read declares its order to be outside its
+  // contract.
+  return {
+    sourceMemos: sourceMemos.sort(
+      (a, b) => b.postedAt - a.postedAt || compareIds(a.memoId, b.memoId),
+    ),
+  };
+}
+
+/**
+ * The documents one memo is a source of.
+ *
+ * **Three reads — `2 + ⌈distinct document ids / 100⌉` statements.** The
+ * memo's own existence is decided including the trash, for the same reason
+ * the reverse read decides the document's: a trashed memo still has a trail
+ * worth reading from the human UI.
+ */
+export function readDocumentsReferencingMemo(
+  ctx: KnowledgeReadContext,
+  memoId: MemoId,
+): ListDocumentsReferencingMemoRpcView {
+  const found = ctx.memoRepository.findByIdIncludingTrashed(memoId);
+  if (found === null) throw memoNotFound();
+
+  const links = ctx.documentRepository.listSourceLinksByMemo(memoId);
+  const documents = ctx.documentRepository.listByIdsIncludingTrashed(
+    links.map((link) => link.documentId),
+  );
+  const byId = new Map(
+    documents.map((document) => [document.id as string, document]),
+  );
+
+  const referencing: ReferencingDocumentRowView[] = [];
+  for (const link of links) {
+    const document = byId.get(link.documentId);
+    if (document === undefined) continue;
+    referencing.push({
+      documentId: document.id,
+      title: document.title,
+      topicId: document.topicId,
+      deleted: document.status === "trashed",
+      linkedAt: link.createdAt.getTime(),
+    });
+  }
+  return {
+    documents: referencing.sort((a, b) =>
+      compareIds(a.documentId, b.documentId),
+    ),
+  };
+}
+
+/**
+ * The「→ ドキュメントX」affordances of a whole page of memos, keyed by memo
+ * id.
+ *
+ * **Two reads — `⌈distinct memo ids / 100⌉ + ⌈distinct document ids / 100⌉`
+ * statements — whatever the length of the page.** Resolving it per memo is
+ * the N+1 this shape exists to rule out, and a timeline page carries up to
+ * a hundred rows.
+ *
+ * It is built here rather than by the screen because a hard-deleted
+ * document has no link left and must not appear at all, while a
+ * soft-deleted one appears carrying `isTrashed` — a distinction only the
+ * `IncludingTrashed` read can make.
+ */
+export function readSourceDocumentsByMemo(
+  ctx: KnowledgeReadContext,
+  memoIds: readonly MemoId[],
+): Map<string, SourceDocumentRowView[]> {
+  const byMemo = new Map<string, SourceDocumentRowView[]>();
+  if (memoIds.length === 0) return byMemo;
+
+  const links = ctx.documentRepository.listSourceLinksByMemos(memoIds);
+  if (links.length === 0) return byMemo;
+
+  const documents = ctx.documentRepository.listByIdsIncludingTrashed(
+    links.map((link) => link.documentId),
+  );
+  const byId = new Map(
+    documents.map((document) => [document.id as string, document]),
+  );
+
+  for (const link of links) {
+    const document = byId.get(link.documentId);
+    if (document === undefined) continue;
+    const bucket = byMemo.get(link.memoId) ?? [];
+    bucket.push({
+      documentId: document.id,
+      title: document.title,
+      isTrashed: document.status === "trashed",
+    });
+    byMemo.set(link.memoId, bucket);
+  }
+  for (const [memoId, bucket] of byMemo) {
+    byMemo.set(
+      memoId,
+      bucket.sort((a, b) => compareIds(a.documentId, b.documentId)),
+    );
+  }
+  return byMemo;
 }

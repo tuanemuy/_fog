@@ -62,7 +62,7 @@ export type TimelineAround = Readonly<{
  *   without a cursor → `ValidationError`
  *
  * **Limit: this is the slice's share of the port.** `hardDelete`, the
- * trash reads, `listActiveByIds` and `recalculatePurgeAfter` declared in
+ * trash reads and `recalculatePurgeAfter` declared in
  * `spec/domains/memo.md` arrive with the slices that own them.
  */
 export interface MemoRepository {
@@ -113,6 +113,22 @@ export interface MemoRepository {
    * must not learn that a trashed memo exists.
    */
   listByIdsIncludingTrashed(ids: readonly MemoId[]): readonly Memo[];
+
+  /**
+   * Several **active** memos in one read, with their OCC tokens — the
+   * validation side of a source link, where citing a memo has to fail
+   * unless it is really there and really usable.
+   *
+   * **Deliberately not {@link listByIdsIncludingTrashed}.** An id that is
+   * absent, in the trash or another user's is one answer here — it is
+   * simply not in the result — which is what keeps an AI caller from
+   * learning that a trashed memo exists (S-AI-03). That makes this the one
+   * of the two reads an AI-facing usecase may use.
+   *
+   * The order is not part of the contract; the caller holds the ids it
+   * asked for.
+   */
+  listActiveByIds(ids: readonly MemoId[]): readonly Versioned<ActiveMemo>[];
 
   /**
    * Bidirectional cursor paging over active memos. `items` is always

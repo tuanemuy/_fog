@@ -19,6 +19,12 @@ export function trippingKnowledgeGateway(
     updateTopic: async () => trip("knowledgeGateway.updateTopic"),
     readTopics: async () => trip("knowledgeGateway.readTopics"),
     readTopicDetail: async () => trip("knowledgeGateway.readTopicDetail"),
+    createDocument: async () => trip("knowledgeGateway.createDocument"),
+    readDocument: async () => trip("knowledgeGateway.readDocument"),
+    readDocumentSourceMemos: async () =>
+      trip("knowledgeGateway.readDocumentSourceMemos"),
+    readDocumentsReferencingMemo: async () =>
+      trip("knowledgeGateway.readDocumentsReferencingMemo"),
     ...overrides,
   };
 }

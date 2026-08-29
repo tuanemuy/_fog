@@ -1,0 +1,405 @@
+"use client";
+
+import { Link, useRouter } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import {
+  useActionState,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
+import { sourcePostedLabel } from "@/components/document/format";
+import {
+  DOCUMENT_BODY_MAX_LENGTH,
+  DOCUMENT_TITLE_MAX_LENGTH,
+  SOURCE_MEMO_IDS_MAX,
+} from "@/components/document/schema";
+import { FormMessage } from "@/components/ui/FormMessage";
+import { displayError } from "@/presentation/errorDisplay";
+import {
+  extractSerializedError,
+  type SerializedError,
+} from "@/presentation/errorResponse";
+import { createDocumentFn, searchSourceMemosFn } from "./action";
+
+const FIELD =
+  "w-full rounded-md bg-bg-input p-(--pad-input) text-base text-neutral-900 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+
+const SAVE_BUTTON =
+  "flex-none cursor-pointer rounded-full bg-primary-dark p-(--pad-btn-sm) text-sm font-medium text-text-inverse transition-colors enabled:hover:bg-primary-darker disabled:cursor-default disabled:bg-neutral-200 disabled:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+
+const PILL_BUTTON =
+  "inline-flex cursor-pointer items-center gap-1.5 rounded-full [border:var(--border-input)] px-md py-2 text-sm font-medium text-primary-dark transition-colors enabled:hover:text-primary-darker disabled:cursor-default disabled:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+
+const ROW_ACTION =
+  "inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-md text-neutral-500 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
+
+const ROW = "relative flex items-center gap-3 py-row";
+
+function PlusIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      className="size-icon-xs flex-none"
+    >
+      <path
+        d="M10 4V16M4 10H16"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function CrossIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      className="size-icon-sm"
+    >
+      <path
+        d="M5 5L15 15M15 5L5 15"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** A memo the reader has attached, as this screen holds it. */
+type SelectedMemo = Readonly<{
+  memoId: string;
+  snippet: string;
+  postedAt: Date;
+}>;
+
+type FormState = { error: SerializedError | null };
+const NO_ERROR: FormState = { error: null };
+
+const SNIPPET_MAX_LENGTH = 140;
+
+function snippetOf(body: string): string {
+  const characters = [...body];
+  return characters.length <= SNIPPET_MAX_LENGTH
+    ? body
+    : `${characters.slice(0, SNIPPET_MAX_LENGTH).join("")}…`;
+}
+
+/**
+ * The new-document editor (P-09, new mode).
+ *
+ * **This island owns the list of sources**, and it owns it because
+ * attaching and detaching a memo is a change of list membership, which no
+ * item-local state can express — it is the parent's. Nothing is written
+ * until the save, so the list is plain state rather than an optimistic one:
+ * there is no round trip per row to be optimistic about.
+ *
+ * The save is the mutation, and it goes through `useActionState`: the
+ * button reports the flight, a failure keeps every field exactly as it was
+ * so the retry is the same document, and success navigates to the document
+ * that was just written.
+ *
+ * **The edit mode is not here.** Loading an existing document, the change
+ * reason field and the conflict warning belong to the slice that owns
+ * editing; what this component knows is how to create.
+ */
+export function DocumentEditorBoard({
+  topicId,
+  topicName,
+}: {
+  topicId: string;
+  topicName: string;
+}) {
+  const router = useRouter();
+  const createDocument = useServerFn(createDocumentFn);
+  const searchMemos = useServerFn(searchSourceMemosFn);
+  const titleErrorId = useId();
+  const pickerId = useId();
+
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [selected, setSelected] = useState<readonly SelectedMemo[]>([]);
+  const [emptyTitleRejected, setEmptyTitleRejected] = useState(false);
+
+  const [picking, setPicking] = useState(false);
+  const [keyword, setKeyword] = useState("");
+  const [candidates, setCandidates] = useState<readonly SelectedMemo[]>([]);
+  const [searched, setSearched] = useState(false);
+  const [searching, startSearching] = useTransition();
+  const [searchFailure, setSearchFailure] = useState<string | null>(null);
+
+  const formMessageRef = useRef<HTMLParagraphElement>(null);
+  const keywordRef = useRef<HTMLInputElement>(null);
+
+  // Derived rather than stored, so there is no slot that could still say
+  // "empty" about a field that has since been typed into.
+  const emptyTitle = emptyTitleRejected && title.trim().length === 0;
+
+  const runSearch = (term: string) => {
+    startSearching(async () => {
+      try {
+        const page = await searchMemos({
+          data: { keyword: term.trim().length === 0 ? null : term },
+        });
+        setCandidates(
+          page.items.map((item) => ({
+            memoId: item.id,
+            snippet: snippetOf(item.body),
+            postedAt: item.postedAt,
+          })),
+        );
+        setSearchFailure(null);
+      } catch (error) {
+        setSearchFailure(displayError(error));
+      } finally {
+        setSearched(true);
+      }
+    });
+  };
+
+  const openPicker = () => {
+    setPicking(true);
+    setSearched(false);
+    setSearchFailure(null);
+    runSearch(keyword);
+    requestAnimationFrame(() => keywordRef.current?.focus());
+  };
+
+  const attach = (memo: SelectedMemo) => {
+    setSelected((current) =>
+      current.some((item) => item.memoId === memo.memoId)
+        ? current
+        : [...current, memo],
+    );
+  };
+
+  const detach = (memoId: string) => {
+    setSelected((current) => current.filter((item) => item.memoId !== memoId));
+  };
+
+  const [formState, submit, saving] = useActionState<FormState>(async () => {
+    // An untitled document is not a thing the domain has, and asking it to
+    // say so costs a round trip — so this one never leaves the browser.
+    if (title.trim().length === 0) {
+      setEmptyTitleRejected(true);
+      return NO_ERROR;
+    }
+    try {
+      const created = await createDocument({
+        data: {
+          topicId,
+          title,
+          body,
+          sourceMemoIds: selected.map((memo) => memo.memoId),
+        },
+      });
+      await router.navigate({
+        to: "/documents/$documentId",
+        params: { documentId: created.id },
+      });
+      return NO_ERROR;
+    } catch (error) {
+      // Nothing is cleared: the retry is the same document, so what was
+      // typed and what was attached both stay exactly as they are.
+      return { error: extractSerializedError(error) };
+    }
+  }, NO_ERROR);
+
+  // The submit button is disabled while the save is in flight, so a failure
+  // drops focus to `<body>`; the banner takes it, as in LoginForm.
+  useEffect(() => {
+    if (formState.error !== null) formMessageRef.current?.focus();
+  }, [formState]);
+
+  const attachedIds = new Set(selected.map((memo) => memo.memoId));
+  const full = selected.length >= SOURCE_MEMO_IDS_MAX;
+
+  return (
+    <form action={submit} aria-busy={saving}>
+      <div className="flex items-center justify-end">
+        <button type="submit" disabled={saving} className={SAVE_BUTTON}>
+          {saving ? "保存中…" : "保存"}
+        </button>
+      </div>
+
+      <p className="mt-md text-sm text-neutral-600">
+        <Link
+          to="/topics/$topicId"
+          params={{ topicId }}
+          className="rounded-sm text-neutral-600 no-underline transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+        >
+          {topicName}
+        </Link>
+      </p>
+
+      <input
+        type="text"
+        value={title}
+        onChange={(event) => setTitle(event.currentTarget.value)}
+        placeholder="タイトル"
+        aria-label="タイトル"
+        aria-invalid={emptyTitle}
+        aria-describedby={emptyTitle ? titleErrorId : undefined}
+        maxLength={DOCUMENT_TITLE_MAX_LENGTH}
+        className={`${FIELD} mt-sm text-xl font-bold leading-tight`}
+      />
+      {/* Announced but never focused: the reader is typing in the box right
+          above it, and that box is what the message points at. */}
+      {emptyTitle ? (
+        <p id={titleErrorId} role="alert" className="mt-sm text-sm text-error">
+          タイトルを入力してください
+        </p>
+      ) : null}
+
+      <textarea
+        rows={16}
+        value={body}
+        onChange={(event) => setBody(event.currentTarget.value)}
+        placeholder="本文を書く…"
+        aria-label="本文"
+        maxLength={DOCUMENT_BODY_MAX_LENGTH}
+        className={`${FIELD} mt-lg resize-none leading-loose`}
+      />
+
+      <section
+        aria-label="出典メモ"
+        className="mt-section border-t border-neutral-100 pt-lg"
+      >
+        <h2 className="text-xs font-semibold tracking-label text-neutral-600">
+          出典
+        </h2>
+        {selected.length > 0 ? (
+          <ul className="mt-3">
+            {selected.map((memo) => (
+              <li
+                key={memo.memoId}
+                className={`${ROW} border-t border-neutral-100 first:border-t-0`}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-medium tabular-nums tracking-label text-neutral-400">
+                    {sourcePostedLabel(memo.postedAt)}
+                  </span>
+                  <span className="mt-1.5 line-clamp-2 text-base leading-relaxed wrap-break-word text-neutral-700">
+                    {memo.snippet}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => detach(memo.memoId)}
+                  aria-label="出典から外す"
+                  className={ROW_ACTION}
+                >
+                  <CrossIcon />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        <button
+          type="button"
+          onClick={() => {
+            if (picking) {
+              setPicking(false);
+              return;
+            }
+            openPicker();
+          }}
+          disabled={!picking && full}
+          aria-expanded={picking}
+          aria-controls={pickerId}
+          className={`${PILL_BUTTON} mt-md`}
+        >
+          {picking ? null : <PlusIcon />}
+          {picking ? "閉じる" : "出典を追加"}
+        </button>
+
+        {picking ? (
+          <div id={pickerId} className="mt-md">
+            <div className="flex gap-sm">
+              <input
+                ref={keywordRef}
+                type="search"
+                value={keyword}
+                onChange={(event) => setKeyword(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  // The picker lives inside the save form, so Enter would
+                  // otherwise submit the document instead of searching.
+                  event.preventDefault();
+                  runSearch(keyword);
+                }}
+                placeholder="メモを検索"
+                aria-label="出典にするメモを検索"
+                maxLength={200}
+                className={FIELD}
+              />
+              <button
+                type="button"
+                onClick={() => runSearch(keyword)}
+                disabled={searching}
+                className={PILL_BUTTON}
+              >
+                {searching ? "検索中…" : "検索"}
+              </button>
+            </div>
+
+            {searchFailure !== null ? (
+              <div className="pt-sm">
+                <FormMessage>{searchFailure}</FormMessage>
+              </div>
+            ) : null}
+
+            {searched && searchFailure === null && candidates.length === 0 ? (
+              <p className="py-lg text-sm text-neutral-500">
+                該当するメモがありません
+              </p>
+            ) : (
+              <ul className="mt-sm">
+                {candidates.map((memo) => (
+                  <li
+                    key={memo.memoId}
+                    className={`${ROW} border-t border-neutral-100 first:border-t-0`}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs font-medium tabular-nums tracking-label text-neutral-400">
+                        {sourcePostedLabel(memo.postedAt)}
+                      </span>
+                      <span className="mt-1.5 line-clamp-2 text-base leading-relaxed wrap-break-word text-neutral-700">
+                        {memo.snippet}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => attach(memo)}
+                      disabled={attachedIds.has(memo.memoId) || full}
+                      className={PILL_BUTTON}
+                    >
+                      {attachedIds.has(memo.memoId) ? "追加済み" : "追加"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+      </section>
+
+      {formState.error !== null ? (
+        <div className="pt-md">
+          <FormMessage ref={formMessageRef}>
+            {displayError(formState.error)}
+          </FormMessage>
+        </div>
+      ) : null}
+    </form>
+  );
+}

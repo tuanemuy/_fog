@@ -39,5 +39,25 @@ export function createKnowledgeGateway(
       callDurableObject(() =>
         userDataStub(bindings, userId).readTopicDetail(input),
       ),
+
+    createDocument: (input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, input.userId).createDocument(input),
+      ),
+
+    readDocument: (userId, input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, userId).readDocument(input),
+      ),
+
+    readDocumentSourceMemos: (userId, input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, userId).readDocumentSourceMemos(input),
+      ),
+
+    readDocumentsReferencingMemo: (userId, input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, userId).readDocumentsReferencingMemo(input),
+      ),
   };
 }

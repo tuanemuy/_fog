@@ -1,7 +1,13 @@
 import type {
+  CreateDocumentRpcView,
+  DocumentRowView,
   GetTopicRpcView,
+  ListDocumentSourceMemosRpcView,
+  ListDocumentsReferencingMemoRpcView,
   ListTopicsRpcView,
+  ReferencingDocumentRowView,
   RelatedMemoRowView,
+  SourceMemoRowView,
   TopicDocumentRowView,
   TopicRowView,
   TopicWithDocumentsRowView,
@@ -121,4 +127,115 @@ export function toTopicDetailView(view: GetTopicRpcView): TopicDetailView {
     documents: view.documents.map(toTopicDocumentView),
     relatedMemos: view.relatedMemos.map(toRelatedMemoView),
   };
+}
+
+/**
+ * One document in full.
+ *
+ * `version` is the row's OCC token, carried because an editor opens on it
+ * and hands it back as `expectedVersion` when it saves
+ * (`spec/usecases/knowledge.md#getDocument`). Nothing on the reading
+ * screens uses it.
+ */
+export type DocumentView = Readonly<{
+  id: string;
+  topicId: string;
+  title: string;
+  body: string;
+  latestRevision: number;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}>;
+
+export function toDocumentView(row: DocumentRowView): DocumentView {
+  return {
+    id: row.id,
+    topicId: row.topicId,
+    title: row.title,
+    body: row.body,
+    latestRevision: row.latestRevision,
+    version: row.version,
+    createdAt: new Date(row.createdAt),
+    updatedAt: new Date(row.updatedAt),
+  };
+}
+
+/** A created document, plus the ids it cites once repeats have collapsed. */
+export type CreatedDocumentView = DocumentView &
+  Readonly<{ sourceMemoIds: readonly string[] }>;
+
+export function toCreatedDocumentView(
+  row: CreateDocumentRpcView,
+): CreatedDocumentView {
+  return { ...toDocumentView(row), sourceMemoIds: row.sourceMemoIds };
+}
+
+/**
+ * A memo a document was written from.
+ *
+ * `snippet` is the memo's text as it stands now, not as it stood when it
+ * was cited: a source link points at the memo and never at one of its
+ * revisions, so what was there at the time is found in the memo's history.
+ */
+export type SourceMemoView = Readonly<{
+  memoId: string;
+  snippet: string;
+  postedAt: Date;
+  /** Soft-deleted: shown as「削除済みのメモ」and not navigable. */
+  deleted: boolean;
+  /** When the link was made — the document's creation instant. */
+  linkedAt: Date;
+}>;
+
+export function toSourceMemoView(row: SourceMemoRowView): SourceMemoView {
+  return {
+    memoId: row.memoId,
+    snippet: row.snippet,
+    postedAt: new Date(row.postedAt),
+    deleted: row.deleted,
+    linkedAt: new Date(row.linkedAt),
+  };
+}
+
+export type DocumentSourceMemosView = Readonly<{
+  sourceMemos: readonly SourceMemoView[];
+}>;
+
+export function toDocumentSourceMemosView(
+  view: ListDocumentSourceMemosRpcView,
+): DocumentSourceMemosView {
+  return { sourceMemos: view.sourceMemos.map(toSourceMemoView) };
+}
+
+/** A document one memo is a source of — the memo side of the same link. */
+export type ReferencingDocumentView = Readonly<{
+  documentId: string;
+  title: string;
+  topicId: string;
+  /** Soft-deleted: shown as「削除済みのドキュメント」and not navigable. */
+  deleted: boolean;
+  linkedAt: Date;
+}>;
+
+export function toReferencingDocumentView(
+  row: ReferencingDocumentRowView,
+): ReferencingDocumentView {
+  return {
+    documentId: row.documentId,
+    title: row.title,
+    topicId: row.topicId,
+    deleted: row.deleted,
+    linkedAt: new Date(row.linkedAt),
+  };
+}
+
+export type ReferencingDocumentsView = Readonly<{
+  documents: readonly ReferencingDocumentView[];
+}>;
+
+export function toReferencingDocumentsView(
+  view: ListDocumentsReferencingMemoRpcView,
+): ReferencingDocumentsView {
+  return { documents: view.documents.map(toReferencingDocumentView) };
 }

@@ -7,8 +7,10 @@ import { Version } from "@repo/core/domain/common/version";
 import { UserId } from "@repo/core/domain/identity/valueObject";
 import type {
   ActiveDocument,
+  Document,
   LiveTopic,
   SourceLink,
+  TrashedDocument,
 } from "@repo/core/domain/knowledge/entity";
 import { Topic } from "@repo/core/domain/knowledge/entity";
 import type { DocumentRepository } from "@repo/core/domain/knowledge/ports/documentRepository";
@@ -20,7 +22,7 @@ import {
   RevisionNumber,
   TopicId,
 } from "@repo/core/domain/knowledge/valueObject";
-import type { Memo } from "@repo/core/domain/memo/entity";
+import type { ActiveMemo, Memo } from "@repo/core/domain/memo/entity";
 import type { MemoRepository } from "@repo/core/domain/memo/ports/memoRepository";
 import {
   MemoBody,
@@ -30,6 +32,9 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   type KnowledgeReadContext,
+  readDocumentSourceMemos,
+  readDocumentsReferencingMemo,
+  readSourceDocumentsByMemo,
   readTopicDetail,
   readTopicList,
 } from "../knowledgeReads";
@@ -116,9 +121,21 @@ function memo(
     : { ...base, status: "trashed", trashedAt: postedAt, purgeAfter: postedAt };
 }
 
+function trashedDocument(id: string, topicId: string): TrashedDocument {
+  return {
+    ...activeDocument(id, topicId).entity,
+    status: "trashed",
+    trashedAt: NOW,
+    purgeAfter: NOW,
+    trashedWith: null,
+  };
+}
+
 type Stored = Readonly<{
   topics: readonly LiveTopic[];
   documents: readonly Versioned<ActiveDocument>[];
+  /** Documents in the trash — what the `IncludingTrashed` reads add. */
+  trashed: readonly TrashedDocument[];
   links: readonly SourceLink[];
   memos: readonly Memo[];
 }>;
@@ -137,6 +154,10 @@ function stubContext(stored: Partial<Stored>): {
   const documents = stored.documents ?? [];
   const links = stored.links ?? [];
   const memos = stored.memos ?? [];
+  const storedDocuments: readonly Document[] = [
+    ...documents.map((document) => document.entity),
+    ...(stored.trashed ?? []),
+  ];
   const calls: Calls = {};
 
   const topicRepository: TopicRepository = {
@@ -160,6 +181,9 @@ function stubContext(stored: Partial<Stored>): {
   };
 
   const documentRepository: DocumentRepository = {
+    insert: () => trip("documentRepository.insert"),
+    insertRevision: () => trip("documentRepository.insertRevision"),
+    insertSourceLinks: () => trip("documentRepository.insertSourceLinks"),
     listActiveByTopic: (topicId) => {
       record(calls, "listActiveByTopic");
       return documents.filter(
@@ -173,10 +197,43 @@ function stubContext(stored: Partial<Stored>): {
         wanted.has(document.entity.topicId),
       );
     },
+    findById: (id) => {
+      record(calls, "documentFindById");
+      return documents.find((document) => document.entity.id === id) ?? null;
+    },
+    findByIdIncludingTrashed: (id) => {
+      record(calls, "documentFindByIdIncludingTrashed");
+      const found = storedDocuments.find((document) => document.id === id);
+      return found === undefined
+        ? null
+        : {
+            entity: found,
+            expectedVersion:
+              found.version as number as ExpectedVersion<Document>,
+          };
+    },
+    listByIdsIncludingTrashed: (ids) => {
+      record(calls, "listDocumentsByIdsIncludingTrashed");
+      const wanted = new Set<string>(ids);
+      return storedDocuments.filter((document) => wanted.has(document.id));
+    },
+    listSourceLinksByDocument: (documentId) => {
+      record(calls, "listSourceLinksByDocument");
+      return links.filter((link) => link.documentId === documentId);
+    },
     listSourceLinksByDocuments: (documentIds) => {
       record(calls, "listSourceLinksByDocuments");
       const wanted = new Set<string>(documentIds);
       return links.filter((link) => wanted.has(link.documentId));
+    },
+    listSourceLinksByMemo: (memoId) => {
+      record(calls, "listSourceLinksByMemo");
+      return links.filter((link) => link.memoId === memoId);
+    },
+    listSourceLinksByMemos: (memoIds) => {
+      record(calls, "listSourceLinksByMemos");
+      const wanted = new Set<string>(memoIds);
+      return links.filter((link) => wanted.has(link.memoId));
     },
   };
 
@@ -185,8 +242,16 @@ function stubContext(stored: Partial<Stored>): {
     insertRevision: () => trip("memoRepository.insertRevision"),
     save: () => trip("memoRepository.save"),
     findById: () => trip("memoRepository.findById"),
-    findByIdIncludingTrashed: () =>
-      trip("memoRepository.findByIdIncludingTrashed"),
+    findByIdIncludingTrashed: (id) => {
+      record(calls, "memoFindByIdIncludingTrashed");
+      const found = memos.find((item) => item.id === id);
+      return found === undefined
+        ? null
+        : {
+            entity: found,
+            expectedVersion: found.version as number as ExpectedVersion<Memo>,
+          };
+    },
     findTimelinePage: () => trip("memoRepository.findTimelinePage"),
     findTimelineAround: () => trip("memoRepository.findTimelineAround"),
     listRevisions: () => trip("memoRepository.listRevisions"),
@@ -195,6 +260,17 @@ function stubContext(stored: Partial<Stored>): {
       record(calls, "listByIdsIncludingTrashed");
       const wanted = new Set<string>(ids);
       return memos.filter((item) => wanted.has(item.id));
+    },
+    listActiveByIds: (ids) => {
+      record(calls, "listActiveByIds");
+      const wanted = new Set<string>(ids);
+      return memos
+        .filter((item) => wanted.has(item.id) && item.status === "active")
+        .map((item) => ({
+          entity: item as ActiveMemo,
+          expectedVersion:
+            item.version as number as ExpectedVersion<ActiveMemo>,
+        }));
     },
   };
 
@@ -410,5 +486,192 @@ describe("readTopicDetail", () => {
     expect(
       readTopicDetail(ctx, TopicId.create("topic-1")).relatedMemos[0]?.snippet,
     ).toBe("短い本文");
+  });
+});
+
+describe("readDocumentSourceMemos", () => {
+  // TC-listDocumentSourceMemos-007. Five sources, one memo read — a loop
+  // returns the same memos and would pass every assertion but this one.
+  it("reads the memos once however many sources there are", () => {
+    const memoIds = Array.from({ length: 5 }, (_, index) => `memo-${index}`);
+    const { ctx, calls } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      links: memoIds.map((memoId) => sourceLink("doc-1", memoId)),
+      memos: memoIds.map((memoId) => memo(memoId, `本文 ${memoId}`, "active")),
+    });
+
+    const view = readDocumentSourceMemos(ctx, DocumentId.create("doc-1"));
+    expect(view.sourceMemos).toHaveLength(5);
+    expect(calls.listByIdsIncludingTrashed).toBe(1);
+    expect(calls.listSourceLinksByDocument).toBe(1);
+  });
+
+  // TC-listDocumentSourceMemos-003 / 004. A soft-deleted memo keeps its
+  // place and says so; a hard-deleted one has no row and never appears.
+  it("marks a trashed source and drops one that is not there", () => {
+    const { ctx } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      links: [
+        sourceLink("doc-1", "memo-1"),
+        sourceLink("doc-1", "memo-2"),
+        sourceLink("doc-1", "memo-gone"),
+      ],
+      memos: [
+        memo("memo-1", "生きている", "active", new Date(NOW.getTime() + 1000)),
+        memo("memo-2", "捨てた", "trashed"),
+      ],
+    });
+
+    expect(
+      readDocumentSourceMemos(ctx, DocumentId.create("doc-1")).sourceMemos.map(
+        (source) => [source.memoId, source.deleted],
+      ),
+    ).toEqual([
+      ["memo-1", false],
+      ["memo-2", true],
+    ]);
+  });
+
+  // TC-listDocumentSourceMemos-008. The document's own state is read
+  // including the trash, so a document in the bin still answers with its
+  // sources instead of reading as absent.
+  it("answers for a document that is in the trash", () => {
+    const { ctx } = stubContext({
+      trashed: [trashedDocument("doc-1", "topic-1")],
+      links: [sourceLink("doc-1", "memo-1")],
+      memos: [memo("memo-1", "本文", "active")],
+    });
+
+    expect(
+      readDocumentSourceMemos(ctx, DocumentId.create("doc-1")).sourceMemos.map(
+        (source) => source.memoId,
+      ),
+    ).toEqual(["memo-1"]);
+  });
+
+  it("raises NotFoundError for a document that is not there (TC-listDocumentSourceMemos-009)", () => {
+    const { ctx } = stubContext({});
+    let raised: unknown = null;
+    try {
+      readDocumentSourceMemos(ctx, DocumentId.create("doc-gone"));
+    } catch (error) {
+      raised = error;
+    }
+    expect(isNotFoundError(raised)).toBe(true);
+  });
+});
+
+describe("readDocumentsReferencingMemo", () => {
+  // TC-listDocumentsReferencingMemo-005.
+  it("reads the documents once however many references there are", () => {
+    const documentIds = Array.from({ length: 5 }, (_, index) => `doc-${index}`);
+    const { ctx, calls } = stubContext({
+      documents: documentIds.map((id) => activeDocument(id, "topic-1")),
+      links: documentIds.map((id) => sourceLink(id, "memo-1")),
+      memos: [memo("memo-1", "本文", "active")],
+    });
+
+    const view = readDocumentsReferencingMemo(ctx, MemoId.create("memo-1"));
+    expect(view.documents).toHaveLength(5);
+    expect(calls.listDocumentsByIdsIncludingTrashed).toBe(1);
+    expect(calls.listSourceLinksByMemo).toBe(1);
+  });
+
+  // TC-listDocumentsReferencingMemo-002 / 003.
+  it("marks a trashed reference and drops one that is not there", () => {
+    const { ctx } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      trashed: [trashedDocument("doc-2", "topic-1")],
+      links: [
+        sourceLink("doc-1", "memo-1"),
+        sourceLink("doc-2", "memo-1"),
+        sourceLink("doc-gone", "memo-1"),
+      ],
+      memos: [memo("memo-1", "本文", "active")],
+    });
+
+    expect(
+      readDocumentsReferencingMemo(ctx, MemoId.create("memo-1")).documents.map(
+        (document) => [document.documentId, document.deleted],
+      ),
+    ).toEqual([
+      ["doc-1", false],
+      ["doc-2", true],
+    ]);
+  });
+
+  // TC-listDocumentsReferencingMemo-006. The memo's own state is read
+  // including the trash.
+  it("answers for a memo that is in the trash", () => {
+    const { ctx } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      links: [sourceLink("doc-1", "memo-1")],
+      memos: [memo("memo-1", "本文", "trashed")],
+    });
+
+    expect(
+      readDocumentsReferencingMemo(ctx, MemoId.create("memo-1")).documents.map(
+        (document) => document.documentId,
+      ),
+    ).toEqual(["doc-1"]);
+  });
+
+  it("raises NotFoundError for a memo that is not there (TC-listDocumentsReferencingMemo-007)", () => {
+    const { ctx } = stubContext({});
+    let raised: unknown = null;
+    try {
+      readDocumentsReferencingMemo(ctx, MemoId.create("memo-gone"));
+    } catch (error) {
+      raised = error;
+    }
+    expect(isNotFoundError(raised)).toBe(true);
+  });
+});
+
+describe("readSourceDocumentsByMemo", () => {
+  // PAGE-timeline-009. A page of ten memos costs two reads, not twenty:
+  // the reverse lookup and the documents behind it.
+  it("resolves a whole page in two reads", () => {
+    const memoIds = Array.from({ length: 10 }, (_, index) => `memo-${index}`);
+    const { ctx, calls } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      links: memoIds.map((memoId) => sourceLink("doc-1", memoId)),
+    });
+
+    const byMemo = readSourceDocumentsByMemo(
+      ctx,
+      memoIds.map((memoId) => MemoId.create(memoId)),
+    );
+    expect(byMemo.size).toBe(10);
+    expect(calls.listSourceLinksByMemos).toBe(1);
+    expect(calls.listDocumentsByIdsIncludingTrashed).toBe(1);
+    expect(calls.listSourceLinksByMemo).toBeUndefined();
+  });
+
+  // S-TL-07: a soft-deleted document stays in the trail and says so, a
+  // hard-deleted one leaves no trace at all.
+  it("keeps a trashed document and drops one that is not there", () => {
+    const { ctx } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      trashed: [trashedDocument("doc-2", "topic-1")],
+      links: [
+        sourceLink("doc-1", "memo-1"),
+        sourceLink("doc-2", "memo-1"),
+        sourceLink("doc-gone", "memo-1"),
+      ],
+    });
+
+    expect(
+      readSourceDocumentsByMemo(ctx, [MemoId.create("memo-1")]).get("memo-1"),
+    ).toEqual([
+      { documentId: "doc-1", title: "題 doc-1", isTrashed: false },
+      { documentId: "doc-2", title: "題 doc-2", isTrashed: true },
+    ]);
+  });
+
+  it("asks nothing at all for an empty page", () => {
+    const { ctx, calls } = stubContext({});
+    expect(readSourceDocumentsByMemo(ctx, []).size).toBe(0);
+    expect(calls.listSourceLinksByMemos).toBeUndefined();
   });
 });

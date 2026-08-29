@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { isBusinessRuleError } from "../../error";
 import { KnowledgeErrorCode } from "../errorCode";
 import {
+  ChangeReason,
+  DocumentBody,
   DocumentId,
+  DocumentRevisionId,
+  DocumentTitle,
+  RevisionNumber,
   TopicDescription,
   TopicId,
   TopicName,
@@ -127,5 +132,110 @@ describe("TopicDescription", () => {
   // Unlike a name, a description is allowed to wrap.
   it("keeps line breaks", () => {
     expect(TopicDescription.create("一行目\n二行目")).toBe("一行目\n二行目");
+  });
+});
+
+describe("DocumentRevisionId", () => {
+  it("trims and accepts an opaque non-empty string", () => {
+    expect(DocumentRevisionId.create("  01JQ  ")).toBe("01JQ");
+  });
+
+  it.each([
+    ["empty", ""],
+    ["whitespace only", "   "],
+  ])("refuses a %s id with its own code", (_label, raw) => {
+    expect(codeOf(() => DocumentRevisionId.create(raw))).toBe(
+      KnowledgeErrorCode.InvalidRevisionId,
+    );
+  });
+});
+
+describe("RevisionNumber", () => {
+  it("starts a history at 1", () => {
+    expect(RevisionNumber.first()).toBe(1);
+  });
+
+  it("steps by exactly one", () => {
+    expect(RevisionNumber.next(RevisionNumber.first())).toBe(2);
+    expect(RevisionNumber.next(RevisionNumber.create(41))).toBe(42);
+  });
+
+  it.each([
+    ["zero", 0],
+    ["negative", -1],
+    ["fractional", 1.5],
+  ])("refuses a %s revision number", (_label, raw) => {
+    expect(codeOf(() => RevisionNumber.create(raw))).toBe(
+      KnowledgeErrorCode.InvalidRevisionNumber,
+    );
+  });
+});
+
+describe("DocumentTitle", () => {
+  it("stores the trimmed title", () => {
+    expect(DocumentTitle.create("  サイト構成の方針  ")).toBe(
+      "サイト構成の方針",
+    );
+  });
+
+  // TC-createDocument-011: 200 code points is accepted, 201 is not.
+  it("accepts exactly 200 code points", () => {
+    expect(DocumentTitle.create("あ".repeat(200))).toHaveLength(200);
+  });
+
+  it.each([
+    ["empty", "", KnowledgeErrorCode.EmptyDocumentTitle],
+    ["whitespace only", "   ", KnowledgeErrorCode.EmptyDocumentTitle],
+    ["multiline", "サイト\n構成", KnowledgeErrorCode.DocumentTitleMultiline],
+    [
+      "201 characters",
+      "あ".repeat(201),
+      KnowledgeErrorCode.DocumentTitleTooLong,
+    ],
+  ])("refuses a %s title (TC-createDocument-010)", (_label, raw, code) => {
+    expect(codeOf(() => DocumentTitle.create(raw))).toBe(code);
+  });
+});
+
+describe("DocumentBody", () => {
+  // TC-createDocument-007: a document that has been created and not yet
+  // written is a legitimate state, so the empty string is a value here.
+  it("accepts an empty body and keeps its padding", () => {
+    expect(DocumentBody.create("")).toBe("");
+    expect(DocumentBody.create("  書きかけ  ")).toBe("  書きかけ  ");
+  });
+
+  // TC-createDocument-008 / 009.
+  it("accepts exactly 1,000,000 code points and refuses 1,000,001", () => {
+    expect(DocumentBody.create("あ".repeat(1_000_000))).toHaveLength(1_000_000);
+    expect(codeOf(() => DocumentBody.create("あ".repeat(1_000_001)))).toBe(
+      KnowledgeErrorCode.DocumentBodyTooLong,
+    );
+  });
+});
+
+describe("ChangeReason", () => {
+  it("stores the trimmed reason", () => {
+    expect(ChangeReason.create("  初稿  ")).toBe("初稿");
+  });
+
+  // TC-createDocument-013: 200 code points is accepted, 201 is not.
+  it("accepts exactly 200 code points", () => {
+    expect(ChangeReason.create("あ".repeat(200))).toHaveLength(200);
+  });
+
+  // The domain always demands a reason: the default「作成」is supplied by
+  // the usecase, so an empty one reaching here is a violation.
+  it.each([
+    ["empty", "", KnowledgeErrorCode.EmptyChangeReason],
+    ["whitespace only", "   ", KnowledgeErrorCode.EmptyChangeReason],
+    ["multiline", "初稿\n二稿", KnowledgeErrorCode.ChangeReasonMultiline],
+    [
+      "201 characters",
+      "あ".repeat(201),
+      KnowledgeErrorCode.ChangeReasonTooLong,
+    ],
+  ])("refuses a %s reason (TC-createDocument-012)", (_label, raw, code) => {
+    expect(codeOf(() => ChangeReason.create(raw))).toBe(code);
   });
 });

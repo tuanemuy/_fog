@@ -11,6 +11,7 @@ import {
   deriveLocator,
 } from "@repo/core/adapters/cloudflare/crypto/locatorDerivation";
 import { createIdentityGateway } from "@repo/core/adapters/cloudflare/identityGateway";
+import { createKnowledgeGateway } from "@repo/core/adapters/cloudflare/knowledgeGateway";
 import { createMemoGateway } from "@repo/core/adapters/cloudflare/memoGateway";
 import type { RequestContainer } from "@repo/core/application/di/types";
 import { createIdentityTuning } from "@repo/core/application/identity/tuning";
@@ -63,6 +64,7 @@ export function createTestContainer(
     identityGateway: createIdentityGateway(BINDINGS, ROUTING_KEYRING),
     identityTuning: createIdentityTuning(),
     memoGateway: createMemoGateway(BINDINGS),
+    knowledgeGateway: createKnowledgeGateway(BINDINGS),
     passwordHasher: new FakePasswordHasher(),
     sessionCodec: {
       issue: async () => {

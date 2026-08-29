@@ -17,6 +17,15 @@ import type {
   UserSettingsView,
 } from "@repo/core/application/identity/rpc";
 import type {
+  CreateTopicRpcInput,
+  GetTopicRpcInput,
+  GetTopicRpcView,
+  ListTopicsRpcInput,
+  ListTopicsRpcView,
+  TopicRowView,
+  UpdateTopicRpcInput,
+} from "@repo/core/application/knowledge/rpc";
+import type {
   ActorRpcInput,
   ActorRpcView,
   DiffMemoRevisionsRpcInput,
@@ -51,6 +60,9 @@ import {
   CredentialId,
   UserId,
 } from "@repo/core/domain/identity/valueObject";
+import type { LiveTopic } from "@repo/core/domain/knowledge/entity";
+import { Topic } from "@repo/core/domain/knowledge/entity";
+import { TopicId } from "@repo/core/domain/knowledge/valueObject";
 import type { ActiveMemo, MemoRevision } from "@repo/core/domain/memo/entity";
 import { Memo } from "@repo/core/domain/memo/entity";
 import type { TimelineAround } from "@repo/core/domain/memo/ports/memoRepository";
@@ -63,6 +75,12 @@ import {
   AsyncWorkDurableObject,
   type StateWorkerEnv,
 } from "./durableObjectBase";
+import {
+  readTopicDetail,
+  readTopicList,
+  topicNotFound,
+  toTopicRowView,
+} from "./knowledgeReads";
 import { isInitialized } from "./migrationGate";
 import { canonicalPayloadDigest } from "./payloadDigest";
 import { USER_DATA_MIGRATION_PLAN } from "./schema/userData";
@@ -569,6 +587,127 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
         targetMemoId: memoId,
         ...toAroundView(result.around),
       } satisfies ShowMemoInTimelineRpcView;
+    });
+  }
+
+  /**
+   * Creates a topic: one row, in one `transactionSync`.
+   *
+   * The domain transition happens here rather than in the usecase, on the
+   * shape `postMemo` follows: the request container holds no unit of work,
+   * because the transaction scope is this object. So the value objects are
+   * rebuilt at this entry — the second validation point — the aggregate is
+   * created, and the usecase on the far side orchestrates the round trip
+   * and projects the result.
+   *
+   * **No search entry is written, and none exists to write.** A topic has
+   * no index entry at all: the topic name a search result shows is joined
+   * from `topics` when the result is built, which is also why renaming a
+   * topic needs no projection pass.
+   */
+  async createTopic(
+    input: CreateTopicRpcInput,
+  ): Promise<RpcEnvelope<TopicRowView>> {
+    return this.envelope(async () => {
+      const now = this.config.clock.now();
+      const topic = Topic.create(
+        {
+          id: input.topicId,
+          userId: UserId.create(input.userId),
+          name: input.name,
+          description: input.description,
+        },
+        now,
+      );
+      await this.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(topic);
+      });
+      return toTopicRowView(topic);
+    });
+  }
+
+  /**
+   * Applies whichever of name / description / archived was asked for, in
+   * that order, under the OCC token the read returned.
+   *
+   * **A request for the state the topic is already in still writes.** The
+   * archive transitions are skipped — asking an archived topic to archive
+   * is not a transition the domain has — but the version advances through
+   * `Topic.touch`, so the read this write was made from is spent either
+   * way and a concurrent editor holding the same token loses. Returning
+   * early instead would leave that token good.
+   *
+   * `description: null` removes the description; `description` absent
+   * leaves it. The two are distinct all the way down, because the empty
+   * string is not a value `TopicDescription` has.
+   *
+   * A topic that is absent, in the trash or somebody else's is one answer:
+   * `findById` returns live topics only, and no other user's row exists in
+   * this object.
+   */
+  async updateTopic(
+    input: UpdateTopicRpcInput,
+  ): Promise<RpcEnvelope<TopicRowView>> {
+    return this.envelope(async () => {
+      const now = this.config.clock.now();
+      const topicId = TopicId.create(input.topicId);
+
+      return await this.runUnitOfWork((ctx): TopicRowView => {
+        const found = ctx.topicRepository.findById(topicId);
+        if (found === null) throw topicNotFound();
+
+        let topic: LiveTopic = found.entity;
+        let transitioned = false;
+        if (input.name !== undefined) {
+          topic = Topic.rename(topic, input.name, now);
+          transitioned = true;
+        }
+        if (input.description !== undefined) {
+          topic = Topic.changeDescription(topic, input.description, now);
+          transitioned = true;
+        }
+        if (input.archived === true && topic.status === "active") {
+          topic = Topic.archive(topic, now);
+          transitioned = true;
+        } else if (input.archived === false && topic.status === "archived") {
+          topic = Topic.unarchive(topic, now);
+          transitioned = true;
+        }
+        if (!transitioned) topic = Topic.touch(topic, now);
+
+        ctx.topicRepository.save(topic, found.expectedVersion);
+        return toTopicRowView(topic);
+      });
+    });
+  }
+
+  /** Every live topic with the active documents under it, in two queries. */
+  async readTopics(
+    input: ListTopicsRpcInput,
+  ): Promise<RpcEnvelope<ListTopicsRpcView>> {
+    return this.envelope(
+      async () =>
+        await this.runUnitOfWork((ctx) =>
+          readTopicList(ctx, { includeArchived: input.includeArchived }),
+        ),
+    );
+  }
+
+  /**
+   * One topic in detail, including the memos its documents were written
+   * from.
+   *
+   * The related memos are read **including the trashed ones**, which is
+   * what lets the screen say「削除済みのメモ」rather than silently dropping
+   * the trail. That read is why this entry is never wired to an AI
+   * surface.
+   */
+  async readTopicDetail(
+    input: GetTopicRpcInput,
+  ): Promise<RpcEnvelope<GetTopicRpcView>> {
+    return this.envelope(async () => {
+      const topicId = TopicId.create(input.topicId);
+      return await this.runUnitOfWork((ctx) => readTopicDetail(ctx, topicId));
     });
   }
 

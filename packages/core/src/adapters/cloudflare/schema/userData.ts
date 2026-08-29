@@ -7,16 +7,16 @@ import {
 } from "./plan";
 
 /**
- * User Data DO, schema v1 — the eleven declared tables:
+ * User Data DO, schema v1 — the fifteen declared tables:
  * `account`, `user_settings`, `credential_locators`, `memos`,
- * `memo_revisions`, `search_entries`, `search_fts`, `jobs`,
+ * `memo_revisions`, `topics`, `documents`, `document_revisions`,
+ * `source_links`, `search_entries`, `search_fts`, `jobs`,
  * `outbox_events`, `operations`, `_meta` — plus the four shadow tables
  * SQLite creates for the FTS5 virtual one (see {@link USER_DATA_TABLES}).
  *
- * The knowledge tables and `migration_progress` are still absent; they
- * belong to the slices that own them. Until the first production
- * deployment those slices **extend v1 in place** rather than adding a v2
- * (see {@link MigrationPlan}).
+ * `migration_progress` is still absent; it belongs to the slice that owns
+ * it. Until the first production deployment those slices **extend v1 in
+ * place** rather than adding a v2 (see {@link MigrationPlan}).
  */
 function applyV1(sql: SqlStorage): void {
   applyAsyncWorkTables(sql);
@@ -121,6 +121,9 @@ function applyV1(sql: SqlStorage): void {
   )`);
 
   applyMemoTables(sql);
+  // After `applyMemoTables`, and that order is load-bearing:
+  // `source_links.memo_id` references `memos(id)`.
+  applyKnowledgeTables(sql);
   applySearchTables(sql);
 
   applyMetaTable(sql);
@@ -193,6 +196,149 @@ function applyMemoTables(sql: SqlStorage): void {
         AND actor_connection_id IS NOT NULL AND actor_client_name IS NOT NULL)
     )
   )`);
+}
+
+/**
+ * `topics` + `documents` + `document_revisions` + `source_links` — the
+ * knowledge aggregates.
+ *
+ * Each discriminated union is carried by a `CHECK` rather than by extra
+ * tables, on the same terms as `memos`: being `trashed` and holding a
+ * `purge_after` are the same fact. `topics` adds `was_archived` to that
+ * group, because which state a restore returns to is remembered at
+ * deletion time and is meaningless outside the trash.
+ *
+ * **`documents.topic_id` carries no foreign key, deliberately**
+ * (`spec/database/index.md#documents`). A document deleted on its own
+ * legitimately outlives a hard-deleted topic — the restore path picks a new
+ * one with `moveToTopic` — so `CASCADE` would delete data the user never
+ * asked to lose, `RESTRICT` would block a legitimate topic deletion, and
+ * `SET NULL` is closed off by `NOT NULL`. What keeps an *active*
+ * document's topic real is the usecase layer: creation verifies the topic
+ * and touches it, which serialises the write against a concurrent trash
+ * through OCC.
+ *
+ * The second `CHECK` on `documents` is invariant 8: a `trashed_with` that
+ * names anything but the document's own topic would make a set restore
+ * pick up a document the set never contained.
+ *
+ * `doc_revs_doc_rev_uq` is the last line of defence for history being
+ * linear, and it is a **named** index rather than a `UNIQUE` constraint so
+ * that the schema assertion can see it — an unnamed implicit index is
+ * filtered out of `sqlite_master` there.
+ *
+ * `source_links` has no surrogate key: identity is
+ * `(document_id, memo_id)`, and the composite primary key is what stops the
+ * same pair from being stored twice. Its foreign keys are
+ * defence-in-depth; the primary erasure on a hard delete is issued by the
+ * application layer, which has to know the affected rows in order to remake
+ * their search entries and cannot learn them from a cascade.
+ */
+function applyKnowledgeTables(sql: SqlStorage): void {
+  sql.exec(`CREATE TABLE IF NOT EXISTS topics (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    status TEXT NOT NULL CHECK (status IN ('active','archived','trashed')),
+    trashed_at INTEGER,
+    purge_after INTEGER,
+    was_archived INTEGER,
+    version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK (
+      (status IN ('active','archived')
+        AND trashed_at IS NULL AND purge_after IS NULL AND was_archived IS NULL)
+      OR
+      (status = 'trashed'
+        AND trashed_at IS NOT NULL AND purge_after IS NOT NULL
+        AND was_archived IS NOT NULL AND was_archived IN (0, 1))
+    )
+  )`);
+  // `(status, name)` and in that order: the list is drawn as the active
+  // topics followed by the completed ones, so one scan of this index
+  // produces both sections already sorted.
+  sql.exec(
+    "CREATE INDEX IF NOT EXISTS topics_live_idx ON topics (status, name)",
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS topics_trash_idx ON topics (trashed_at DESC) WHERE status = 'trashed'`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS topics_purge_idx ON topics (purge_after) WHERE status = 'trashed'`,
+  );
+
+  sql.exec(`CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    latest_revision_number INTEGER NOT NULL CHECK (latest_revision_number >= 1),
+    status TEXT NOT NULL CHECK (status IN ('active','trashed')),
+    trashed_at INTEGER,
+    purge_after INTEGER,
+    trashed_with TEXT,
+    version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK (
+      (status = 'active'
+        AND trashed_at IS NULL AND purge_after IS NULL AND trashed_with IS NULL) OR
+      (status = 'trashed'
+        AND trashed_at IS NOT NULL AND purge_after IS NOT NULL)
+    ),
+    CHECK (trashed_with IS NULL OR trashed_with = topic_id)
+  )`);
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS docs_topic_active_idx ON documents (topic_id) WHERE status = 'active'`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS docs_topic_trashed_idx ON documents (topic_id) WHERE status = 'trashed'`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS docs_trash_idx ON documents (trashed_at DESC) WHERE status = 'trashed'`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS docs_purge_idx ON documents (purge_after) WHERE status = 'trashed'`,
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS docs_updated_idx ON documents (updated_at DESC) WHERE status = 'active'`,
+  );
+
+  sql.exec(`CREATE TABLE IF NOT EXISTS document_revisions (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    revision_number INTEGER NOT NULL CHECK (revision_number >= 1),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    actor_type TEXT NOT NULL CHECK (actor_type IN ('user','ai_client')),
+    actor_connection_id TEXT,
+    actor_client_name TEXT,
+    change_reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    CHECK (
+      (actor_type = 'user'
+        AND actor_connection_id IS NULL AND actor_client_name IS NULL)
+      OR
+      (actor_type = 'ai_client'
+        AND actor_connection_id IS NOT NULL AND actor_client_name IS NOT NULL)
+    )
+  )`);
+  sql.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS doc_revs_doc_rev_uq ON document_revisions (document_id, revision_number)",
+  );
+
+  sql.exec(`CREATE TABLE IF NOT EXISTS source_links (
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    memo_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (document_id, memo_id)
+  )`);
+  // The primary key already serves `document_id → memos`; this is the
+  // other direction, which has no prefix to ride on.
+  sql.exec(
+    "CREATE INDEX IF NOT EXISTS source_links_memo_idx ON source_links (memo_id)",
+  );
 }
 
 /**
@@ -281,6 +427,8 @@ export const USER_DATA_TABLES = [
   "_meta",
   "account",
   "credential_locators",
+  "document_revisions",
+  "documents",
   "jobs",
   "memo_revisions",
   "memos",
@@ -292,5 +440,7 @@ export const USER_DATA_TABLES = [
   "search_fts_data",
   "search_fts_docsize",
   "search_fts_idx",
+  "source_links",
+  "topics",
   "user_settings",
 ] as const;

@@ -7,6 +7,7 @@ import { content } from "../../../config";
 import {
   FakeLogger,
   trippingIdentityGateway,
+  trippingKnowledgeGateway,
   trippingMemoGateway,
 } from "../../__tests__/fakes";
 import { logout } from "../logout";
@@ -32,6 +33,7 @@ function trippingContainer(): {
       identityGateway: trippingIdentityGateway(trip),
       identityTuning: createIdentityTuning(),
       memoGateway: trippingMemoGateway(trip),
+      knowledgeGateway: trippingKnowledgeGateway(trip),
       passwordHasher: {
         hash: async () => trip("passwordHasher.hash"),
         verify: async () => trip("passwordHasher.verify"),

@@ -9,6 +9,7 @@
 import type { PasswordHasher } from "@repo/core/domain/identity/ports/passwordHasher";
 import type { IdentityGateway } from "../identity/gateway";
 import type { IdentityTuning } from "../identity/tuning";
+import type { KnowledgeGateway } from "../knowledge/gateway";
 import type { MemoGateway } from "../memo/gateway";
 import type { Clock } from "../ports/clock";
 import type { IdGenerator } from "../ports/idGenerator";
@@ -41,8 +42,9 @@ export type SharedDeps = Readonly<{
  *
  * **No unit of work.** The transaction scope is a Durable Object, and the
  * request path cannot open one: it calls in, and the object runs the unit
- * of work on the far side. `identityGateway` / `memoGateway` are those
- * calls, and they are the only route from a usecase to stored state.
+ * of work on the far side. `identityGateway` / `memoGateway` /
+ * `knowledgeGateway` are those calls, and they are the only route from a
+ * usecase to stored state.
  * Repositories stay off the container for the same reason: the UoW
  * context is their single point of issue, and that context exists inside
  * the object.
@@ -64,6 +66,7 @@ export type RequestContainer = SharedDeps &
     identityGateway: IdentityGateway;
     identityTuning: IdentityTuning;
     memoGateway: MemoGateway;
+    knowledgeGateway: KnowledgeGateway;
     passwordHasher: PasswordHasher;
     sessionCodec: SessionCodec;
   }>;

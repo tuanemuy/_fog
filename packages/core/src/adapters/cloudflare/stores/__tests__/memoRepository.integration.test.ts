@@ -168,6 +168,102 @@ describe("MemoRepository.findById", () => {
 });
 
 /**
+ * The bulk read behind「削除済みのメモ」— the display side of a source
+ * link, where a trashed memo keeps its place and a hard-deleted one has
+ * none (ADR-003).
+ */
+describe("MemoRepository.listByIdsIncludingTrashed", () => {
+  function insertMemoRow(
+    storage: DurableObjectStorage,
+    id: string,
+    status: "active" | "trashed" = "active",
+  ): void {
+    const at = NOW.getTime();
+    storage.sql.exec(
+      `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+       VALUES (?, ?, 1, ?, ?, ?, ?, 0, ?)`,
+      id,
+      `本文 ${id}`,
+      at,
+      status,
+      status === "trashed" ? at : null,
+      status === "trashed" ? at + 86_400_000 : null,
+      at,
+    );
+  }
+
+  it("returns both the active and the trashed memos it was asked for", async () => {
+    await withMemo(async (seam, storage) => {
+      insertMemoRow(storage, "memo-2", "trashed");
+
+      const memos = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listByIdsIncludingTrashed([
+          MEMO_ID,
+          MemoId.create("memo-2"),
+        ]),
+      );
+
+      expect(memos.map((memo) => [memo.id, memo.status]).sort()).toEqual([
+        [MEMO_ID, "active"],
+        ["memo-2", "trashed"],
+      ]);
+    });
+  });
+
+  // TC-getTopic-007. A hard-deleted memo has no row and no link; nothing
+  // stands in for it.
+  it("leaves out an id that is not there", async () => {
+    await withMemo(async (seam) => {
+      const memos = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listByIdsIncludingTrashed([
+          MEMO_ID,
+          MemoId.create("memo-absent"),
+        ]),
+      );
+
+      expect(memos.map((memo) => memo.id)).toEqual([MEMO_ID]);
+    });
+  });
+
+  it("answers with an empty list for an empty list of ids", async () => {
+    await withMemo(async (seam) => {
+      expect(
+        await seam.runUnitOfWork((ctx) =>
+          ctx.memoRepository.listByIdsIncludingTrashed([]),
+        ),
+      ).toEqual([]);
+    });
+  });
+
+  // CLAUDE.md「Storage limits」: 100 bind parameters per statement, so a
+  // list past that is chunked rather than refused.
+  it("reads past the 100-parameter ceiling", async () => {
+    await withMemo(async (seam, storage) => {
+      const ids = Array.from({ length: 150 }, (_, index) =>
+        MemoId.create(`memo-bulk-${index}`),
+      );
+      for (const id of ids) insertMemoRow(storage, id);
+
+      const memos = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listByIdsIncludingTrashed(ids),
+      );
+
+      expect(memos).toHaveLength(150);
+    });
+  });
+
+  it("answers once for an id asked for twice", async () => {
+    await withMemo(async (seam) => {
+      const memos = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listByIdsIncludingTrashed([MEMO_ID, MEMO_ID]),
+      );
+
+      expect(memos).toHaveLength(1);
+    });
+  });
+});
+
+/**
  * The OCC guard, at the only level it is observable.
  *
  * A usecase cannot reach it: the read and the write it guards run inside

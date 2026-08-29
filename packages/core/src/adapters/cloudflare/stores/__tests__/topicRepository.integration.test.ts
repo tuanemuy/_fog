@@ -1,0 +1,383 @@
+import { runInDurableObject } from "cloudflare:test";
+import { isConflictError, isSystemError } from "@repo/core/application/errors";
+import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
+import type { ExpectedVersion } from "@repo/core/domain/common/transactionalRepository";
+import { UserId } from "@repo/core/domain/identity/valueObject";
+import type {
+  LiveTopic,
+  Topic as TopicAggregate,
+} from "@repo/core/domain/knowledge/entity";
+import { Topic } from "@repo/core/domain/knowledge/entity";
+import { TopicId } from "@repo/core/domain/knowledge/valueObject";
+import { describe, expect, it } from "vitest";
+import {
+  countRows,
+  initialiseUserData,
+  nextUserId,
+  seamOf,
+  type UnitOfWorkSeam,
+} from "../../__tests__/helpers";
+
+const NOW = new Date("2026-07-10T09:00:00.000Z");
+const LATER = new Date("2026-07-11T09:00:00.000Z");
+
+type Seam = UnitOfWorkSeam<UserDataUnitOfWorkContext>;
+
+type Fixture = Readonly<{
+  seam: Seam;
+  storage: DurableObjectStorage;
+  userId: string;
+}>;
+
+async function withUserData(
+  fn: (fixture: Fixture) => void | Promise<void>,
+): Promise<void> {
+  const userId = nextUserId();
+  const stub = await initialiseUserData(userId);
+  await runInDurableObject(stub, async (instance, state) => {
+    await fn({
+      seam: seamOf<UserDataUnitOfWorkContext>(instance),
+      storage: state.storage,
+      userId,
+    });
+  });
+}
+
+function newTopic(
+  userId: string,
+  id: string,
+  name: string,
+  description: string | null = null,
+) {
+  return Topic.create(
+    { id, userId: UserId.create(userId), name, description },
+    NOW,
+  );
+}
+
+/** Moves a topic to the trash by writing the columns directly. */
+function trash(storage: DurableObjectStorage, id: string): void {
+  const at = NOW.getTime();
+  storage.sql.exec(
+    `UPDATE topics
+     SET status = 'trashed', trashed_at = ?, purge_after = ?, was_archived = 0,
+         version = version + 1
+     WHERE id = ?`,
+    at,
+    at + 30 * 86_400_000,
+    id,
+  );
+}
+
+describe("TopicRepository.insert", () => {
+  it("writes the topic and nothing else", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(
+          newTopic(userId, "topic-1", "読書メモ", "本の要約置き場"),
+        );
+      });
+
+      const row = storage.sql
+        .exec<{
+          name: string;
+          description: string | null;
+          status: string;
+          version: number;
+          created_at: number;
+          updated_at: number;
+        }>("SELECT * FROM topics WHERE id = 'topic-1'")
+        .toArray()[0];
+      expect(row?.name).toBe("読書メモ");
+      expect(row?.description).toBe("本の要約置き場");
+      expect(row?.status).toBe("active");
+      expect(row?.version).toBe(0);
+      expect(row?.created_at).toBe(NOW.getTime());
+      expect(row?.updated_at).toBe(NOW.getTime());
+    });
+  });
+
+  // AC-7. A topic has no index entry at all — the name a search result
+  // shows is joined from `topics` — so an entry written here would put a
+  // topic into results it must never appear in.
+  it("writes no search entry", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(newTopic(userId, "topic-1", "読書メモ"));
+      });
+      expect(countRows(storage, "search_entries")).toBe(0);
+      expect(countRows(storage, "search_fts")).toBe(0);
+    });
+  });
+
+  it("stores a null description as NULL", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(newTopic(userId, "topic-1", "読書メモ"));
+      });
+      expect(
+        storage.sql
+          .exec<{ description: string | null }>(
+            "SELECT description FROM topics WHERE id = 'topic-1'",
+          )
+          .toArray()[0]?.description,
+      ).toBeNull();
+    });
+  });
+});
+
+describe("TopicRepository.findById", () => {
+  it("returns an active topic with the version it read", async () => {
+    await withUserData(async ({ seam, userId }) => {
+      const found = await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(newTopic(userId, "topic-1", "読書メモ"));
+        return ctx.topicRepository.findById(TopicId.create("topic-1"));
+      });
+      expect(found?.entity.name).toBe("読書メモ");
+      expect(found?.entity.status).toBe("active");
+      expect(found?.expectedVersion).toBe(0);
+    });
+  });
+
+  it("returns an archived topic — it is live too", async () => {
+    await withUserData(async ({ seam, userId }) => {
+      const found = await seam.runUnitOfWork((ctx) => {
+        const topic = newTopic(userId, "topic-1", "読書メモ");
+        ctx.topicRepository.insert(topic);
+        ctx.topicRepository.save(
+          Topic.archive(topic, LATER),
+          0 as ExpectedVersion<TopicAggregate>,
+        );
+        return ctx.topicRepository.findById(TopicId.create("topic-1"));
+      });
+      expect(found?.entity.status).toBe("archived");
+    });
+  });
+
+  // AC-5 / TC-updateTopic-013. The trash is not a state this read can
+  // return: an editor reaching a trashed topic must see the same "not
+  // there" as one reaching an id that never existed.
+  it("answers null for a trashed topic", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(newTopic(userId, "topic-1", "読書メモ"));
+      });
+      trash(storage, "topic-1");
+      const found = await seam.runUnitOfWork((ctx) =>
+        ctx.topicRepository.findById(TopicId.create("topic-1")),
+      );
+      expect(found).toBeNull();
+    });
+  });
+
+  it("answers null for an id that is not there", async () => {
+    await withUserData(async ({ seam }) => {
+      expect(
+        await seam.runUnitOfWork((ctx) =>
+          ctx.topicRepository.findById(TopicId.create("no-such-topic")),
+        ),
+      ).toBeNull();
+    });
+  });
+});
+
+describe("TopicRepository.save", () => {
+  it("overwrites the row under its OCC guard, leaving `created_at` alone", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        const topic = newTopic(userId, "topic-1", "読書メモ", "説明");
+        ctx.topicRepository.insert(topic);
+        const found = ctx.topicRepository.findById(TopicId.create("topic-1"));
+        if (found === null) throw new Error("expected the topic to be there");
+        ctx.topicRepository.save(
+          Topic.rename(found.entity, "新しい名前", LATER),
+          found.expectedVersion,
+        );
+      });
+
+      const row = storage.sql
+        .exec<{
+          name: string;
+          version: number;
+          created_at: number;
+          updated_at: number;
+        }>("SELECT * FROM topics WHERE id = 'topic-1'")
+        .toArray()[0];
+      expect(row?.name).toBe("新しい名前");
+      expect(row?.version).toBe(1);
+      expect(row?.created_at).toBe(NOW.getTime());
+      expect(row?.updated_at).toBe(LATER.getTime());
+    });
+  });
+
+  // AC-5. The conflict is the caller's to see, and nothing between here
+  // and the transport boundary retries it. `.thread/3/adr.md` ADR-005:
+  // the window only exists at this level, because a usecase reads and
+  // writes inside one `transactionSync`.
+  it("raises ConflictError when the guard matches no row", async () => {
+    await withUserData(async ({ seam, userId }) => {
+      const raised = await seam.runUnitOfWork((ctx) => {
+        const topic = newTopic(userId, "topic-1", "読書メモ");
+        ctx.topicRepository.insert(topic);
+        try {
+          // The row is at version 0; a token of 1 was never read from it.
+          ctx.topicRepository.save(
+            Topic.rename(topic, "新しい名前", LATER),
+            1 as ExpectedVersion<TopicAggregate>,
+          );
+        } catch (error) {
+          return error;
+        }
+        return null;
+      });
+      expect(isConflictError(raised)).toBe(true);
+      if (!isConflictError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("OPTIMISTIC_LOCK_FAILURE");
+    });
+  });
+
+  it("leaves the row untouched when the guard matches no row", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        const topic = newTopic(userId, "topic-1", "読書メモ");
+        ctx.topicRepository.insert(topic);
+        try {
+          ctx.topicRepository.save(
+            Topic.rename(topic, "新しい名前", LATER),
+            1 as ExpectedVersion<TopicAggregate>,
+          );
+        } catch {
+          // The assertion is the row below, not the throw.
+        }
+      });
+      expect(
+        storage.sql
+          .exec<{ name: string; version: number }>(
+            "SELECT name, version FROM topics WHERE id = 'topic-1'",
+          )
+          .toArray()[0],
+      ).toEqual({ name: "読書メモ", version: 0 });
+    });
+  });
+
+  it("writes no search entry (AC-7)", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        const topic = newTopic(userId, "topic-1", "読書メモ");
+        ctx.topicRepository.insert(topic);
+        ctx.topicRepository.save(
+          Topic.archive(topic, LATER),
+          0 as ExpectedVersion<TopicAggregate>,
+        );
+      });
+      expect(countRows(storage, "search_entries")).toBe(0);
+      expect(countRows(storage, "search_fts")).toBe(0);
+    });
+  });
+
+  it("translates a driver failure into SystemError(DatabaseError)", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(newTopic(userId, "topic-1", "読書メモ"));
+      });
+      storage.sql.exec("ALTER TABLE topics RENAME TO topics_hidden");
+
+      const raised = await seam
+        .runUnitOfWork((ctx) =>
+          ctx.topicRepository.findById(TopicId.create("topic-1")),
+        )
+        .catch((error: unknown) => error);
+      expect(isSystemError(raised)).toBe(true);
+      if (!isSystemError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("DATABASE_ERROR");
+    });
+  });
+});
+
+describe("TopicRepository.listByUser", () => {
+  async function seeded(fixture: Fixture): Promise<void> {
+    await fixture.seam.runUnitOfWork((ctx) => {
+      const active = newTopic(fixture.userId, "topic-b", "いろは");
+      ctx.topicRepository.insert(active);
+      ctx.topicRepository.insert(newTopic(fixture.userId, "topic-a", "あいう"));
+      const done = newTopic(fixture.userId, "topic-c", "うえお");
+      ctx.topicRepository.insert(done);
+      ctx.topicRepository.save(
+        Topic.archive(done, LATER),
+        0 as ExpectedVersion<TopicAggregate>,
+      );
+      ctx.topicRepository.insert(newTopic(fixture.userId, "topic-d", "かきく"));
+    });
+    trash(fixture.storage, "topic-d");
+  }
+
+  const namesOf = (topics: readonly LiveTopic[]) =>
+    topics.map((topic) => topic.name);
+
+  // TC-listTopics-002. The order is `status` then `name`, which is
+  // `topics_live_idx`'s own, so the completed topics always follow the
+  // active ones and the screen draws its two sections from one read.
+  it("returns the live topics, active ones first and each section by name", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      const topics = await fixture.seam.runUnitOfWork((ctx) =>
+        ctx.topicRepository.listByUser({ includeArchived: true }),
+      );
+      expect(namesOf(topics)).toEqual(["あいう", "いろは", "うえお"]);
+      expect(topics.map((topic) => topic.status)).toEqual([
+        "active",
+        "active",
+        "archived",
+      ]);
+    });
+  });
+
+  it("drops the archived ones when not asked for them (TC-listTopics-003)", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      const topics = await fixture.seam.runUnitOfWork((ctx) =>
+        ctx.topicRepository.listByUser({ includeArchived: false }),
+      );
+      expect(namesOf(topics)).toEqual(["あいう", "いろは"]);
+    });
+  });
+
+  // TC-listTopics-004. Both readings exclude the trash — `topic-d` is in
+  // it and appears in neither list above.
+  it("never returns a trashed topic", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      const topics = await fixture.seam.runUnitOfWork((ctx) => [
+        ...ctx.topicRepository.listByUser({ includeArchived: true }),
+        ...ctx.topicRepository.listByUser({ includeArchived: false }),
+      ]);
+      expect(namesOf(topics)).not.toContain("かきく");
+    });
+  });
+
+  it("answers with an empty list when there is nothing (TC-listTopics-005)", async () => {
+    await withUserData(async ({ seam }) => {
+      expect(
+        await seam.runUnitOfWork((ctx) =>
+          ctx.topicRepository.listByUser({ includeArchived: true }),
+        ),
+      ).toEqual([]);
+    });
+  });
+
+  // Topic names are deliberately not unique (TC-createTopic-012), so the
+  // id is what keeps two rows sharing one from swapping places between
+  // reads.
+  it("breaks ties on the id, so duplicate names order stably", async () => {
+    await withUserData(async ({ seam, userId }) => {
+      const order = await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(newTopic(userId, "topic-z", "同じ名前"));
+        ctx.topicRepository.insert(newTopic(userId, "topic-a", "同じ名前"));
+        return ctx.topicRepository
+          .listByUser({ includeArchived: true })
+          .map((topic) => topic.id);
+      });
+      expect(order).toEqual(["topic-a", "topic-z"]);
+    });
+  });
+});

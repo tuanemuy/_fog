@@ -45,6 +45,7 @@ import {
   removeSearchEntry,
   upsertSearchEntry,
 } from "../search/projection";
+import { bindChunks, placeholders } from "./bindChunks";
 
 const LIMIT_MIN = 1;
 const LIMIT_MAX = 100;
@@ -602,6 +603,31 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
           entity: toActiveMemo(row),
           expectedVersion: row.version as ExpectedVersion<ActiveMemo>,
         };
+      }),
+
+    /**
+     * Several memos in any state, in one statement per chunk of ids.
+     *
+     * The chunking is the 100-bind-parameter ceiling and nothing more: the
+     * statement count grows with `ids.length / 100`, so the read this
+     * method exists to make cheap — the source memos of a topic's
+     * documents — still costs one query. Ids that are not there are simply
+     * absent from the result, which is what a hard-deleted memo looks like.
+     */
+    listByIdsIncludingTrashed: (ids: readonly MemoId[]): readonly Memo[] =>
+      mapDbError("Failed to read the memos", () => {
+        const memos: Memo[] = [];
+        for (const chunk of bindChunks(ids)) {
+          const rows = sql
+            .exec<MemoRow>(
+              `SELECT ${MEMO_COLUMNS} FROM memos
+               WHERE id IN (${placeholders(chunk.length)})`,
+              ...chunk,
+            )
+            .toArray();
+          for (const row of rows) memos.push(toMemo(row));
+        }
+        return memos;
       }),
 
     findByIdIncludingTrashed: (id: MemoId): Versioned<Memo> | null =>

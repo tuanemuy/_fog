@@ -70,6 +70,8 @@ describe("User Data DO schema v1", () => {
         "_meta",
         "account",
         "credential_locators",
+        "document_revisions",
+        "documents",
         "jobs",
         "memo_revisions",
         "memos",
@@ -81,11 +83,19 @@ describe("User Data DO schema v1", () => {
         "search_fts_data",
         "search_fts_docsize",
         "search_fts_idx",
+        "source_links",
+        "topics",
         "user_settings",
       ]);
 
       expect(indexesOf(state.storage)).toEqual([
         "cl_hmac_uq",
+        "doc_revs_doc_rev_uq",
+        "docs_purge_idx",
+        "docs_topic_active_idx",
+        "docs_topic_trashed_idx",
+        "docs_trash_idx",
+        "docs_updated_idx",
         "jobs_completed_idx",
         "jobs_lease_idx",
         "jobs_runnable_idx",
@@ -98,6 +108,10 @@ describe("User Data DO schema v1", () => {
         "search_entries_id_uq",
         "search_entries_order_idx",
         "search_entries_topic_idx",
+        "source_links_memo_idx",
+        "topics_live_idx",
+        "topics_purge_idx",
+        "topics_trash_idx",
       ]);
 
       expect(columnCount(state.storage, "account")).toBe(8);
@@ -105,6 +119,10 @@ describe("User Data DO schema v1", () => {
       expect(columnCount(state.storage, "credential_locators")).toBe(11);
       expect(columnCount(state.storage, "memos")).toBe(9);
       expect(columnCount(state.storage, "memo_revisions")).toBe(7);
+      expect(columnCount(state.storage, "topics")).toBe(10);
+      expect(columnCount(state.storage, "documents")).toBe(12);
+      expect(columnCount(state.storage, "document_revisions")).toBe(10);
+      expect(columnCount(state.storage, "source_links")).toBe(3);
       expect(columnCount(state.storage, "search_entries")).toBe(8);
       expect(columnCount(state.storage, "jobs")).toBe(11);
       expect(columnCount(state.storage, "outbox_events")).toBe(13);
@@ -171,6 +189,133 @@ describe("User Data DO schema v1", () => {
         state.storage.sql.exec(
           `INSERT INTO memo_revisions (memo_id, revision_number, actor_type, actor_connection_id, actor_client_name, body, created_at)
            VALUES ('m', 1, 'user', NULL, NULL, 'b', 1)`,
+        );
+      insert();
+      expect(insert).toThrow();
+    });
+  });
+
+  it("constrains the three-way union of `topics`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        status: string,
+        trashedAt: number | null,
+        purgeAfter: number | null,
+        wasArchived: number | null,
+      ) =>
+        state.storage.sql.exec(
+          `INSERT INTO topics (id, name, description, status, trashed_at, purge_after, was_archived, version, created_at, updated_at)
+           VALUES ('t', 'n', NULL, ?, ?, ?, ?, 0, 1, 1)`,
+          status,
+          trashedAt,
+          purgeAfter,
+          wasArchived,
+        );
+      // A live topic carrying any of the three trash columns.
+      expect(() => insert("active", 1, 1, 0)).toThrow();
+      expect(() => insert("archived", null, null, 1)).toThrow();
+      // A trashed topic missing them, or remembering a non-boolean.
+      expect(() => insert("trashed", null, null, null)).toThrow();
+      expect(() => insert("trashed", 1, 1, 2)).toThrow();
+      // The value domain of `status` itself.
+      expect(() => insert("nonsense", null, null, null)).toThrow();
+    });
+  });
+
+  // Invariant 8. A `trashed_with` naming another topic would make a set
+  // restore pick up a document the set never contained, and neither the
+  // column count nor the index list above would notice the CHECK going.
+  it("constrains the union of `documents` and ties `trashed_with` to `topic_id`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        status: string,
+        trashedAt: number | null,
+        purgeAfter: number | null,
+        trashedWith: string | null,
+      ) =>
+        state.storage.sql.exec(
+          `INSERT INTO documents (id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at)
+           VALUES ('d', 'topic-1', 'title', '', 1, ?, ?, ?, ?, 0, 1, 1)`,
+          status,
+          trashedAt,
+          purgeAfter,
+          trashedWith,
+        );
+      expect(() => insert("active", 1, 1, null)).toThrow();
+      expect(() => insert("trashed", null, null, null)).toThrow();
+      expect(() => insert("trashed", 1, 1, "topic-2")).toThrow();
+      // The legitimate set-deleted shape, for contrast.
+      insert("trashed", 1, 1, "topic-1");
+    });
+  });
+
+  // **`documents.topic_id` carries no foreign key, deliberately**
+  // (`spec/database/index.md#documents`): a document deleted on its own
+  // legitimately outlives a hard-deleted topic. Foreign keys *are*
+  // enforced in this SQLite — the two suites below rely on it — so a
+  // reference added here would start refusing this row, silently narrowing
+  // what the trash can hold.
+  it("leaves `documents.topic_id` without a foreign key", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO documents (id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at)
+         VALUES ('d', 'no-such-topic', 'title', '', 1, 'active', NULL, NULL, NULL, 0, 1, 1)`,
+      );
+      expect(
+        state.storage.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM documents")
+          .toArray()[0]?.n,
+      ).toBe(1);
+    });
+  });
+
+  // `doc_revs_doc_rev_uq` is the last line of defence for a document's
+  // history being linear; the index list above sees the name but not that
+  // it is unique.
+  it("keeps `(document_id, revision_number)` unique in `document_revisions`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO documents (id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at)
+         VALUES ('d', 'topic-1', 'title', '', 1, 'active', NULL, NULL, NULL, 0, 1, 1)`,
+      );
+      const insert = (id: string) =>
+        state.storage.sql.exec(
+          `INSERT INTO document_revisions (id, document_id, revision_number, title, body, actor_type, actor_connection_id, actor_client_name, change_reason, created_at)
+           VALUES (?, 'd', 1, 'title', 'body', 'user', NULL, NULL, '作成', 1)`,
+          id,
+        );
+      insert("rev-1");
+      expect(() => insert("rev-2")).toThrow();
+    });
+  });
+
+  // The composite primary key is what stops one memo from being recorded
+  // twice as the source of one document, and `indexesOf` cannot see it.
+  it("keeps `(document_id, memo_id)` unique in `source_links`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      // Both parents are real rows: this SQLite enforces foreign keys, so
+      // a link needs a document and a memo to hang from.
+      state.storage.sql.exec(
+        `INSERT INTO documents (id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at)
+         VALUES ('d', 'topic-1', 'title', '', 1, 'active', NULL, NULL, NULL, 0, 1, 1)`,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+         VALUES ('m', 'b', 1, 1, 'active', NULL, NULL, 0, 1)`,
+      );
+      const insert = () =>
+        state.storage.sql.exec(
+          "INSERT INTO source_links (document_id, memo_id, created_at) VALUES ('d', 'm', 1)",
         );
       insert();
       expect(insert).toThrow();

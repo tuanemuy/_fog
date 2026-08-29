@@ -21,6 +21,7 @@ import {
   createCredentialMappingReader,
   createCredentialMappingWriter,
 } from "./stores/credentialMappingStore";
+import { createDocumentRepository } from "./stores/documentRepository";
 import { writeEnqueuedJob } from "./stores/jobWriter";
 import { createMemoRepository } from "./stores/memoRepository";
 import {
@@ -28,6 +29,7 @@ import {
   writeUpdatedOperation,
 } from "./stores/operationsStore";
 import { writeEnqueuedEvents } from "./stores/outboxWriter";
+import { createTopicRepository } from "./stores/topicRepository";
 import { createUserSettingsRepository } from "./stores/userSettingsRepository";
 
 /**
@@ -124,6 +126,8 @@ export class UserDataUnitOfWorkProvider extends DurableObjectUnitOfWorkProvider<
       ...this.commonContext<UserDataJobKind>(),
       userSettingsRepository: createUserSettingsRepository(sql, now),
       memoRepository: createMemoRepository(sql),
+      topicRepository: createTopicRepository(sql),
+      documentRepository: createDocumentRepository(sql),
       accountStore: createAccountStore(sql, now),
       credentialLocatorStore: createCredentialLocatorStore(sql, now),
       recordOperation: (input) => writeRecordedOperation(sql, input, now),

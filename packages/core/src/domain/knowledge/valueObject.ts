@@ -51,10 +51,16 @@ export const DocumentId = {
 /**
  * A document revision's id.
  *
- * Present although nothing calls it yet: the value objects are held as the
- * whole of `spec/domains/knowledge.md#値オブジェクト` rather than the subset
- * a slice consumes, on the same terms as {@link KnowledgeErrorCode}. The
- * revision-writing slice is what reaches for this one.
+ * Present although nothing calls it yet: an id is placed ahead of the slice
+ * that consumes it, since its shape is settled by
+ * `spec/domains/knowledge.md#値オブジェクト` and not by the use a slice makes
+ * of it. The revision-writing slice is what reaches for this one.
+ *
+ * Its limit: the placement is per value object, not a roster, so this file
+ * is **not** the whole of that section the way {@link KnowledgeErrorCode} is
+ * of its own — `ChangeReason` and `DocumentPatch` arrive with the
+ * revision-writing slice, the latter carrying the `apply` behaviour that
+ * defines a patch.
  */
 export type DocumentRevisionId = string & {
   readonly [documentRevisionIdBrand]: true;

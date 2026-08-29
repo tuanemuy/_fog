@@ -109,7 +109,6 @@ export function TopicsBoard({
 }) {
   const router = useRouter();
   const createTopic = useServerFn(createTopicFn);
-  const nameFieldId = useId();
   const errorId = useId();
   const archivedListId = useId();
 
@@ -200,7 +199,6 @@ export function TopicsBoard({
       >
         <div className="flex gap-sm">
           <input
-            id={nameFieldId}
             type="text"
             name="name"
             value={name}

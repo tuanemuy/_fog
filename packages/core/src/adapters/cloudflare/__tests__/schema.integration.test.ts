@@ -253,11 +253,116 @@ describe("User Data DO schema v1", () => {
     });
   });
 
+  // `spec/database/index.md#source_links` calls the declared foreign keys
+  // defence in depth *if* `PRAGMA foreign_keys` is on, and that pragma is
+  // per connection. Whether this SQLite has it on is therefore measured
+  // here rather than assumed — every claim below about a reference
+  // refusing a row or cascading a delete rests on this one.
+  it("refuses a child row whose declared parent is absent", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const insertRevision = (documentId: string) =>
+        state.storage.sql.exec(
+          `INSERT INTO document_revisions (id, document_id, revision_number, title, body, actor_type, actor_connection_id, actor_client_name, change_reason, created_at)
+           VALUES ('rev-1', ?, 1, 'title', 'body', 'user', NULL, NULL, '作成', 1)`,
+          documentId,
+        );
+      const insertLink = (documentId: string, memoId: string) =>
+        state.storage.sql.exec(
+          "INSERT INTO source_links (document_id, memo_id, created_at) VALUES (?, ?, 1)",
+          documentId,
+          memoId,
+        );
+
+      expect(() => insertRevision("no-such-document")).toThrow();
+      expect(() => insertLink("no-such-document", "no-such-memo")).toThrow();
+
+      state.storage.sql.exec(
+        `INSERT INTO documents (id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at)
+         VALUES ('d', 'topic-1', 'title', '', 1, 'active', NULL, NULL, NULL, 0, 1, 1)`,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+         VALUES ('m', 'b', 1, 1, 'active', NULL, NULL, 0, 1)`,
+      );
+
+      // One end at a time, so each of the two references is answered for.
+      expect(() => insertLink("d", "no-such-memo")).toThrow();
+      expect(() => insertLink("no-such-document", "m")).toThrow();
+
+      insertRevision("d");
+      insertLink("d", "m");
+      expect(
+        state.storage.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM document_revisions")
+          .toArray()[0]?.n,
+      ).toBe(1);
+      expect(
+        state.storage.sql
+          .exec<{ n: number }>("SELECT count(*) AS n FROM source_links")
+          .toArray()[0]?.n,
+      ).toBe(1);
+    });
+  });
+
+  // ADR-003: a hard-deleted memo leaves no trace on a topic rather than a
+  // placeholder. The application layer deletes the links itself — it has
+  // to, since a cascade cannot name the documents whose projection needs
+  // rebuilding — and this pins the second line of that defence.
+  it("carries a delete through to `document_revisions` and `source_links`", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const insertDocument = (id: string) =>
+        state.storage.sql.exec(
+          `INSERT INTO documents (id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at)
+           VALUES (?, 'topic-1', 'title', '', 1, 'active', NULL, NULL, NULL, 0, 1, 1)`,
+          id,
+        );
+      const insertLink = (documentId: string) =>
+        state.storage.sql.exec(
+          "INSERT INTO source_links (document_id, memo_id, created_at) VALUES (?, 'm', 1)",
+          documentId,
+        );
+      const countOf = (table: string) =>
+        state.storage.sql
+          .exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`)
+          .toArray()[0]?.n;
+
+      insertDocument("d1");
+      insertDocument("d2");
+      state.storage.sql.exec(
+        `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+         VALUES ('m', 'b', 1, 1, 'active', NULL, NULL, 0, 1)`,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO document_revisions (id, document_id, revision_number, title, body, actor_type, actor_connection_id, actor_client_name, change_reason, created_at)
+         VALUES ('rev-1', 'd1', 1, 'title', 'body', 'user', NULL, NULL, '作成', 1)`,
+      );
+      insertLink("d1");
+      insertLink("d2");
+
+      state.storage.sql.exec("DELETE FROM documents WHERE id = 'd1'");
+      expect(countOf("document_revisions")).toBe(0);
+      expect(
+        state.storage.sql
+          .exec<{ document_id: string }>("SELECT document_id FROM source_links")
+          .toArray()
+          .map((row) => row.document_id),
+      ).toEqual(["d2"]);
+
+      state.storage.sql.exec("DELETE FROM memos WHERE id = 'm'");
+      expect(countOf("source_links")).toBe(0);
+      expect(countOf("documents")).toBe(1);
+    });
+  });
+
   // **`documents.topic_id` carries no foreign key, deliberately**
   // (`spec/database/index.md#documents`): a document deleted on its own
-  // legitimately outlives a hard-deleted topic. Foreign keys *are*
-  // enforced in this SQLite — the two suites below rely on it — so a
-  // reference added here would start refusing this row, silently narrowing
+  // legitimately outlives a hard-deleted topic. What makes this row's
+  // acceptance mean anything is the absent-parent suite above — a
+  // reference added here would start refusing the row, silently narrowing
   // what the trash can hold.
   it("leaves `documents.topic_id` without a foreign key", async () => {
     const stub = await initialiseUserData(nextUserId());

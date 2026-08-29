@@ -1,9 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
+import {
+  editTopicSchema,
+  setTopicArchivedSchema,
+} from "@/components/topics/schema";
 import { requireUserId } from "@/presentation/currentUser";
 import { errorResponseMiddleware } from "@/presentation/errorResponseMiddleware";
 import { loadServerDeps } from "@/presentation/serverAction";
 import { validateInput } from "@/presentation/validator";
-import { editTopicSchema, setTopicArchivedSchema } from "../../topics/schema";
 
 /**
  * Renames a topic and rewrites its description, as one save.

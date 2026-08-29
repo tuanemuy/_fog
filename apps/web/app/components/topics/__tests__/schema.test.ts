@@ -4,6 +4,7 @@ import {
   editTopicSchema,
   isDisplayableTopicId,
   setTopicArchivedSchema,
+  TOPIC_DESCRIPTION_MAX_LENGTH,
   TOPIC_ID_MAX_LENGTH,
   TOPIC_NAME_MAX_LENGTH,
   toDescription,
@@ -31,6 +32,13 @@ describe("createTopicSchema", () => {
       "a name past the transport ceiling",
       { name: "a".repeat(TOPIC_NAME_MAX_LENGTH + 1), description: null },
     ],
+    [
+      "a description past the transport ceiling",
+      {
+        name: "読書メモ",
+        description: "a".repeat(TOPIC_DESCRIPTION_MAX_LENGTH + 1),
+      },
+    ],
   ])("refuses %s", (_label, input) => {
     expect(createTopicSchema.safeParse(input).success).toBe(false);
   });
@@ -42,6 +50,19 @@ describe("createTopicSchema", () => {
     expect(
       createTopicSchema.safeParse({ name: "あ".repeat(101), description: null })
         .success,
+    ).toBe(true);
+  });
+
+  // The same split on the other field: the 500-character rule is
+  // `TopicDescription`'s, so a 501-character description has to cross this
+  // boundary to fail as a `BusinessRuleError`. Moving the ceiling under the
+  // domain's bound turns that answer into a transport failure.
+  it("lets a description past the domain's bound through to the domain", () => {
+    expect(
+      createTopicSchema.safeParse({
+        name: "読書メモ",
+        description: "あ".repeat(501),
+      }).success,
     ).toBe(true);
   });
 
@@ -101,8 +122,29 @@ describe("editTopicSchema", () => {
       },
     ],
     ["a missing description key", { topicId: "topic-1", name: "n" }],
+    [
+      "a description past the transport ceiling",
+      {
+        topicId: "topic-1",
+        name: "n",
+        description: "a".repeat(TOPIC_DESCRIPTION_MAX_LENGTH + 1),
+      },
+    ],
   ])("refuses %s", (_label, input) => {
     expect(editTopicSchema.safeParse(input).success).toBe(false);
+  });
+
+  // The save boundary reads the same ceiling as the create boundary: a
+  // 501-character description belongs to `TopicDescription` and has to
+  // reach it.
+  it("lets a description past the domain's bound through to the domain", () => {
+    expect(
+      editTopicSchema.safeParse({
+        topicId: "topic-1",
+        name: "読書メモ",
+        description: "あ".repeat(501),
+      }).success,
+    ).toBe(true);
   });
 });
 

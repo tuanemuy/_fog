@@ -103,6 +103,7 @@ function TopicDetailPage() {
             />
           </svg>
         </TextLink>
+        <h2 className="text-lg font-semibold">{PAGE_TITLE}</h2>
       </div>
       <div className="pt-md">
         {Feed === null ? (

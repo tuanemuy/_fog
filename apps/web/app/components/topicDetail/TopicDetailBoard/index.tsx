@@ -154,7 +154,6 @@ export function TopicDetailBoard({
   const editTopic = useServerFn(editTopicFn);
   const setArchived = useServerFn(setTopicArchivedFn);
   const menuId = useId();
-  const nameFieldId = useId();
   const nameErrorId = useId();
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -359,9 +358,9 @@ export function TopicDetailBoard({
         className="relative flex items-start justify-between gap-sm"
       >
         <div className="min-w-0">
-          <h2 className="text-xl font-bold leading-tight text-neutral-900">
+          <h3 className="text-xl font-bold leading-tight text-neutral-900">
             {view.name}
-          </h2>
+          </h3>
           {completed ? (
             <p className="mt-sm text-xs font-medium tracking-label text-neutral-500">
               完了済み
@@ -414,7 +413,6 @@ export function TopicDetailBoard({
       {view.editing ? (
         <div className="mt-md flex flex-col gap-sm">
           <input
-            id={nameFieldId}
             ref={nameRef}
             type="text"
             value={nameDraft}
@@ -484,7 +482,7 @@ export function TopicDetailBoard({
         </div>
       ) : null}
 
-      <h2 className={SECTION_LABEL}>ドキュメント</h2>
+      <h4 className={SECTION_LABEL}>ドキュメント</h4>
       {documents.length === 0 ? (
         <div className="mt-3 py-lg">
           <p className="text-base text-neutral-600">
@@ -518,7 +516,7 @@ export function TopicDetailBoard({
 
       {relatedMemos.length > 0 ? (
         <>
-          <h2 className={SECTION_LABEL}>関連メモ</h2>
+          <h4 className={SECTION_LABEL}>関連メモ</h4>
           <ul className="mt-3">
             {relatedMemos.map((memo) => (
               <li

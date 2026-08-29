@@ -18,6 +18,7 @@ import { Route as AppSearchRouteImport } from './routes/_app/search'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppTopicsRouteImport } from './routes/_app/topics'
 import { Route as AppTrashRouteImport } from './routes/_app/trash'
+import { Route as AppTopicsTopicIdRouteImport } from './routes/_app/topics_.$topicId'
 import { Route as AppMemosMemoIdHistoryRouteImport } from './routes/_app/memos.$memoId.history'
 
 const AppRoute = AppRouteImport.update({
@@ -64,6 +65,11 @@ const AppTrashRoute = AppTrashRouteImport.update({
   path: '/trash',
   getParentRoute: () => AppRoute,
 } as any)
+const AppTopicsTopicIdRoute = AppTopicsTopicIdRouteImport.update({
+  id: '/topics_/$topicId',
+  path: '/topics/$topicId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppMemosMemoIdHistoryRoute = AppMemosMemoIdHistoryRouteImport.update({
   id: '/memos/$memoId/history',
   path: '/memos/$memoId/history',
@@ -79,6 +85,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AppSettingsRoute
   '/topics': typeof AppTopicsRoute
   '/trash': typeof AppTrashRoute
+  '/topics/$topicId': typeof AppTopicsTopicIdRoute
   '/memos/$memoId/history': typeof AppMemosMemoIdHistoryRoute
 }
 export interface FileRoutesByTo {
@@ -90,6 +97,7 @@ export interface FileRoutesByTo {
   '/topics': typeof AppTopicsRoute
   '/trash': typeof AppTrashRoute
   '/': typeof AppIndexRoute
+  '/topics/$topicId': typeof AppTopicsTopicIdRoute
   '/memos/$memoId/history': typeof AppMemosMemoIdHistoryRoute
 }
 export interface FileRoutesById {
@@ -103,6 +111,7 @@ export interface FileRoutesById {
   '/_app/topics': typeof AppTopicsRoute
   '/_app/trash': typeof AppTrashRoute
   '/_app/': typeof AppIndexRoute
+  '/_app/topics_/$topicId': typeof AppTopicsTopicIdRoute
   '/_app/memos/$memoId/history': typeof AppMemosMemoIdHistoryRoute
 }
 export interface FileRouteTypes {
@@ -116,6 +125,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/topics'
     | '/trash'
+    | '/topics/$topicId'
     | '/memos/$memoId/history'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -127,6 +137,7 @@ export interface FileRouteTypes {
     | '/topics'
     | '/trash'
     | '/'
+    | '/topics/$topicId'
     | '/memos/$memoId/history'
   id:
     | '__root__'
@@ -139,6 +150,7 @@ export interface FileRouteTypes {
     | '/_app/topics'
     | '/_app/trash'
     | '/_app/'
+    | '/_app/topics_/$topicId'
     | '/_app/memos/$memoId/history'
   fileRoutesById: FileRoutesById
 }
@@ -214,6 +226,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppTrashRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/topics_/$topicId': {
+      id: '/_app/topics_/$topicId'
+      path: '/topics/$topicId'
+      fullPath: '/topics/$topicId'
+      preLoaderRoute: typeof AppTopicsTopicIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/memos/$memoId/history': {
       id: '/_app/memos/$memoId/history'
       path: '/memos/$memoId/history'
@@ -230,6 +249,7 @@ interface AppRouteChildren {
   AppTopicsRoute: typeof AppTopicsRoute
   AppTrashRoute: typeof AppTrashRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppTopicsTopicIdRoute: typeof AppTopicsTopicIdRoute
   AppMemosMemoIdHistoryRoute: typeof AppMemosMemoIdHistoryRoute
 }
 
@@ -239,6 +259,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppTopicsRoute: AppTopicsRoute,
   AppTrashRoute: AppTrashRoute,
   AppIndexRoute: AppIndexRoute,
+  AppTopicsTopicIdRoute: AppTopicsTopicIdRoute,
   AppMemosMemoIdHistoryRoute: AppMemosMemoIdHistoryRoute,
 }
 

@@ -24,7 +24,7 @@ import type { TimelineSeed } from "@/components/timeline/types";
  * be used. The product is Japanese throughout, so the reader's day and
  * this one coincide.
  */
-const DISPLAY_TIME_ZONE = "Asia/Tokyo";
+export const DISPLAY_TIME_ZONE = "Asia/Tokyo";
 
 const DAY_KEY = new Intl.DateTimeFormat("en-CA", {
   timeZone: DISPLAY_TIME_ZONE,

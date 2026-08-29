@@ -62,7 +62,7 @@ export type TimelineAround = Readonly<{
  *   without a cursor → `ValidationError`
  *
  * **Limit: this is the slice's share of the port.** `hardDelete`, the
- * trash reads, the bulk id reads and `recalculatePurgeAfter` declared in
+ * trash reads, `listActiveByIds` and `recalculatePurgeAfter` declared in
  * `spec/domains/memo.md` arrive with the slices that own them.
  */
 export interface MemoRepository {
@@ -98,6 +98,21 @@ export interface MemoRepository {
 
   /** Any state. The human UI's read path; never wired to the AI surface. */
   findByIdIncludingTrashed(id: MemoId): Versioned<Memo> | null;
+
+  /**
+   * Several memos in any state, in one read — the display side of a source
+   * link, where a trashed memo still shows as「削除済みのメモ」.
+   *
+   * **An id that is not there is simply absent from the result**, which is
+   * what a hard-deleted memo looks like: its links are gone with it, so
+   * nothing is owed a placeholder. The order is not part of the contract;
+   * the caller holds the ids it asked for.
+   *
+   * The human UI's read path, on the same terms as
+   * {@link findByIdIncludingTrashed}: never wired to the AI surface, which
+   * must not learn that a trashed memo exists.
+   */
+  listByIdsIncludingTrashed(ids: readonly MemoId[]): readonly Memo[];
 
   /**
    * Bidirectional cursor paging over active memos. `items` is always

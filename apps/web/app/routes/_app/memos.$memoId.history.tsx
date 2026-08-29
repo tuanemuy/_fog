@@ -56,7 +56,7 @@ export const Route = createFileRoute("/_app/memos/$memoId/history")({
   head: ({ match, params }) =>
     routeHead(match, {
       title: PAGE_TITLE,
-      path: `/memos/${params.memoId}/history`,
+      path: `/memos/${encodeURIComponent(params.memoId)}/history`,
     }),
   component: MemoHistoryPage,
 });

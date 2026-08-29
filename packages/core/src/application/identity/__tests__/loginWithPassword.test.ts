@@ -6,6 +6,7 @@ import { content } from "../../../config";
 import {
   FakeLogger,
   trippingIdentityGateway,
+  trippingKnowledgeGateway,
   trippingMemoGateway,
 } from "../../__tests__/fakes";
 import { effectiveFailedAttempts, failureOutcome } from "../loginWithPassword";
@@ -56,6 +57,9 @@ function container(
     identityGateway: absentCredential,
     identityTuning: createIdentityTuning(),
     memoGateway: trippingMemoGateway((name) => {
+      throw new Error(`login must not touch ${name}`);
+    }),
+    knowledgeGateway: trippingKnowledgeGateway((name) => {
       throw new Error(`login must not touch ${name}`);
     }),
     passwordHasher: {

@@ -1,4 +1,9 @@
 import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
+import { KnowledgeErrorCode } from "@repo/core/domain/knowledge/errorCode";
+import {
+  TopicDescription,
+  TopicName,
+} from "@repo/core/domain/knowledge/valueObject";
 import { MemoErrorCode } from "@repo/core/domain/memo/errorCode";
 import { MemoBody } from "@repo/core/domain/memo/valueObject";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -162,6 +167,51 @@ describe("renderErrorMessage", () => {
       "メモを入力してください",
     ],
     [
+      "a blank topic name",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.EmptyTopicName,
+        message: "Topic name cannot be empty",
+      },
+      "トピック名を入力してください",
+    ],
+    [
+      "a topic name carrying a line break",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.TopicNameMultiline,
+        message: "Topic name cannot contain a line break",
+      },
+      "トピック名に改行は使えません",
+    ],
+    [
+      "an over-long topic name",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.TopicNameTooLong,
+        message: "Topic name exceeds maximum length (100)",
+      },
+      "トピック名は100文字以内で入力してください",
+    ],
+    [
+      "a blank topic description",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.EmptyTopicDescription,
+        message: "Topic description cannot be empty",
+      },
+      "説明文を入力してください",
+    ],
+    [
+      "an over-long topic description",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.TopicDescriptionTooLong,
+        message: "Topic description exceeds maximum length (500)",
+      },
+      "説明文は500文字以内で入力してください",
+    ],
+    [
       "an already-registered address",
       {
         kind: "conflict",
@@ -300,6 +350,40 @@ describe("displayError", () => {
 
     expect(displayError(held)).toBe("メモは10,000文字以内で入力してください");
   });
+
+  // The topic fields' transport ceilings (400 / 2,000) sit above the
+  // domain's (100 / 500) on purpose, so an over-long value is typed,
+  // posted and refused by the rule rather than the schema. Building the
+  // throw from the value object is what ties the numbers in the wording to
+  // the bounds `domain/knowledge/valueObject.ts` actually enforces.
+  it.each([
+    [
+      "topic name",
+      () => TopicName.create("あ".repeat(101)),
+      "トピック名は100文字以内で入力してください",
+    ],
+    [
+      "topic description",
+      () => TopicDescription.create("あ".repeat(501)),
+      "説明文は500文字以内で入力してください",
+    ],
+  ] as ReadonlyArray<readonly [string, () => unknown, string]>)(
+    "carries an over-long %s from the domain rule to the wording on screen",
+    (_label, build, expected) => {
+      let thrown: unknown;
+      try {
+        build();
+      } catch (error) {
+        thrown = error;
+      }
+
+      const held = extractSerializedError(
+        new AppServerError(redactForClient(serializeError(thrown))),
+      );
+
+      expect(displayError(held)).toBe(expected);
+    },
+  );
 });
 
 describe("sanitizeRouteError", () => {

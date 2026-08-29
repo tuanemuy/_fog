@@ -471,10 +471,9 @@ describe("guardStreamedRender", () => {
   });
 
   // The unknown row, mirroring the middleware's "redacts an error that reached
-  // the boundary unclassified": this suite's own stance is that sharing
-  // `toClientError` is no reason to believe the guard redacts and logs (see the
-  // brand-stripped cases below), so the unclassified path needs its own pin
-  // here too.
+  // the boundary unclassified": sharing `toClientError` is no reason to believe
+  // the guard redacts and logs (see the brand-stripped cases below), so the
+  // unclassified path needs its own pin here too.
   it("redacts a plain Error and logs it raw", async () => {
     const caught = await captureFrom(
       guardStreamedRender,
@@ -535,9 +534,9 @@ describe("guardStreamedRender", () => {
 
   // The other half of that JSDoc claim — "redaction and the `system` /
   // `unknown` logging branch see the kind the usecase earned" — needs its own
-  // pin here for the same reason: only the middleware's BRAND_STRIPPED_CASES
-  // exercised the `system` row before, and a change that made this guard read
-  // the remnant some other way would have left it untested.
+  // pin here for the same reason: the middleware's BRAND_STRIPPED_CASES
+  // exercise the `system` row for the middleware alone, and a change that made
+  // this guard read the remnant some other way would leave it untested.
   it("logs a brand-stripped system failure raw and redacts it on the way out", async () => {
     const serialized = serializeError(
       new SystemError(SystemErrorCode.DatabaseError, INTERNAL_DETAIL),

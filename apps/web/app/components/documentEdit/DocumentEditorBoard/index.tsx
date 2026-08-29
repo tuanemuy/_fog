@@ -486,15 +486,16 @@ export function DocumentEditorBoard({
 
             {/* A failure announces itself through `FormMessage`'s
                 `role="alert"`; without this, only the failing search would
-                be heard and a successful one would land in silence. Every
-                outcome is carried by this one element, so no wording is
-                heard twice: it stands in for the list when the search found
-                nothing, and it shows itself as a note under the list once
-                the results are cut off at the limit, because a reader
-                looking at the list has no other sign that there are older
-                memos past the last row. A plain count is noise on a list
-                that is already on screen, so that case stays
-                announced-only. */}
+                be heard and a successful one would land in silence. A
+                failure is the one outcome this element does not carry — it
+                stays empty while `FormMessage` speaks; every other outcome
+                is carried here alone, so no wording is heard twice: it
+                stands in for the list when the search found nothing, and it
+                shows itself as a note under the list once the results are
+                cut off at the limit, because a reader looking at the list
+                has no other sign that there are older memos past the last
+                row. A plain count is noise on a list that is already on
+                screen, so that case stays announced-only. */}
             <p
               aria-live="polite"
               className={

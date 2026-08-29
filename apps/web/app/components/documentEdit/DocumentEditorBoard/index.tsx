@@ -295,11 +295,12 @@ export function DocumentEditorBoard({
   // `SOURCE_MEMO_SEARCH_LIMIT` and there is no way to read past it, so a
   // count of the results would tell a reader who cannot see the list that
   // these are all of them.
+  const truncated = settled && candidates.length >= SOURCE_MEMO_SEARCH_LIMIT;
   const searchSummary = !settled
     ? ""
     : candidates.length === 0
       ? "該当するメモがありません"
-      : candidates.length >= SOURCE_MEMO_SEARCH_LIMIT
+      : truncated
         ? `${candidates.length}件を表示しています。一度に表示できる上限のため、続きはキーワードで絞り込んでください`
         : `${candidates.length}件を表示しています`;
 
@@ -355,8 +356,17 @@ export function DocumentEditorBoard({
         rows={16}
         value={body}
         onChange={(event) => setBody(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          // A document body is a block of text, so Enter is a newline here
+          // and the chord is what saves — the same rule the composer, the
+          // memo editor and the topic description follow.
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }
+        }}
         placeholder="本文を書く…"
-        aria-label="本文"
+        aria-label="本文（Ctrl+Enter / ⌘+Enter で保存）"
         maxLength={DOCUMENT_BODY_MAX_LENGTH}
         className={`${EDITOR_FIELD} mt-lg resize-none text-base leading-loose`}
       />
@@ -469,8 +479,18 @@ export function DocumentEditorBoard({
 
             {/* A failure announces itself through `FormMessage`'s
                 `role="alert"`; without this, only the failing search would
-                be heard and a successful one would land in silence. */}
-            <p aria-live="polite" className="sr-only">
+                be heard and a successful one would land in silence. It shows
+                itself once the results are cut off at the limit, because a
+                reader looking at the list has no other sign that there are
+                older memos past the last row; a plain count is noise on a
+                list that is already on screen, so it stays announced-only.
+                One element, so the announcement is not heard twice. */}
+            <p
+              aria-live="polite"
+              className={
+                truncated ? "mt-sm text-xs text-neutral-500" : "sr-only"
+              }
+            >
               {searchSummary}
             </p>
 

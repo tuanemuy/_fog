@@ -8,6 +8,7 @@ import { jumpToDate } from "../jumpToDate";
 import {
   capture,
   inUserDataStorage,
+  seedSourceDocuments,
   seedTimeline,
   trashMemo,
   withAccount,
@@ -66,6 +67,30 @@ describe("jumpToDate (integration)", () => {
     expect(idsOf(page)).toEqual([ids[3], ids[4], ids[5]]);
     expect(page.olderCursor).not.toBeNull();
     expect(page.newerCursor).not.toBeNull();
+    expect(page.items[0]?.sourceDocuments).toEqual([]);
+  });
+
+  // The same projection as `getTimeline`, but reached through a different
+  // entry: a jump that resolved its page without the reverse lookup would
+  // leave the trail off exactly this one screen.
+  it("carries the source trail on the page it lands on (TC-jumpToDate-009)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(3));
+    const cited = ids[1];
+    if (cited === undefined) throw new Error("the fixture is missing a memo");
+    const { documentIds } = await seedSourceDocuments(container, userId, [
+      { title: "会議のまとめ", sourceMemoIds: [cited] },
+    ]);
+
+    const page = await jumpToDate({
+      container,
+      input: { userId, date: dayOf(1), limit: 3 },
+    });
+
+    expect(idsOf(page)).toEqual(ids);
+    expect(page.items[1]?.sourceDocuments).toEqual([
+      { documentId: documentIds[0], title: "会議のまとめ", isTrashed: false },
+    ]);
     expect(page.items[0]?.sourceDocuments).toEqual([]);
   });
 

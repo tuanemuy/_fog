@@ -12,6 +12,8 @@ import {
   inUserDataStorage,
   userDataStub,
 } from "../../identity/__tests__/helpers";
+import { createDocument } from "../../knowledge/createDocument";
+import { createTopic } from "../../knowledge/createTopic";
 
 export {
   capture,
@@ -19,6 +21,11 @@ export {
   inUserDataStorage,
   userDataStub,
 } from "../../identity/__tests__/helpers";
+export {
+  hardDeleteDocument,
+  seedDocument,
+  seedSourceLink,
+} from "../../knowledge/__tests__/helpers";
 
 // A Durable Object is its name, so a fresh name is a fresh, empty object.
 // The per-module prefix keeps two suites in one isolate from addressing
@@ -116,6 +123,46 @@ export async function trashMemo(userId: string, memoId: string): Promise<void> {
 
 export function actorOf(userId: string) {
   return Actor.user(UserId.create(userId));
+}
+
+/**
+ * One topic and, inside it, a document per entry citing the memos that
+ * entry names — written through the write path, so the rows and the links
+ * are the ones production leaves.
+ *
+ * The three timeline entries each resolve the trail for themselves, so a
+ * fixture with links is what tells a wired entry from an unwired one; the
+ * topic id comes back for the cases that then place a document of their
+ * own beside these.
+ */
+export async function seedSourceDocuments(
+  container: RequestContainer,
+  userId: string,
+  documents: readonly Readonly<{
+    title: string;
+    sourceMemoIds: readonly string[];
+  }>[],
+): Promise<{ topicId: string; documentIds: string[] }> {
+  const topic = await createTopic({
+    container,
+    input: { userId, name: "出典のトピック" },
+  });
+  const documentIds: string[] = [];
+  for (const document of documents) {
+    const created = await createDocument({
+      container,
+      input: {
+        userId,
+        actor: actorOf(userId),
+        topicId: topic.id,
+        title: document.title,
+        body: "本文",
+        sourceMemoIds: document.sourceMemoIds,
+      },
+    });
+    documentIds.push(created.id);
+  }
+  return { topicId: topic.id, documentIds };
 }
 
 export type RevisionRow = Readonly<{

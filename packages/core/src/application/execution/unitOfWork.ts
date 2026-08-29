@@ -25,6 +25,12 @@ import type { MemoRepository } from "@repo/core/domain/memo/ports/memoRepository
  * is the transaction scope, so `run` takes no scope argument — the
  * `userId` was already consumed when the DO stub was selected.
  *
+ * Because the callback is one transaction, operations inside a DO are
+ * **fully serialized**. An OCC `version` check therefore only bites a
+ * writer that holds its token across a transaction boundary — a direct
+ * repository call — and two concurrent usecases never conflict with each
+ * other.
+ *
  * The provider is generic over its context because the roster of stores
  * and side-effect registration points **differs by DO class**
  * (`spec/database/index.md` is the authority). Only `enqueueJob` and

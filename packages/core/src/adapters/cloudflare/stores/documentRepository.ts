@@ -1,4 +1,8 @@
-import { SystemError, SystemErrorCode } from "@repo/core/application/errors";
+import {
+  ConflictError,
+  SystemError,
+  SystemErrorCode,
+} from "@repo/core/application/errors";
 import type {
   ExpectedVersion,
   Versioned,
@@ -8,6 +12,7 @@ import type { UserId } from "@repo/core/domain/identity/valueObject";
 import type {
   ActiveDocument,
   Document,
+  DocumentRevision,
   SourceLink,
 } from "@repo/core/domain/knowledge/entity";
 import {
@@ -19,8 +24,14 @@ import type {
   DocumentId,
   TopicId,
 } from "@repo/core/domain/knowledge/valueObject";
+import type { MemoId } from "@repo/core/domain/memo/valueObject";
 import { isCodedError } from "@repo/core/lib/error";
 import { readSelfLocator } from "../migrationGate";
+import {
+  currentSourceIds,
+  rebuildSearchEntry,
+  upsertSearchEntry,
+} from "../search/projection";
 import { bindChunks, placeholders } from "./bindChunks";
 
 type DocumentRow = Readonly<{
@@ -47,6 +58,14 @@ type SourceLinkRow = Readonly<{
   created_at: number;
 }>;
 
+/**
+ * How many links one `INSERT` carries.
+ *
+ * Three bound values per row against the 100-parameter ceiling
+ * (CLAUDE.md「Storage limits」), so 33 rows is the largest run that fits.
+ */
+const LINKS_PER_STATEMENT = 33;
+
 function mapDbError<T>(message: string, fn: () => T): T {
   try {
     return fn();
@@ -64,14 +83,38 @@ function mapDbError<T>(message: string, fn: () => T): T {
 }
 
 /**
- * `documents` + `source_links`, read side.
+ * Whether a driver failure is `doc_revs_doc_rev_uq` refusing a duplicate
+ * `(document_id, revision_number)`.
+ *
+ * Matched on the column rather than on the table, so that the revision
+ * id's own primary key — a freshly minted id, and therefore a defect
+ * rather than a race — keeps travelling as a `DatabaseError`.
+ *
+ * Limit: it reads a driver message, which no type holds to a shape. A
+ * SQLite that reworded its constraint failures would file the collision as
+ * a `DatabaseError`; the integration test around `insertRevision` is what
+ * would notice.
+ */
+function isRevisionNumberCollision(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /unique constraint failed/i.test(message) &&
+    message.includes("revision_number")
+  );
+}
+
+/**
+ * `documents` + `document_revisions` + `source_links`, and the search
+ * projection maintained with them.
  *
  * **Limit: every document comes back whole, `body` included.** The port
  * returns `ActiveDocument`, and a document is not a document without its
  * body, so a topic listing that only prints titles still reads and
- * re-validates up to a megabyte per row. Narrowing that would mean a
- * projection type of its own, which the slice that writes documents is
- * better placed to shape.
+ * re-validates up to a megabyte per row. `listByIdsIncludingTrashed` is on
+ * the same terms, which puts the cost on every timeline page that draws a
+ * source trail out of nothing but titles. Narrowing it would mean a
+ * projection type of its own and a port contract to carry it; issue #98
+ * tracks that.
  *
  * The `userId` comes from `_meta.self_locator` and never from a column, as
  * everywhere else in this object.
@@ -154,7 +197,288 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
     return results;
   }
 
+  function readLinkRows(rows: readonly SourceLinkRow[]): SourceLink[] {
+    return rows.map((row) =>
+      SourceLinkEntity.reconstruct({
+        documentId: row.document_id,
+        memoId: row.memo_id,
+        createdAt: new Date(row.created_at),
+      }),
+    );
+  }
+
+  function readSourceLinksByDocuments(
+    documentIds: readonly DocumentId[],
+  ): readonly SourceLink[] {
+    const links: SourceLink[] = [];
+    for (const chunk of bindChunks(documentIds)) {
+      const rows = sql
+        .exec<SourceLinkRow>(
+          `SELECT document_id, memo_id, created_at FROM source_links
+           WHERE document_id IN (${placeholders(chunk.length)})
+           ORDER BY document_id, memo_id`,
+          ...chunk,
+        )
+        .toArray();
+      links.push(...readLinkRows(rows));
+    }
+    return links;
+  }
+
+  function readSourceLinksByMemos(
+    memoIds: readonly MemoId[],
+  ): readonly SourceLink[] {
+    const links: SourceLink[] = [];
+    for (const chunk of bindChunks(memoIds)) {
+      const rows = sql
+        .exec<SourceLinkRow>(
+          `SELECT document_id, memo_id, created_at FROM source_links
+           WHERE memo_id IN (${placeholders(chunk.length)})
+           ORDER BY memo_id, document_id`,
+          ...chunk,
+        )
+        .toArray();
+      links.push(...readLinkRows(rows));
+    }
+    return links;
+  }
+
+  function findActiveDocumentRow(id: string): DocumentRow | null {
+    return (
+      sql
+        .exec<DocumentRow>(
+          `SELECT ${DOCUMENT_COLUMNS} FROM documents WHERE id = ? AND status = 'active'`,
+          id,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  function projectDocument(
+    row: DocumentRow,
+    addedMemoIds: readonly string[],
+  ): void {
+    rebuildSearchEntry(sql, {
+      type: "document",
+      id: row.id,
+      topicId: row.topic_id,
+      title: row.title,
+      body: row.body,
+      timestamp: new Date(row.updated_at),
+      sourceIds: [
+        ...new Set([...currentSourceIds(sql, row.id), ...addedMemoIds]),
+      ],
+    });
+  }
+
+  /**
+   * Remakes the entry of a memo that has just gained a source document.
+   *
+   * Nothing happens for a memo with no entry, which is what
+   * `rebuildSearchEntry` answers `false` for: such a memo is in the trash
+   * or already gone, and writing one would put it back into search results.
+   */
+  function projectMemo(memoId: string, addedDocumentIds: readonly string[]) {
+    const memo = sql
+      .exec<{ body: string; posted_at: number }>(
+        "SELECT body, posted_at FROM memos WHERE id = ? AND status = 'active'",
+        memoId,
+      )
+      .toArray()[0];
+    if (memo === undefined) return;
+    rebuildSearchEntry(sql, {
+      type: "memo",
+      id: memoId,
+      body: memo.body,
+      timestamp: new Date(memo.posted_at),
+      // Carried forward rather than rebuilt: the documents this memo was
+      // already a source of are not this write's business, and passing only
+      // the new one would erase them.
+      sourceIds: [
+        ...new Set([...currentSourceIds(sql, memoId), ...addedDocumentIds]),
+      ],
+    });
+  }
+
   return {
+    /**
+     * The document row and its search entry, in the transaction this runs
+     * inside.
+     *
+     * The entry starts with no `source_ids`: a document being inserted has
+     * no links yet — `source_links.document_id` references this very row —
+     * so they arrive with {@link insertSourceLinks}, in the same
+     * transaction.
+     */
+    insert: (document: ActiveDocument) =>
+      mapDbError("Failed to insert the document", () => {
+        sql.exec(
+          `INSERT INTO documents (
+             id, topic_id, title, body, latest_revision_number,
+             status, trashed_at, purge_after, trashed_with,
+             version, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'active', NULL, NULL, NULL, ?, ?, ?)`,
+          document.id,
+          document.topicId,
+          document.title,
+          document.body,
+          document.latestRevision,
+          document.version,
+          document.createdAt.getTime(),
+          document.updatedAt.getTime(),
+        );
+        upsertSearchEntry(sql, {
+          type: "document",
+          id: document.id,
+          topicId: document.topicId,
+          title: document.title,
+          body: document.body,
+          timestamp: document.updatedAt,
+          sourceIds: [],
+        });
+      }),
+
+    /**
+     * Appends one revision.
+     *
+     * A `(document_id, revision_number)` collision is a `ConflictError` and
+     * not a `DatabaseError`: the pair is what makes the history linear, and
+     * two writers arriving at the same number is a race the caller can see
+     * and retry out of — unlike the memo side, where the same constraint is
+     * only ever reached through a number the aggregate just computed alone.
+     *
+     * It carries `OPTIMISTIC_LOCK_FAILURE` because the number comes from the
+     * version the writer read: losing this constraint and losing the `save`
+     * guard are the same event seen from the caller — a concurrent revision
+     * won — and one code keeps both on one recovery path.
+     */
+    insertRevision: (revision: DocumentRevision) =>
+      mapDbError("Failed to insert the document revision", () => {
+        const actor = revision.actor;
+        try {
+          sql.exec(
+            `INSERT INTO document_revisions (
+               id, document_id, revision_number, title, body,
+               actor_type, actor_connection_id, actor_client_name,
+               change_reason, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            revision.id,
+            revision.documentId,
+            revision.revisionNumber,
+            revision.title,
+            revision.body,
+            actor.kind === "user" ? "user" : "ai_client",
+            actor.kind === "user" ? null : actor.connectionId,
+            actor.kind === "user" ? null : actor.clientName,
+            revision.changeReason,
+            revision.createdAt.getTime(),
+          );
+        } catch (error) {
+          if (!isRevisionNumberCollision(error)) throw error;
+          throw new ConflictError(
+            "OPTIMISTIC_LOCK_FAILURE",
+            "Optimistic lock failure: the document was revised concurrently",
+          );
+        }
+      }),
+
+    /**
+     * Registers the links, then fans the projection out over both sides.
+     *
+     * The composite primary key `(document_id, memo_id)` is what makes a
+     * repeated pair impossible; nothing here de-duplicates, because
+     * `Document.create` already did and a second copy of that rule could
+     * only drift from it.
+     */
+    insertSourceLinks: (links: readonly SourceLink[]) =>
+      mapDbError("Failed to insert the source links", () => {
+        if (links.length === 0) return;
+
+        for (let at = 0; at < links.length; at += LINKS_PER_STATEMENT) {
+          const chunk = links.slice(at, at + LINKS_PER_STATEMENT);
+          const bindings: SqlStorageValue[] = [];
+          for (const link of chunk) {
+            bindings.push(
+              link.documentId,
+              link.memoId,
+              link.createdAt.getTime(),
+            );
+          }
+          sql.exec(
+            `INSERT INTO source_links (document_id, memo_id, created_at)
+             VALUES ${chunk.map(() => "(?, ?, ?)").join(", ")}`,
+            ...bindings,
+          );
+        }
+
+        const memoIdsByDocument = new Map<string, string[]>();
+        const documentIdsByMemo = new Map<string, string[]>();
+        for (const link of links) {
+          const memos = memoIdsByDocument.get(link.documentId) ?? [];
+          memos.push(link.memoId);
+          memoIdsByDocument.set(link.documentId, memos);
+          const documents = documentIdsByMemo.get(link.memoId) ?? [];
+          documents.push(link.documentId);
+          documentIdsByMemo.set(link.memoId, documents);
+        }
+
+        for (const [documentId, memoIds] of memoIdsByDocument) {
+          // A document that is not active carries no entry: it is in the
+          // trash or already gone, and remaking one would put it back into
+          // search results.
+          const row = findActiveDocumentRow(documentId);
+          if (row === null) continue;
+          projectDocument(row, memoIds);
+        }
+        for (const [memoId, documentIds] of documentIdsByMemo) {
+          projectMemo(memoId, documentIds);
+        }
+      }),
+
+    findById: (id: DocumentId): Versioned<ActiveDocument> | null =>
+      mapDbError("Failed to read the document", () => {
+        const row = findActiveDocumentRow(id);
+        return row === null ? null : toActiveDocument(row);
+      }),
+
+    findByIdIncludingTrashed: (id: DocumentId): Versioned<Document> | null =>
+      mapDbError("Failed to read the document", () => {
+        const row = sql
+          .exec<DocumentRow>(
+            `SELECT ${DOCUMENT_COLUMNS} FROM documents WHERE id = ?`,
+            id,
+          )
+          .toArray()[0];
+        if (row === undefined) return null;
+        return {
+          entity: toDocument(row),
+          expectedVersion: row.version as ExpectedVersion<Document>,
+        };
+      }),
+
+    /**
+     * Several documents in any state, in one statement per chunk of ids.
+     * Ids that are not there are simply absent, which is what a
+     * hard-deleted document looks like.
+     */
+    listByIdsIncludingTrashed: (
+      ids: readonly DocumentId[],
+    ): readonly Document[] =>
+      mapDbError("Failed to read the documents", () => {
+        const documents: Document[] = [];
+        for (const chunk of bindChunks(ids)) {
+          const rows = sql
+            .exec<DocumentRow>(
+              `SELECT ${DOCUMENT_COLUMNS} FROM documents
+               WHERE id IN (${placeholders(chunk.length)})`,
+              ...chunk,
+            )
+            .toArray();
+          for (const row of rows) documents.push(toDocument(row));
+        }
+        return documents;
+      }),
+
     listActiveByTopic: (topicId) =>
       mapDbError("Failed to read the documents of the topic", () =>
         readActiveByTopics([topicId]),
@@ -165,6 +489,14 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
         readActiveByTopics(topicIds),
       ),
 
+    /** One document's links, read along the primary key's leading column. */
+    listSourceLinksByDocument: (
+      documentId: DocumentId,
+    ): readonly SourceLink[] =>
+      mapDbError("Failed to read the source links", () =>
+        readSourceLinksByDocuments([documentId]),
+      ),
+
     /**
      * The links of many documents at once, read forwards along the
      * `(document_id, memo_id)` primary key.
@@ -172,28 +504,21 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
     listSourceLinksByDocuments: (
       documentIds: readonly DocumentId[],
     ): readonly SourceLink[] =>
-      mapDbError("Failed to read the source links", () => {
-        const links: SourceLink[] = [];
-        for (const chunk of bindChunks(documentIds)) {
-          const rows = sql
-            .exec<SourceLinkRow>(
-              `SELECT document_id, memo_id, created_at FROM source_links
-               WHERE document_id IN (${placeholders(chunk.length)})
-               ORDER BY document_id, memo_id`,
-              ...chunk,
-            )
-            .toArray();
-          for (const row of rows) {
-            links.push(
-              SourceLinkEntity.reconstruct({
-                documentId: row.document_id,
-                memoId: row.memo_id,
-                createdAt: new Date(row.created_at),
-              }),
-            );
-          }
-        }
-        return links;
-      }),
+      mapDbError("Failed to read the source links", () =>
+        readSourceLinksByDocuments(documentIds),
+      ),
+
+    /** The reverse direction, which rides `source_links_memo_idx`. */
+    listSourceLinksByMemo: (memoId: MemoId): readonly SourceLink[] =>
+      mapDbError("Failed to read the source links", () =>
+        readSourceLinksByMemos([memoId]),
+      ),
+
+    listSourceLinksByMemos: (
+      memoIds: readonly MemoId[],
+    ): readonly SourceLink[] =>
+      mapDbError("Failed to read the source links", () =>
+        readSourceLinksByMemos(memoIds),
+      ),
   };
 }

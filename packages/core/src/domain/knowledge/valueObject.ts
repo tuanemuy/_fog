@@ -4,11 +4,9 @@
  * **Limit: this is the slice's share of
  * `spec/domains/knowledge.md#値オブジェクト`, not the whole of that
  * section** — unlike {@link KnowledgeErrorCode}, which is a roster and
- * carries every code its own section names. `DocumentRevisionId`,
- * `ChangeReason` and `DocumentPatch`, and `RevisionNumber`'s `first()` /
- * `next(n)`, arrive with the revision-writing slice that calls them, the
- * `DocumentPatch` among them carrying the `apply` behaviour that defines a
- * patch.
+ * carries every code its own section names. `DocumentPatch` arrives with
+ * the AI editing slice that calls it, carrying the `apply` behaviour that
+ * defines a patch.
  */
 
 import { codePointLength } from "@repo/core/domain/common/text";
@@ -19,14 +17,17 @@ const TOPIC_NAME_MAX_LENGTH = 100;
 const TOPIC_DESCRIPTION_MAX_LENGTH = 500;
 const DOCUMENT_TITLE_MAX_LENGTH = 200;
 const DOCUMENT_BODY_MAX_LENGTH = 1_000_000;
+const CHANGE_REASON_MAX_LENGTH = 200;
 
 declare const topicIdBrand: unique symbol;
 declare const documentIdBrand: unique symbol;
+declare const documentRevisionIdBrand: unique symbol;
 declare const revisionNumberBrand: unique symbol;
 declare const topicNameBrand: unique symbol;
 declare const topicDescriptionBrand: unique symbol;
 declare const documentTitleBrand: unique symbol;
 declare const documentBodyBrand: unique symbol;
+declare const changeReasonBrand: unique symbol;
 
 // Ids are opaque non-empty strings to the domain; the format (UUIDv7 here)
 // belongs to `IdGenerator`, which keeps the generator swappable.
@@ -60,6 +61,19 @@ export const DocumentId = {
     ) as DocumentId,
 };
 
+export type DocumentRevisionId = string & {
+  readonly [documentRevisionIdBrand]: true;
+};
+
+export const DocumentRevisionId = {
+  create: (raw: string): DocumentRevisionId =>
+    opaqueId(
+      raw,
+      KnowledgeErrorCode.InvalidRevisionId,
+      "document revision",
+    ) as DocumentRevisionId,
+};
+
 /**
  * A document's revision number — 1-based and its own brand.
  *
@@ -81,6 +95,12 @@ export const RevisionNumber = {
     }
     return raw as RevisionNumber;
   },
+
+  /** The number every history starts at. */
+  first: (): RevisionNumber => 1 as RevisionNumber,
+
+  next: (current: RevisionNumber): RevisionNumber =>
+    (current + 1) as RevisionNumber,
 };
 
 /**
@@ -187,6 +207,14 @@ export const DocumentTitle = {
  * The empty string is accepted: a document that has been created and not
  * yet written is a legitimate state. The value is stored verbatim, since
  * leading and trailing whitespace can be part of the markup.
+ *
+ * **Limit: the maximum counts code points, and passing it does not mean the
+ * body can be stored.** The Durable Object's 2 MB row cap is measured in
+ * bytes, so a multi-byte body reaches the platform's limit first — around
+ * 700,000 code points of three-byte text — and surfaces as
+ * `SystemError(DatabaseError)` from the write rather than as a
+ * `BusinessRuleError` from here. Issue #101 tracks restating the maximum in
+ * bytes.
  */
 export type DocumentBody = string & { readonly [documentBodyBrand]: true };
 
@@ -199,5 +227,45 @@ export const DocumentBody = {
       );
     }
     return raw as DocumentBody;
+  },
+};
+
+/**
+ * The one-line "why" every revision carries.
+ *
+ * **Non-empty is the domain's rule and it has no default.** Supplying
+ * 「作成」/「手動編集」when a person left the field blank is the
+ * application layer's (`spec/domains/knowledge.md#ChangeReason`), which is
+ * what keeps the AI path — where the reason is mandatory — from inheriting
+ * a default that would hollow the requirement out.
+ *
+ * Trimmed, single-line and bounded at 200 code points on the same terms as
+ * {@link TopicName}: the value is read as one line beside a revision
+ * number, and one that wrapped would change the height of every row.
+ */
+export type ChangeReason = string & { readonly [changeReasonBrand]: true };
+
+export const ChangeReason = {
+  create: (raw: string): ChangeReason => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      throw new BusinessRuleError(
+        KnowledgeErrorCode.EmptyChangeReason,
+        "Change reason cannot be empty",
+      );
+    }
+    if (/[\r\n]/.test(trimmed)) {
+      throw new BusinessRuleError(
+        KnowledgeErrorCode.ChangeReasonMultiline,
+        "Change reason cannot contain a line break",
+      );
+    }
+    if (codePointLength(trimmed) > CHANGE_REASON_MAX_LENGTH) {
+      throw new BusinessRuleError(
+        KnowledgeErrorCode.ChangeReasonTooLong,
+        `Change reason exceeds maximum length (${CHANGE_REASON_MAX_LENGTH})`,
+      );
+    }
+    return trimmed as ChangeReason;
   },
 };

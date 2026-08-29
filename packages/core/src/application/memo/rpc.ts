@@ -66,6 +66,24 @@ export type RevisionSummaryRowView = Readonly<{
 export type RevisionRowView = RevisionSummaryRowView &
   Readonly<{ body: string }>;
 
+/**
+ * A document one memo is a source of, flattened.
+ *
+ * **Resolved on the object's side rather than by the screen**, because the
+ * distinction it carries can only be made there: a hard-deleted document
+ * has no link left and must not appear at all, while a soft-deleted one
+ * appears as「削除済みのドキュメント」and simply leads nowhere.
+ */
+export type SourceDocumentRowView = Readonly<{
+  documentId: string;
+  title: string;
+  isTrashed: boolean;
+}>;
+
+/** One memo as the timeline draws it: the memo plus its outbound trail. */
+export type TimelineItemRowView = MemoRowView &
+  Readonly<{ sourceDocuments: readonly SourceDocumentRowView[] }>;
+
 export type TimelinePageRpcInput = Readonly<{
   cursor: string | null;
   direction: "older" | "newer";
@@ -74,7 +92,7 @@ export type TimelinePageRpcInput = Readonly<{
 }>;
 
 export type TimelinePageRpcView = Readonly<{
-  items: readonly MemoRowView[];
+  items: readonly TimelineItemRowView[];
   nextCursor: string | null;
 }>;
 
@@ -95,7 +113,7 @@ export type JumpToDateRpcInput = Readonly<{
 }>;
 
 export type TimelineAroundRpcView = Readonly<{
-  items: readonly MemoRowView[];
+  items: readonly TimelineItemRowView[];
   olderCursor: string | null;
   newerCursor: string | null;
 }>;

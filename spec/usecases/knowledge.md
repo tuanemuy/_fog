@@ -319,7 +319,7 @@ presentation ごとの `includeArchived` の指定:
 3. `sourceMemoIds` を重複除去し、非空なら `MemoRepository.listActiveByIds(memoIds)` で検証する。**要求 ID のうち結果に含まれないものが 1 件でもあれば `NotFoundError` で全体を失敗させる**（存在しない / ゴミ箱内 / 他ユーザー所有はいずれも「結果に含まれない」として一律 NotFound。AI にゴミ箱内の存在事実も漏らさない。`listByIdsIncludingTrashed` は本検証に使わない）
 4. `changeReason` が省略・trim 後空なら「作成」を補完する
 5. `Document.create({ id, revisionId, userId, topicId, title, body, actor, changeReason, sourceMemoIds }, now)` で `ActiveDocument`・リビジョン #1・SourceLink 群（重複除去済み）を得る
-6. **作成先トピックを touch する（設計判断: `trashTopic` / `archiveTopic` とのレース排除）**: 同一 UoW 内で、手順 2 で読んだトピックを `TopicRepository.save(topic, expectedVersion)` で保存し `version` をインクリメントする（内容は変更しない）。これによりドキュメント作成が並行する `trashTopic`（`listActiveByTopic` によるセット削除対象の確定）や `updateTopic` のアーカイブ切替と OCC で直列化され、どちらかが `ConflictError` になる。「ソフトデリート済みトピック配下に active ドキュメントが生まれる」レースを構造的に排除する
+6. **作成先トピックを touch する**: 同一 UoW 内で、手順 2 で読んだトピックを `TopicRepository.save(topic, expectedVersion)` で保存し `version` をインクリメントする（内容は変更しない）。「ソフトデリート済みトピック配下に active ドキュメントが生まれる」レースを排除しているのは、UoW コールバックが単一の `transactionSync` であること — 同一トピックへの `createDocument` と `trashTopic` / `updateTopic` は完全に直列化され、後から入った側は先行が進めた `version` の上に積まれるため、どちらも `ConflictError` にはならない（先に作成が入れば `listActiveByTopic` が新ドキュメントを拾い、先に trash が入れば手順 2 の `findById` が `null` を返す）。touch が消費する `version` が効くのは、トランザクション境界をまたいでトピックの OCC トークンを保持する書き手に対してだけである（現行のユースケースにその形は無く、`TopicRepository` を直接呼ぶ経路だけが取れる）
 7. 同一 UoW 内で `DocumentRepository.insert(document)`、`insertRevision(revision)`、`insertSourceLinks(links)`、および同じ `transactionSync` の中での projection 更新（当該ドキュメントのエントリを作り、出典メモのエントリも作り直す）
 8. ドキュメントのビューを返す
 
@@ -330,7 +330,6 @@ presentation ごとの `includeArchived` の指定:
 | 作成先トピックが不存在・ゴミ箱内・他ユーザー所有 | `NotFoundError` |
 | 出典メモ ID に 1 件でも不存在・ゴミ箱内・他ユーザー所有が含まれる | `NotFoundError`（ドキュメントは作成されない） |
 | タイトル・本文・変更理由が値オブジェクトの規則に違反 | `BusinessRuleError`（DocumentTitle / DocumentBody / ChangeReason 系） |
-| 作成先トピックの touch（`save`）が並行する `trashTopic` / `updateTopic` と競合し 0 行更新 | `ConflictError("OPTIMISTIC_LOCK_FAILURE")`（ドキュメントは作成されない。利用者は再試行） |
 
 ## editDocument ★
 

@@ -1,5 +1,6 @@
 import type {
   ActorView,
+  SourceDocumentView,
   TimelineItemView,
 } from "@repo/core/application/memo/view";
 import type { TimelineView } from "@/components/timeline/schema";
@@ -291,4 +292,36 @@ export function timelineNotice(
     default:
       return null;
   }
+}
+
+/**
+ * One step of the memo⇄document trail: whether it leads anywhere, and
+ * what it reads as.
+ *
+ * A soft-deleted target is `"static"` — drawn as a plain element rather
+ * than a disabled link, so the trail still reads while leading nowhere.
+ * A hard-deleted one never reaches either list at all.
+ *
+ * The shape sits here rather than beside the document screens so that both
+ * ends of the trail depend on the timeline and not on each other:
+ * `document/format.ts` shapes the memo end and reads this type from here,
+ * the same direction `DISPLAY_TIME_ZONE` already travels.
+ */
+export type TrailStep = Readonly<{
+  kind: "link" | "static";
+  label: string;
+}>;
+
+/**
+ * A document this memo was used as a source for (S-TL-07).
+ *
+ * The document side spells "no longer reachable" as `isTrashed` where the
+ * memo side spells it `deleted` (`sourceMemoStep`), and reading the wrong
+ * field would turn a dead step back into a live link with nothing to catch
+ * it.
+ */
+export function sourceDocumentStep(document: SourceDocumentView): TrailStep {
+  return document.isTrashed
+    ? { kind: "static", label: "削除済みのドキュメント" }
+    : { kind: "link", label: document.title };
 }

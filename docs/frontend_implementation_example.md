@@ -9,6 +9,7 @@ The `todo` domain used throughout is the template's own sample and has been dele
 - shared shell in the parent route's `component`: `apps/web/app/routes/_app.tsx` + `apps/web/app/components/layout/AppShell`
 - **list ownership in a client island** (`useOptimistic` over the loader-seeded list, plus cursor paging held beside it): `apps/web/app/routes/_app/index.tsx` + `apps/web/app/components/timeline/{TimelineFeed,TimelineBoard}`. The composer lives in the same island because it is drawn outside the list and its submit is a membership change
 - **in-item mutation** (an inline rewrite the leaf survives: a leaf-owned `useOptimistic`, the leaf's own server function, and the leaf's own error UI): `apps/web/app/components/timeline/MemoEntry`
+- **create form that navigates away** (`useActionState` over fields a failure leaves untouched, then `router.invalidate()` and a navigate to the page that was just created): `apps/web/app/components/documentEdit/DocumentEditorBoard`. There is no optimistic list here because the form leaves for another route on success; what it attaches before the save is plain state, since nothing is written until the save
 
 Basic design principles:
 

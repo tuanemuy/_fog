@@ -20,9 +20,17 @@
  * synchronous.
  */
 import type {
+  CreateDocumentRpcInput,
+  CreateDocumentRpcView,
   CreateTopicRpcInput,
+  DocumentRowView,
+  GetDocumentRpcInput,
   GetTopicRpcInput,
   GetTopicRpcView,
+  ListDocumentSourceMemosRpcInput,
+  ListDocumentSourceMemosRpcView,
+  ListDocumentsReferencingMemoRpcInput,
+  ListDocumentsReferencingMemoRpcView,
   ListTopicsRpcInput,
   ListTopicsRpcView,
   TopicRowView,
@@ -45,4 +53,25 @@ export interface KnowledgeGateway {
     userId: string,
     input: GetTopicRpcInput,
   ): Promise<GetTopicRpcView>;
+
+  /**
+   * Writes the document row, its first revision, its source links and the
+   * search entries of both sides — one transaction on the far side.
+   */
+  createDocument(input: CreateDocumentRpcInput): Promise<CreateDocumentRpcView>;
+
+  readDocument(
+    userId: string,
+    input: GetDocumentRpcInput,
+  ): Promise<DocumentRowView>;
+
+  readDocumentSourceMemos(
+    userId: string,
+    input: ListDocumentSourceMemosRpcInput,
+  ): Promise<ListDocumentSourceMemosRpcView>;
+
+  readDocumentsReferencingMemo(
+    userId: string,
+    input: ListDocumentsReferencingMemoRpcInput,
+  ): Promise<ListDocumentsReferencingMemoRpcView>;
 }

@@ -1,10 +1,13 @@
 import { Version } from "@repo/core/domain/common/version";
 import { RehydrationError } from "@repo/core/domain/error";
+import type { Actor } from "@repo/core/domain/identity/valueObject";
 import { UserId } from "@repo/core/domain/identity/valueObject";
 import { MemoId } from "@repo/core/domain/memo/valueObject";
 import {
+  ChangeReason,
   DocumentBody,
   DocumentId,
+  DocumentRevisionId,
   DocumentTitle,
   RevisionNumber,
   TopicDescription,
@@ -79,6 +82,30 @@ export type TrashedDocument = DocumentBase &
 export type Document = ActiveDocument | TrashedDocument;
 
 /**
+ * An immutable snapshot of a document — who, when, why, and the whole text
+ * as it stood.
+ *
+ * It has no `version` and no `updatedAt` because nothing ever rewrites it:
+ * a revision is only ever appended, and the history is deleted only when
+ * the document itself is hard-deleted.
+ *
+ * **There is no public factory.** Revisions are minted inside
+ * {@link Document}'s own transitions, which is what keeps
+ * `revisionNumber` in step with `document.latestRevision` (invariant 3) —
+ * a caller able to build one independently could number it anything.
+ */
+export type DocumentRevision = Readonly<{
+  id: DocumentRevisionId;
+  documentId: DocumentId;
+  revisionNumber: RevisionNumber;
+  title: DocumentTitle;
+  body: DocumentBody;
+  actor: Actor;
+  changeReason: ChangeReason;
+  createdAt: Date;
+}>;
+
+/**
  * A document's reference to a source memo. Identity is
  * `(documentId, memoId)`; the link points at the memo and never at one of
  * its revisions.
@@ -87,6 +114,13 @@ export type SourceLink = Readonly<{
   documentId: DocumentId;
   memoId: MemoId;
   createdAt: Date;
+}>;
+
+/** What {@link Document.create} produces: the row, its history, its links. */
+export type CreatedDocument = Readonly<{
+  document: ActiveDocument;
+  revision: DocumentRevision;
+  sourceLinks: readonly SourceLink[];
 }>;
 
 function create(
@@ -152,11 +186,15 @@ function changeDescription<T extends LiveTopic>(
  * Two callers need it and neither is a business change: an update that
  * asked for the state the topic is already in still writes
  * (TC-updateTopic-007 / 008), and creating a document touches its topic so
- * that the write serialises against a concurrent archive or trash through
- * OCC (`spec/usecases/knowledge.md#createDocument`). It is here rather than
- * in the adapter because "what the next version is" is the aggregate's to
- * say — a repository computing `expectedVersion + 1` itself would disagree
- * with an entity that two transitions had already advanced twice.
+ * that a topic which gained a document is a topic that was updated. A
+ * creation racing an archive or a trash is excluded by the unit of work
+ * being one `transactionSync`, not by this — the `version` spent here
+ * bites only a writer holding the topic's OCC token across a transaction
+ * boundary (`spec/usecases/knowledge.md#createDocument`). It is here rather
+ * than in the adapter because "what the next version is" is the
+ * aggregate's to say — a repository computing `expectedVersion + 1` itself
+ * would disagree with an entity that two transitions had already advanced
+ * twice.
  */
 function touch<T extends LiveTopic>(topic: T, now: Date): T {
   return {
@@ -290,14 +328,86 @@ export const Topic = {
   },
 };
 
+type CreateDocumentParams = Readonly<{
+  id: string;
+  revisionId: string;
+  userId: UserId;
+  topicId: TopicId;
+  title: string;
+  body: string;
+  actor: Actor;
+  changeReason: string;
+  sourceMemoIds: readonly MemoId[];
+}>;
+
+/**
+ * A brand-new document, its first revision and its source links.
+ *
+ * **Neither the topic nor the memos are checked to exist here.** That is
+ * the usecase's, inside the same unit of work as the write
+ * (`spec/domains/knowledge.md#Document`): the domain has no repository to
+ * ask, and a check made here would be a second, weaker copy of one made
+ * there.
+ *
+ * `sourceMemoIds` may be empty — a document written from nothing is a
+ * legitimate one (S-DT-04) — and repeats collapse, because
+ * `(documentId, memoId)` is the link's identity and the same memo cited
+ * twice is one citation. The first occurrence's position is kept, so the
+ * order the caller asked for survives.
+ */
+function createDocument(
+  params: CreateDocumentParams,
+  now: Date,
+): CreatedDocument {
+  const id = DocumentId.create(params.id);
+  const title = DocumentTitle.create(params.title);
+  const body = DocumentBody.create(params.body);
+  const revisionNumber = RevisionNumber.first();
+
+  const document: ActiveDocument = {
+    id,
+    userId: params.userId,
+    topicId: params.topicId,
+    title,
+    body,
+    latestRevision: revisionNumber,
+    version: Version.initial(),
+    createdAt: now,
+    updatedAt: now,
+    status: "active",
+  };
+
+  const revision: DocumentRevision = {
+    id: DocumentRevisionId.create(params.revisionId),
+    documentId: id,
+    revisionNumber,
+    title,
+    body,
+    actor: params.actor,
+    changeReason: ChangeReason.create(params.changeReason),
+    createdAt: now,
+  };
+
+  const sourceLinks = [...new Set(params.sourceMemoIds)].map((memoId) => ({
+    documentId: id,
+    memoId,
+    createdAt: now,
+  }));
+
+  return { document, revision, sourceLinks };
+}
+
 /**
  * The document aggregate, as far as this slice needs it.
  *
- * **Limit: reads only.** `create` / `edit` / `rollback` / the trash
- * transitions arrive with the slices that own them; what is here is the
- * shape the topic screens read documents back in.
+ * **Limit: creation and reads.** `edit` / `rollback` / the trash
+ * transitions (`softDelete` / `restore` / `moveToTopic`) arrive with the
+ * slices that own them, and `DocumentRevision` gains no factory of its own
+ * when they do — every one of them mints its revision from inside here.
  */
 export const Document = {
+  create: createDocument,
+
   reconstruct: (input: ReconstructDocumentInput): Document => {
     try {
       const base = {

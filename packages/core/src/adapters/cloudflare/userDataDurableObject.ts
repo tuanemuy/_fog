@@ -17,9 +17,18 @@ import type {
   UserSettingsView,
 } from "@repo/core/application/identity/rpc";
 import type {
+  CreateDocumentRpcInput,
+  CreateDocumentRpcView,
   CreateTopicRpcInput,
+  DocumentRowView,
+  GetDocumentRpcInput,
   GetTopicRpcInput,
   GetTopicRpcView,
+  ActorRpcInput as KnowledgeActorRpcInput,
+  ListDocumentSourceMemosRpcInput,
+  ListDocumentSourceMemosRpcView,
+  ListDocumentsReferencingMemoRpcInput,
+  ListDocumentsReferencingMemoRpcView,
   ListTopicsRpcInput,
   ListTopicsRpcView,
   TopicRowView,
@@ -44,6 +53,7 @@ import type {
   ShowMemoInTimelineRpcInput,
   ShowMemoInTimelineRpcView,
   TimelineAroundRpcView,
+  TimelineItemRowView,
   TimelinePageRpcInput,
   TimelinePageRpcView,
 } from "@repo/core/application/memo/rpc";
@@ -57,12 +67,14 @@ import type { CredentialLocator } from "@repo/core/domain/identity/ports/credent
 import type { CredentialKind } from "@repo/core/domain/identity/ports/credentialMappingRepository";
 import {
   Actor,
+  AiClientConnectionId,
+  ClientName,
   CredentialId,
   UserId,
 } from "@repo/core/domain/identity/valueObject";
 import type { LiveTopic } from "@repo/core/domain/knowledge/entity";
-import { Topic } from "@repo/core/domain/knowledge/entity";
-import { TopicId } from "@repo/core/domain/knowledge/valueObject";
+import { Document, Topic } from "@repo/core/domain/knowledge/entity";
+import { DocumentId, TopicId } from "@repo/core/domain/knowledge/valueObject";
 import type { ActiveMemo, MemoRevision } from "@repo/core/domain/memo/entity";
 import { Memo } from "@repo/core/domain/memo/entity";
 import type { TimelineAround } from "@repo/core/domain/memo/ports/memoRepository";
@@ -76,12 +88,18 @@ import {
   type StateWorkerEnv,
 } from "./durableObjectBase";
 import {
+  type KnowledgeReadContext,
+  readDocument,
+  readDocumentSourceMemos,
+  readDocumentsReferencingMemo,
+  readSourceDocumentsByMemo,
   readTopicDetail,
   readTopicList,
-  topicNotFound,
+  toDocumentRowView,
   toTopicRowView,
 } from "./knowledgeReads";
 import { isInitialized } from "./migrationGate";
+import { memoNotFound, topicNotFound } from "./notFound";
 import { canonicalPayloadDigest } from "./payloadDigest";
 import { USER_DATA_MIGRATION_PLAN } from "./schema/userData";
 import { assertTimelineLimit } from "./stores/memoRepository";
@@ -500,25 +518,33 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     });
   }
 
-  /** One page of the timeline, read from a cursor position in one direction. */
+  /**
+   * One page of the timeline, read from a cursor position in one
+   * direction.
+   *
+   * The「→ ドキュメントX」affordances are resolved **inside the same
+   * transaction**, in two reads for the whole page rather than one per
+   * memo, so a page and its trails cannot disagree about a document that
+   * was deleted between them.
+   */
   async readTimelinePage(
     query: TimelinePageRpcInput,
   ): Promise<RpcEnvelope<TimelinePageRpcView>> {
     return this.envelope(async () => {
       const cursor =
         query.cursor === null ? null : TimelineCursor.create(query.cursor);
-      const page = await this.runUnitOfWork((ctx) =>
-        ctx.memoRepository.findTimelinePage({
+      return await this.runUnitOfWork((ctx): TimelinePageRpcView => {
+        const page = ctx.memoRepository.findTimelinePage({
           cursor,
           direction: query.direction,
           limit: query.limit,
           keyword: query.keyword,
-        }),
-      );
-      return {
-        items: page.items.map(toMemoRowView),
-        nextCursor: page.nextCursor,
-      } satisfies TimelinePageRpcView;
+        });
+        return {
+          items: toTimelineItemRowViews(ctx, page.items),
+          nextCursor: page.nextCursor,
+        };
+      });
     });
   }
 
@@ -528,13 +554,15 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
   ): Promise<RpcEnvelope<TimelineAroundRpcView>> {
     return this.envelope(async () => {
       const date = toInstant(input.dateMs);
-      const around = await this.runUnitOfWork((ctx) =>
-        ctx.memoRepository.findTimelineAround(
-          { kind: "date", date },
-          { limit: input.limit, keyword: input.keyword },
+      return await this.runUnitOfWork((ctx) =>
+        toAroundView(
+          ctx,
+          ctx.memoRepository.findTimelineAround(
+            { kind: "date", date },
+            { limit: input.limit, keyword: input.keyword },
+          ),
         ),
       );
-      return toAroundView(around);
     });
   }
 
@@ -558,47 +586,40 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
       // method would let a malformed request pass whenever the memo
       // happens not to be there.
       assertTimelineLimit(input.limit);
-      const result = await this.runUnitOfWork((ctx) => {
-        const found = ctx.memoRepository.findByIdIncludingTrashed(memoId);
-        if (found === null) return { targetState: "notFound" } as const;
-        if (found.entity.status === "trashed") {
-          return { targetState: "trashed" } as const;
-        }
-        return {
-          targetState: "found",
-          around: ctx.memoRepository.findTimelineAround(
-            { kind: "memo", memoId },
-            { limit: input.limit, keyword: null },
-          ),
-        } as const;
-      });
-
-      if (result.targetState !== "found") {
-        return {
-          targetState: result.targetState,
+      return await this.runUnitOfWork((ctx): ShowMemoInTimelineRpcView => {
+        const absent = {
           targetMemoId: memoId,
           items: [],
           olderCursor: null,
           newerCursor: null,
-        } satisfies ShowMemoInTimelineRpcView;
-      }
-      return {
-        targetState: "found",
-        targetMemoId: memoId,
-        ...toAroundView(result.around),
-      } satisfies ShowMemoInTimelineRpcView;
+        } as const;
+        const found = ctx.memoRepository.findByIdIncludingTrashed(memoId);
+        if (found === null) return { targetState: "notFound", ...absent };
+        if (found.entity.status === "trashed") {
+          return { targetState: "trashed", ...absent };
+        }
+        return {
+          targetState: "found",
+          targetMemoId: memoId,
+          ...toAroundView(
+            ctx,
+            ctx.memoRepository.findTimelineAround(
+              { kind: "memo", memoId },
+              { limit: input.limit, keyword: null },
+            ),
+          ),
+        };
+      });
     });
   }
 
   /**
    * Creates a topic: one row, in one `transactionSync`.
    *
-   * The domain transition happens here rather than in the usecase, on the
-   * shape `postMemo` follows: the request container holds no unit of work,
-   * because the transaction scope is this object. So the value objects are
-   * rebuilt at this entry — the second validation point — the aggregate is
-   * created, and the usecase on the far side orchestrates the round trip
-   * and projects the result.
+   * The domain transition happens here for the same reason `postMemo`'s
+   * does — the request container holds no unit of work — and the value
+   * objects are rebuilt at this entry, which is the second validation
+   * point.
    *
    * **No search entry is written, and none exists to write.** A topic has
    * no index entry at all: the topic name a search result shows is joined
@@ -714,6 +735,139 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     });
   }
 
+  /**
+   * Creates a document: the row, its first revision, its source links and
+   * the search entries of both sides, in one `transactionSync`.
+   *
+   * The domain transition happens here for the same reason `postMemo`'s
+   * does — the request container holds no unit of work — and the value
+   * objects are rebuilt at this entry, which is the second validation
+   * point.
+   *
+   * **The topic is touched, but what excludes the race is the
+   * serialisation, not that touch.** The unit of work is one
+   * `transactionSync`, so this creation and a concurrent `trashTopic`
+   * (which decides its set-deletion members from `listActiveByTopic`) or
+   * archive toggle on the same topic run one after the other, and
+   * whichever goes second stacks onto the `version` the first advanced:
+   * creation first and the trash picks the new document up, trash first
+   * and the `findById` above answers `null`. Neither side conflicts. The
+   * `version` the touch spends bites a writer that holds the topic's OCC
+   * token across a transaction boundary, a shape only a direct
+   * `TopicRepository` call can take
+   * (`spec/usecases/knowledge.md#createDocument`).
+   *
+   * **A cited memo that is absent, in the trash or somebody else's is one
+   * answer**, and a single one of them fails the whole creation:
+   * `listActiveByIds` returns the usable ones and anything missing from
+   * that result is `NotFoundError`, so no half-cited document is ever
+   * written and the AI surface never learns a trashed memo exists.
+   *
+   * **No event is emitted, and none exists to emit.** The knowledge domain
+   * defines no event type — `document_revisions` already holds the business
+   * history, and the search index is written right here.
+   */
+  async createDocument(
+    input: CreateDocumentRpcInput,
+  ): Promise<RpcEnvelope<CreateDocumentRpcView>> {
+    return this.envelope(async () => {
+      const now = this.config.clock.now();
+      const userId = UserId.create(input.userId);
+      const topicId = TopicId.create(input.topicId);
+      const actor = toDocumentActor(input.actor, userId);
+      const sourceMemoIds = [
+        ...new Set(input.sourceMemoIds.map((id) => MemoId.create(id))),
+      ];
+
+      return await this.runUnitOfWork((ctx): CreateDocumentRpcView => {
+        const topic = ctx.topicRepository.findById(topicId);
+        if (topic === null) throw topicNotFound();
+
+        if (sourceMemoIds.length > 0) {
+          const usable = new Set(
+            ctx.memoRepository
+              .listActiveByIds(sourceMemoIds)
+              .map((memo) => memo.entity.id),
+          );
+          if (sourceMemoIds.some((id) => !usable.has(id))) throw memoNotFound();
+        }
+
+        const created = Document.create(
+          {
+            id: input.documentId,
+            revisionId: input.revisionId,
+            userId,
+            topicId,
+            title: input.title,
+            body: input.body,
+            actor,
+            changeReason: input.changeReason,
+            sourceMemoIds,
+          },
+          now,
+        );
+
+        ctx.topicRepository.save(
+          Topic.touch(topic.entity, now),
+          topic.expectedVersion,
+        );
+        ctx.documentRepository.insert(created.document);
+        ctx.documentRepository.insertRevision(created.revision);
+        ctx.documentRepository.insertSourceLinks(created.sourceLinks);
+
+        return {
+          ...toDocumentRowView(created.document),
+          sourceMemoIds: created.sourceLinks.map((link) => link.memoId),
+        };
+      });
+    });
+  }
+
+  /**
+   * One document in full.
+   *
+   * `findById` returns active documents only, so one in the trash reads as
+   * absent — which is what keeps the AI surface's `get` from seeing it.
+   */
+  async readDocument(
+    input: GetDocumentRpcInput,
+  ): Promise<RpcEnvelope<DocumentRowView>> {
+    return this.envelope(async () => {
+      const documentId = DocumentId.create(input.documentId);
+      return await this.runUnitOfWork((ctx) => readDocument(ctx, documentId));
+    });
+  }
+
+  /**
+   * The memos one document was written from.
+   *
+   * Read **including the trashed ones** on both sides, which is what lets
+   * the screen say「削除済みのメモ」rather than silently dropping the
+   * trail. That read is why this entry is never wired to an AI surface.
+   */
+  async readDocumentSourceMemos(
+    input: ListDocumentSourceMemosRpcInput,
+  ): Promise<RpcEnvelope<ListDocumentSourceMemosRpcView>> {
+    return this.envelope(async () => {
+      const documentId = DocumentId.create(input.documentId);
+      return await this.runUnitOfWork((ctx) =>
+        readDocumentSourceMemos(ctx, documentId),
+      );
+    });
+  }
+
+  /** The same trail from the memo's side, on the same terms. */
+  async readDocumentsReferencingMemo(
+    input: ListDocumentsReferencingMemoRpcInput,
+  ): Promise<RpcEnvelope<ListDocumentsReferencingMemoRpcView>> {
+    return this.envelope(async () => {
+      const memoId = MemoId.create(input.memoId);
+      return await this.runUnitOfWork((ctx) =>
+        readDocumentsReferencingMemo(ctx, memoId),
+      );
+    });
+  }
+
   private recordedPayloadDigest(operationId: string): string | null {
     return (
       this.ctx.storage.sql
@@ -734,14 +888,23 @@ function toActor(input: ActorRpcInput, userId: UserId): Actor {
 }
 
 /**
- * The one answer for "absent", "in the trash" and "somebody else's".
+ * Rebuilds the author a document revision records — either kind.
  *
- * Written once so the three cannot drift into three messages, which is
- * what would let a caller tell them apart — the trash is invisible from
- * the AI surface and another user's memo must not be knowable at all.
+ * **Wider than {@link toActor}, and that is the difference between the two
+ * entries.** Posting and editing a memo through this object is a person's
+ * act by contract; creating a document is published to the AI surface as
+ * well, so its revision has to be able to name a client.
  */
-function memoNotFound(): NotFoundError {
-  return new NotFoundError("MEMO_NOT_FOUND", "The memo was not found");
+function toDocumentActor(input: KnowledgeActorRpcInput, userId: UserId): Actor {
+  if (input.kind === "user") return Actor.user(userId);
+  if (input.kind !== "aiClient") {
+    throw new ValidationError("INVALID_RPC_INPUT", "Unknown actor kind");
+  }
+  return Actor.aiClient(
+    userId,
+    AiClientConnectionId.create(input.connectionId),
+    ClientName.create(input.clientName),
+  );
 }
 
 function toActorRpcView(actor: Actor): ActorRpcView {
@@ -794,9 +957,33 @@ function toInstant(dateMs: number): Date {
   return at;
 }
 
-function toAroundView(around: TimelineAround): TimelineAroundRpcView {
+/**
+ * One page of memos with the documents each is a source of.
+ *
+ * Two reads for the whole page whatever its length — the reverse lookup
+ * and the documents behind it — which is what keeps a hundred-row timeline
+ * from costing a hundred queries.
+ */
+function toTimelineItemRowViews(
+  ctx: KnowledgeReadContext,
+  memos: readonly ActiveMemo[],
+): TimelineItemRowView[] {
+  const byMemo = readSourceDocumentsByMemo(
+    ctx,
+    memos.map((memo) => memo.id),
+  );
+  return memos.map((memo) => ({
+    ...toMemoRowView(memo),
+    sourceDocuments: byMemo.get(memo.id) ?? [],
+  }));
+}
+
+function toAroundView(
+  ctx: KnowledgeReadContext,
+  around: TimelineAround,
+): TimelineAroundRpcView {
   return {
-    items: around.items.map(toMemoRowView),
+    items: toTimelineItemRowViews(ctx, around.items),
     olderCursor: around.olderCursor,
     newerCursor: around.newerCursor,
   };

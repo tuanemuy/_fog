@@ -366,7 +366,7 @@ save: (user, expectedVersion) => {
 Key points:
 
 - **the token, not the entity, supplies the expected version.** `expectedVersion as number` is the only place the brand is stripped; the in-memory entity has already been bumped by the domain transition, so re-deriving `entity.version - 1` would be the bug the token exists to prevent
-- a 0-row update → `ConflictError("OPTIMISTIC_LOCK_FAILURE")`, which travels to the transport boundary unswallowed — there is no retry at any level in between. Single-row tables have no `id`, so `version` alone conditions them (`spec/database/index.md` is the authority on the per-table form)
+- a 0-row update → `ConflictError("OPTIMISTIC_LOCK_FAILURE")`, which travels to the transport boundary unswallowed — there is no retry at any level in between. Single-row tables have no `id`, so `version` alone conditions them (`spec/database/index.md` is the authority on the per-table form). **Only a writer that holds its token across a transaction boundary can match 0 rows**: a path that reads and writes inside one `run` never can, because the unit of work is a single transaction
 - the conflict message must carry no identifiers: `conflict` is one of the kinds `redactForClient` passes through verbatim
 - driver exceptions are converted to `SystemError(DatabaseError)` at the adapter boundary (`mapDbError`); application code never sees a provider-native error
 - rehydration re-validates the stored id with `IdGenerator.validate` and turns an invariant violation into `SystemError(DataIntegrityError)`
@@ -378,9 +378,10 @@ Key points:
 
 1. `run` wraps `ctx.storage.transactionSync`, so the business write, any FTS5 projection and the rows appended by `enqueueJob` / `enqueueEvent` land in one transaction and a rollback unwinds all of them together
 2. the callback is synchronous by type, which is what makes that true — one `await` inside would break the transaction's atomicity
-3. `enqueueEvent` mints the `EventId` from the `IdGenerator` port and writes one `outbox_events` row per draft, in its own statement (batching would have to stay under the 100 bind-parameter ceiling)
-4. both registration points raise a re-arm flag, which `takeRearmRequest()` hands to the caller **after** `run` has returned; `setAlarm()` is asynchronous and cannot be issued from inside `transactionSync`
-5. when `transactionSync` throws, the flag is cleared again — the rows rolled back, so nothing should be woken for them
+3. one transaction per unit of work means operations inside a DO are fully serialized, so a usecase that reads and writes inside one `run` never conflicts with a concurrent one — OCC bites only a writer that holds its `version` token across a transaction boundary
+4. `enqueueEvent` mints the `EventId` from the `IdGenerator` port and writes one `outbox_events` row per draft, in its own statement (batching would have to stay under the 100 bind-parameter ceiling)
+5. both registration points raise a re-arm flag, which `takeRearmRequest()` hands to the caller **after** `run` has returned; `setAlarm()` is asynchronous and cannot be issued from inside `transactionSync`
+6. when `transactionSync` throws, the flag is cleared again — the rows rolled back, so nothing should be woken for them
 
 There is no second provider. The transitional D1 one went with the `users` table's last caller, so `UnitOfWorkProvider` — synchronous, `async`-rejecting — is now the only unit-of-work contract in the repository. What remains of the D1 adapter is the driver-error classification, the schema its integration tests pin, and `pendingBatch.ts`, which no longer has a caller.
 

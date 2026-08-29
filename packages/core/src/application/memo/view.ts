@@ -4,6 +4,7 @@ import type {
   MemoRowView,
   RevisionRowView,
   RevisionSummaryRowView,
+  TimelineItemRowView,
 } from "./rpc";
 
 /**
@@ -54,15 +55,14 @@ export function toMemoView(row: MemoRowView): MemoView {
 /**
  * Projects one timeline row.
  *
- * **Limit: `sourceDocuments` is always empty today.** Resolving it means
- * the reverse lookup from memos to the documents they are sources of, and
- * the knowledge side that owns both the link table and that port is a
- * separate slice. The field is in the shape from the start so that the
- * screen's "→ document" affordance is written against the contract it
- * will keep, rather than being added to every projection later.
+ * `sourceDocuments` is resolved on the far side, inside the same
+ * transaction as the memos but by two further reads for the whole page, so
+ * all three timeline entries — `getTimeline`, `jumpToDate`,
+ * `showMemoInTimeline` — carry it without each arranging the reverse lookup
+ * for itself.
  */
-export function toTimelineItemView(row: MemoRowView): TimelineItemView {
-  return { ...toMemoView(row), sourceDocuments: [] };
+export function toTimelineItemView(row: TimelineItemRowView): TimelineItemView {
+  return { ...toMemoView(row), sourceDocuments: row.sourceDocuments };
 }
 
 /**

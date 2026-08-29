@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { UserId } from "../../identity/valueObject";
+import type { Actor } from "../../identity/valueObject";
+import {
+  Actor as ActorFactory,
+  AiClientConnectionId,
+  ClientName,
+  UserId,
+} from "../../identity/valueObject";
+import type { MemoId } from "../../memo/valueObject";
+import { MemoId as MemoIdFactory } from "../../memo/valueObject";
 import type { ArchivedTopic } from "../entity";
-import { Topic } from "../entity";
+import { Document, Topic } from "../entity";
+import { TopicId } from "../valueObject";
 
 const USER = UserId.create("user-1");
 const CREATED = new Date("2026-08-01T00:00:00.000Z");
@@ -165,5 +174,107 @@ describe("Topic.reconstruct", () => {
     ["a trashed row missing them", { ...row, status: "trashed" }],
   ])("refuses %s", (_label, input) => {
     expect(() => Topic.reconstruct(input)).toThrow();
+  });
+});
+
+const AI = ActorFactory.aiClient(
+  USER,
+  AiClientConnectionId.create("conn-1"),
+  ClientName.create("Claude"),
+);
+
+function createDocument(
+  overrides: Partial<{
+    title: string;
+    body: string;
+    changeReason: string;
+    sourceMemoIds: readonly MemoId[];
+    actor: Actor;
+  }> = {},
+) {
+  return Document.create(
+    {
+      id: "doc-1",
+      revisionId: "rev-1",
+      userId: USER,
+      topicId: TopicId.create("topic-1"),
+      title: overrides.title ?? "サイト構成の方針",
+      body: overrides.body ?? "本文",
+      actor: overrides.actor ?? ActorFactory.user(USER),
+      changeReason: overrides.changeReason ?? "初稿",
+      sourceMemoIds: overrides.sourceMemoIds ?? [],
+    },
+    CREATED,
+  );
+}
+
+describe("Document.create", () => {
+  // TC-createDocument-001.
+  it("starts active at version 0 with revision #1 holding the whole text", () => {
+    const { document, revision } = createDocument();
+
+    expect(document.status).toBe("active");
+    expect(document.version).toBe(0);
+    expect(document.latestRevision).toBe(1);
+    expect(document.topicId).toBe("topic-1");
+    expect(document.createdAt).toBe(CREATED);
+    expect(document.updatedAt).toBe(CREATED);
+
+    expect(revision.id).toBe("rev-1");
+    expect(revision.documentId).toBe(document.id);
+    expect(revision.revisionNumber).toBe(1);
+    expect(revision.title).toBe(document.title);
+    expect(revision.body).toBe(document.body);
+    expect(revision.changeReason).toBe("初稿");
+    expect(revision.createdAt).toBe(CREATED);
+  });
+
+  it("records who wrote it, person or client", () => {
+    expect(createDocument().revision.actor).toEqual({
+      kind: "user",
+      userId: USER,
+    });
+    // TC-createDocument-024: the AI path writes the same shapes, and the
+    // only thing that differs is the author the revision names.
+    expect(createDocument({ actor: AI }).revision.actor.kind).toBe("aiClient");
+  });
+
+  // TC-createDocument-002: a document written from nothing is legitimate.
+  it("makes no link when nothing was cited", () => {
+    expect(createDocument().sourceLinks).toEqual([]);
+  });
+
+  // TC-createDocument-005: `(documentId, memoId)` is the link's identity,
+  // so the same memo cited twice is one citation — and the order asked for
+  // survives.
+  it("collapses a repeated citation and keeps the first position", () => {
+    const links = createDocument({
+      sourceMemoIds: [
+        MemoIdFactory.create("memo-2"),
+        MemoIdFactory.create("memo-1"),
+        MemoIdFactory.create("memo-2"),
+      ],
+    }).sourceLinks;
+
+    expect(links.map((link) => link.memoId)).toEqual(["memo-2", "memo-1"]);
+    expect(links.every((link) => link.documentId === "doc-1")).toBe(true);
+    expect(links.every((link) => link.createdAt === CREATED)).toBe(true);
+  });
+
+  it("trims the title and keeps the body verbatim", () => {
+    const { document } = createDocument({
+      title: "  方針  ",
+      body: "  書きかけ  ",
+    });
+    expect(document.title).toBe("方針");
+    expect(document.body).toBe("  書きかけ  ");
+  });
+
+  it.each([
+    ["an empty title", { title: "" }],
+    ["an over-long body", { body: "あ".repeat(1_000_001) }],
+    ["an empty change reason", { changeReason: "  " }],
+  ])("refuses %s", (_label, overrides) => {
+    expect(() => createDocument(overrides)).toThrow();
   });
 });

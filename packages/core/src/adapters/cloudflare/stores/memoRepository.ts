@@ -341,7 +341,7 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     if (memo.status !== "active") {
       throw new SystemError(
         SystemErrorCode.DataIntegrityError,
-        "A timeline read returned a memo that is not active",
+        "A read restricted to active memos returned one that is not",
       );
     }
     return memo;
@@ -626,6 +626,38 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
             )
             .toArray();
           for (const row of rows) memos.push(toMemo(row));
+        }
+        return memos;
+      }),
+
+    /**
+     * The active memos among a list of ids, with their OCC tokens.
+     *
+     * `status = 'active'` is spelled as a literal, as everywhere else in
+     * this module, and it carries the whole of the read's contract: an id
+     * that is absent, trashed or another user's leaves the result the same
+     * way, so the caller cannot tell the three apart. One statement per
+     * chunk of ids, on the 100-bind-parameter ceiling.
+     */
+    listActiveByIds: (
+      ids: readonly MemoId[],
+    ): readonly Versioned<ActiveMemo>[] =>
+      mapDbError("Failed to read the memos", () => {
+        const memos: Versioned<ActiveMemo>[] = [];
+        for (const chunk of bindChunks(ids)) {
+          const rows = sql
+            .exec<MemoRow>(
+              `SELECT ${MEMO_COLUMNS} FROM memos
+               WHERE status = 'active' AND id IN (${placeholders(chunk.length)})`,
+              ...chunk,
+            )
+            .toArray();
+          for (const row of rows) {
+            memos.push({
+              entity: toActiveMemo(row),
+              expectedVersion: row.version as ExpectedVersion<ActiveMemo>,
+            });
+          }
         }
         return memos;
       }),

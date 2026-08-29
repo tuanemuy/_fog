@@ -169,84 +169,85 @@ describe("MemoRepository.findById", () => {
   });
 });
 
+function insertMemoRow(
+  storage: DurableObjectStorage,
+  id: string,
+  status: "active" | "trashed" = "active",
+  version = 0,
+): void {
+  const at = NOW.getTime();
+  storage.sql.exec(
+    `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
+     VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+    id,
+    `本文 ${id}`,
+    at,
+    status,
+    status === "trashed" ? at : null,
+    status === "trashed" ? at + 86_400_000 : null,
+    version,
+    at,
+  );
+}
+
+/**
+ * A `SqlStorage` that records the statements issued through it.
+ *
+ * **This is how the bulk reads are held to being bulk.** What has to hold
+ * is that the number of statements grows with the number of *distinct*
+ * ids over the bind ceiling and with nothing else, and no assertion
+ * about the returned memos can see that: one `IN (…)` per chunk, one per
+ * id and one per repetition all answer with the same memos.
+ */
+function countingSql(sql: SqlStorage): {
+  sql: SqlStorage;
+  statements: string[];
+} {
+  const statements: string[] = [];
+  const proxy = {
+    exec: <T extends Record<string, SqlStorageValue>>(
+      query: string,
+      ...bindings: SqlStorageValue[]
+    ) => {
+      statements.push(query);
+      return sql.exec<T>(query, ...bindings);
+    },
+  } as unknown as SqlStorage;
+  return { sql: proxy, statements };
+}
+
+const against = (statements: readonly string[], table: string): number =>
+  statements.filter((statement) => statement.includes(`FROM ${table}`)).length;
+
+/**
+ * The repository over a counting `SqlStorage`, outside a unit of work —
+ * these reads take no transaction, and the seam would hide the
+ * statements behind the DO's own storage handle.
+ */
+async function withCountedReads(
+  fn: (fixture: {
+    repository: MemoRepository;
+    storage: DurableObjectStorage;
+    statements: string[];
+  }) => void | Promise<void>,
+): Promise<void> {
+  const stub = await initialiseUserData(nextUserId());
+  await runInDurableObject(stub, async (_instance, state) => {
+    const counting = countingSql(state.storage.sql);
+    await fn({
+      repository: createMemoRepository(counting.sql),
+      storage: state.storage,
+      statements: counting.statements,
+    });
+  });
+}
+
 /**
  * The bulk read behind「削除済みのメモ」— the display side of a source
  * link, where a trashed memo keeps its place and a hard-deleted one has
  * none (ADR-003).
  */
 describe("MemoRepository.listByIdsIncludingTrashed", () => {
-  function insertMemoRow(
-    storage: DurableObjectStorage,
-    id: string,
-    status: "active" | "trashed" = "active",
-  ): void {
-    const at = NOW.getTime();
-    storage.sql.exec(
-      `INSERT INTO memos (id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at)
-       VALUES (?, ?, 1, ?, ?, ?, ?, 0, ?)`,
-      id,
-      `本文 ${id}`,
-      at,
-      status,
-      status === "trashed" ? at : null,
-      status === "trashed" ? at + 86_400_000 : null,
-      at,
-    );
-  }
-
-  /**
-   * A `SqlStorage` that records the statements issued through it.
-   *
-   * **This is how the bulk read is held to being bulk.** What has to hold
-   * is that the number of statements grows with the number of *distinct*
-   * ids over the bind ceiling and with nothing else, and no assertion
-   * about the returned memos can see that: one `IN (…)` per chunk, one per
-   * id and one per repetition all answer with the same memos.
-   */
-  function countingSql(sql: SqlStorage): {
-    sql: SqlStorage;
-    statements: string[];
-  } {
-    const statements: string[] = [];
-    const proxy = {
-      exec: <T extends Record<string, SqlStorageValue>>(
-        query: string,
-        ...bindings: SqlStorageValue[]
-      ) => {
-        statements.push(query);
-        return sql.exec<T>(query, ...bindings);
-      },
-    } as unknown as SqlStorage;
-    return { sql: proxy, statements };
-  }
-
-  const against = (statements: readonly string[], table: string): number =>
-    statements.filter((statement) => statement.includes(`FROM ${table}`))
-      .length;
-
-  /**
-   * The repository over a counting `SqlStorage`, outside a unit of work —
-   * these reads take no transaction, and the seam would hide the
-   * statements behind the DO's own storage handle.
-   */
-  async function withCountedReads(
-    fn: (fixture: {
-      repository: MemoRepository;
-      storage: DurableObjectStorage;
-      statements: string[];
-    }) => void | Promise<void>,
-  ): Promise<void> {
-    const stub = await initialiseUserData(nextUserId());
-    await runInDurableObject(stub, async (_instance, state) => {
-      const counting = countingSql(state.storage.sql);
-      await fn({
-        repository: createMemoRepository(counting.sql),
-        storage: state.storage,
-        statements: counting.statements,
-      });
-    });
-  }
-
   it("returns both the active and the trashed memos it was asked for", async () => {
     await withMemo(async (seam, storage) => {
       insertMemoRow(storage, "memo-2", "trashed");
@@ -342,6 +343,76 @@ describe("MemoRepository.listByIdsIncludingTrashed", () => {
 
       expect(repository.listByIdsIncludingTrashed([])).toEqual([]);
       expect(against(statements, "memos")).toBe(0);
+    });
+  });
+});
+
+/**
+ * The bulk read behind a document's citations, where absent, trashed and
+ * somebody else's all leave the same hole and `createDocument` refuses the
+ * whole write over it.
+ */
+describe("MemoRepository.listActiveByIds", () => {
+  // The OCC token is half of what `spec/domains/memo.md` asks this read to
+  // return, and its only caller compares the ids it asked for against the
+  // ones that came back, without ever opening the token — so this is the
+  // only place a token taken off the wrong column would be seen.
+  it("answers the active memos with each row's own version", async () => {
+    await withMemo(async (seam, storage) => {
+      insertMemoRow(storage, "memo-edited", "active", 7);
+      insertMemoRow(storage, "memo-trashed", "trashed", 4);
+
+      const memos = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listActiveByIds([
+          MEMO_ID,
+          MemoId.create("memo-edited"),
+          MemoId.create("memo-trashed"),
+          MemoId.create("memo-absent"),
+        ]),
+      );
+
+      expect(
+        memos.map((memo) => [memo.entity.id, memo.expectedVersion]).sort(),
+      ).toEqual([
+        [MEMO_ID, 0],
+        ["memo-edited", 7],
+      ]);
+    });
+  });
+
+  it("answers once for an id asked for twice", async () => {
+    await withMemo(async (seam) => {
+      const memos = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listActiveByIds([MEMO_ID, MEMO_ID]),
+      );
+
+      expect(memos.map((memo) => memo.entity.id)).toEqual([MEMO_ID]);
+    });
+  });
+
+  // CLAUDE.md「Storage limits」: 100 bind parameters per statement. The
+  // port sets no ceiling of its own — `SOURCE_MEMO_IDS_MAX` is the web
+  // form's rule and not this one — so a longer list is chunked rather than
+  // refused, and the two dropped ids must be dropped across the split.
+  it("reads past the 100-parameter ceiling in one statement per chunk", async () => {
+    await withCountedReads(async ({ repository, storage, statements }) => {
+      const cited = Array.from({ length: 101 }, (_, index) =>
+        MemoId.create(`memo-cited-${String(index).padStart(3, "0")}`),
+      );
+      for (const id of cited) insertMemoRow(storage, id);
+      insertMemoRow(storage, "memo-cited-trashed", "trashed");
+      statements.length = 0;
+
+      const memos = repository.listActiveByIds([
+        ...cited,
+        MemoId.create("memo-cited-trashed"),
+        MemoId.create("memo-cited-absent"),
+      ]);
+
+      expect(memos.map((memo) => memo.entity.id).sort()).toEqual(
+        [...cited].sort(),
+      );
+      expect(against(statements, "memos")).toBe(2);
     });
   });
 });

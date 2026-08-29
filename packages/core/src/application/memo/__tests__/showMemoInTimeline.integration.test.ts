@@ -9,6 +9,7 @@ import { showMemoInTimeline } from "../showMemoInTimeline";
 import {
   capture,
   inUserDataStorage,
+  seedSourceDocuments,
   seedTimeline,
   trashMemo,
   withAccount,
@@ -49,6 +50,29 @@ describe("showMemoInTimeline (integration)", () => {
     expect(idsOf(result)).toEqual([ids[3], target, ids[5]]);
     expect(result.olderCursor).not.toBeNull();
     expect(result.newerCursor).not.toBeNull();
+    expect(result.items[0]?.sourceDocuments).toEqual([]);
+  });
+
+  // The arrival from a document's source list is the screen most likely to
+  // show the trail back, so this entry resolving it is its own property and
+  // not something the `getTimeline` case above can stand in for.
+  it("carries the source trail on the page around the target (TC-showMemoInTimeline-006)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(3));
+    const target = required(ids[1]);
+    const { documentIds } = await seedSourceDocuments(container, userId, [
+      { title: "会議のまとめ", sourceMemoIds: [target] },
+    ]);
+
+    const result = await showMemoInTimeline({
+      container,
+      input: { userId, memoId: target, limit: 3 },
+    });
+
+    expect(idsOf(result)).toEqual(ids);
+    expect(result.items[1]?.sourceDocuments).toEqual([
+      { documentId: documentIds[0], title: "会議のまとめ", isTrashed: false },
+    ]);
     expect(result.items[0]?.sourceDocuments).toEqual([]);
   });
 

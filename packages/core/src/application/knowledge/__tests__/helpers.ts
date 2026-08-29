@@ -41,9 +41,10 @@ const AT = new Date("2026-07-10T09:00:00.000Z");
 /**
  * Writes a document row directly.
  *
- * **There is no write path to go through.** Creating a document belongs to
- * a later slice, and this slice reads `documents` without ever writing to
- * it — so every non-empty case here is built by hand.
+ * The write path insists on a live topic and on every cited memo being
+ * there, and it decides the id and the timestamps itself; the read suites
+ * want a document in a chosen state, so they place one rather than arrange
+ * for it.
  */
 export async function seedDocument(
   userId: string,
@@ -201,5 +202,141 @@ export async function countRowsOf(
 export async function hideTable(userId: string, table: string): Promise<void> {
   await inUserDataStorage(userId, (storage) => {
     storage.sql.exec(`ALTER TABLE ${table} RENAME TO ${table}_hidden`);
+  });
+}
+
+/**
+ * What the search index answers for a term, resolved back through the
+ * content table by rowid.
+ *
+ * The projection is the one write nothing else can see: a document written
+ * without its entry raises no exception and simply never appears in a
+ * result, so the assertions around creation ask what a search finds rather
+ * than which statements were issued.
+ */
+export async function searchHits(
+  userId: string,
+  term: string,
+): Promise<string[]> {
+  return inUserDataStorage(userId, (storage) =>
+    storage.sql
+      .exec<{ id: string }>(
+        `SELECT e.id AS id FROM search_fts f
+         JOIN search_entries e ON e.rowid = f.rowid
+         WHERE search_fts MATCH ?
+         ORDER BY e.id`,
+        `"${term.replace(/"/g, '""')}"`,
+      )
+      .toArray()
+      .map((row) => row.id),
+  );
+}
+
+/** The ids one search entry names as its counterparts, sorted. */
+export async function sourceIdsOf(
+  userId: string,
+  id: string,
+): Promise<string[]> {
+  return inUserDataStorage(userId, (storage) => {
+    const row = storage.sql
+      .exec<{ source_ids: string }>(
+        "SELECT source_ids FROM search_entries WHERE id = ?",
+        id,
+      )
+      .toArray()[0];
+    return row === undefined
+      ? []
+      : (JSON.parse(row.source_ids) as string[]).sort();
+  });
+}
+
+export type DocumentRow = Readonly<{
+  id: string;
+  topic_id: string;
+  title: string;
+  body: string;
+  latest_revision_number: number;
+  status: string;
+  version: number;
+}>;
+
+export async function documentRowOf(
+  userId: string,
+  documentId: string,
+): Promise<DocumentRow | undefined> {
+  return inUserDataStorage(
+    userId,
+    (storage) =>
+      storage.sql
+        .exec<DocumentRow>(
+          `SELECT id, topic_id, title, body, latest_revision_number, status, version
+           FROM documents WHERE id = ?`,
+          documentId,
+        )
+        .toArray()[0],
+  );
+}
+
+export type RevisionRow = Readonly<{
+  revision_number: number;
+  title: string;
+  body: string;
+  actor_type: string;
+  actor_client_name: string | null;
+  change_reason: string;
+}>;
+
+export async function revisionRowsOf(
+  userId: string,
+  documentId: string,
+): Promise<RevisionRow[]> {
+  return inUserDataStorage(userId, (storage) =>
+    storage.sql
+      .exec<RevisionRow>(
+        `SELECT revision_number, title, body, actor_type, actor_client_name, change_reason
+         FROM document_revisions WHERE document_id = ? ORDER BY revision_number`,
+        documentId,
+      )
+      .toArray(),
+  );
+}
+
+export async function sourceMemoIdsOf(
+  userId: string,
+  documentId: string,
+): Promise<string[]> {
+  return inUserDataStorage(userId, (storage) =>
+    storage.sql
+      .exec<{ memo_id: string }>(
+        "SELECT memo_id FROM source_links WHERE document_id = ? ORDER BY memo_id",
+        documentId,
+      )
+      .toArray()
+      .map((row) => row.memo_id),
+  );
+}
+
+/** Removes a document row outright — what a hard delete leaves behind. */
+export async function hardDeleteDocument(
+  userId: string,
+  documentId: string,
+): Promise<void> {
+  await inUserDataStorage(userId, (storage) => {
+    storage.sql.exec("DELETE FROM documents WHERE id = ?", documentId);
+  });
+}
+
+/** Moves a memo to the trash by writing the columns directly. */
+export async function trashMemo(userId: string, memoId: string): Promise<void> {
+  const now = Date.now();
+  await inUserDataStorage(userId, (storage) => {
+    storage.sql.exec(
+      `UPDATE memos
+       SET status = 'trashed', trashed_at = ?, purge_after = ?, version = version + 1
+       WHERE id = ?`,
+      now,
+      now + 30 * 86_400_000,
+      memoId,
+    );
   });
 }

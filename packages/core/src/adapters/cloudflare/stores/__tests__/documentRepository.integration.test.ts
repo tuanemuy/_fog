@@ -1,11 +1,19 @@
 import { runInDurableObject } from "cloudflare:test";
-import { isSystemError } from "@repo/core/application/errors";
+import { isConflictError, isSystemError } from "@repo/core/application/errors";
+import { Actor, UserId } from "@repo/core/domain/identity/valueObject";
+import { Document as DocumentEntity } from "@repo/core/domain/knowledge/entity";
 import type { DocumentRepository } from "@repo/core/domain/knowledge/ports/documentRepository";
-import { DocumentId, TopicId } from "@repo/core/domain/knowledge/valueObject";
+import {
+  DocumentId,
+  DocumentRevisionId,
+  TopicId,
+} from "@repo/core/domain/knowledge/valueObject";
+import { Memo as MemoEntity } from "@repo/core/domain/memo/entity";
 import { MemoId } from "@repo/core/domain/memo/valueObject";
 import { describe, expect, it } from "vitest";
 import { initialiseUserData, nextUserId } from "../../__tests__/helpers";
 import { createDocumentRepository } from "../documentRepository";
+import { createMemoRepository } from "../memoRepository";
 
 const NOW = new Date("2026-07-10T09:00:00.000Z");
 
@@ -60,8 +68,9 @@ async function withUserData(
 /**
  * Writes a document row directly.
  *
- * **There is no write path to go through.** Creating a document belongs to
- * a later slice; what these suites need is the stored state, as a fixture.
+ * The write path insists on a live topic and on every cited memo being
+ * there; these suites want the stored state alone, so they place it rather
+ * than arrange for it.
  */
 function insertDocument(
   storage: DurableObjectStorage,
@@ -389,6 +398,385 @@ describe("the bulk reads resolve from their declared index", () => {
       expect(plan).toContain("SEARCH");
       expect(plan).not.toContain("SCAN");
       expect(plan).not.toContain("TEMP B-TREE");
+    });
+  });
+});
+
+const USER = UserId.create("user-1");
+
+function newDocument(
+  overrides: Partial<{
+    id: string;
+    revisionId: string;
+    topicId: string;
+    title: string;
+    body: string;
+    sourceMemoIds: readonly string[];
+  }> = {},
+) {
+  return DocumentEntity.create(
+    {
+      id: overrides.id ?? "doc-1",
+      revisionId: overrides.revisionId ?? "rev-1",
+      userId: USER,
+      topicId: TopicId.create(overrides.topicId ?? "topic-1"),
+      title: overrides.title ?? "サイト構成の方針",
+      body: overrides.body ?? "トップは制作の姿勢を見せる",
+      actor: Actor.user(USER),
+      changeReason: "初稿",
+      sourceMemoIds: (overrides.sourceMemoIds ?? []).map((id) =>
+        MemoId.create(id),
+      ),
+    },
+    NOW,
+  );
+}
+
+/** Writes a memo the way the memo repository does — row **and** entry. */
+function seedIndexedMemo(storage: DurableObjectStorage, id: string): void {
+  createMemoRepository(storage.sql).insert(
+    MemoEntity.create(
+      { id, userId: USER, body: `本文 ${id}`, actor: Actor.user(USER) },
+      NOW,
+    ).memo,
+  );
+}
+
+/**
+ * What the index answers for a term, resolved back through the content
+ * table by rowid — the only way a mis-written projection shows up, since
+ * neither a type nor an exception catches one.
+ */
+function hits(storage: DurableObjectStorage, term: string): string[] {
+  return storage.sql
+    .exec<{ id: string }>(
+      `SELECT e.id AS id FROM search_fts f
+       JOIN search_entries e ON e.rowid = f.rowid
+       WHERE search_fts MATCH ?
+       ORDER BY e.id`,
+      `"${term.replace(/"/g, '""')}"`,
+    )
+    .toArray()
+    .map((row) => row.id);
+}
+
+function sourceIdsOf(storage: DurableObjectStorage, id: string): string[] {
+  const row = storage.sql
+    .exec<{ source_ids: string }>(
+      "SELECT source_ids FROM search_entries WHERE id = ?",
+      id,
+    )
+    .toArray()[0];
+  return row === undefined ? [] : JSON.parse(row.source_ids);
+}
+
+describe("DocumentRepository.insert", () => {
+  it("writes the row at version 0 with its first revision number", async () => {
+    await withUserData(({ repository }) => {
+      const { document } = newDocument();
+      repository.insert(document);
+
+      const found = repository.findById(DocumentId.create("doc-1"));
+      expect(found?.entity.title).toBe("サイト構成の方針");
+      expect(found?.entity.body).toBe("トップは制作の姿勢を見せる");
+      expect(found?.entity.latestRevision).toBe(1);
+      expect(found?.expectedVersion).toBe(0);
+    });
+  });
+
+  // AC-7. Written in the same transaction as the row, so a document that
+  // exists is a document that can be found — the failure mode this guards
+  // is silent: no exception, just an index that never matches.
+  it("makes the document findable by a word of its body and title", async () => {
+    await withUserData(({ storage, repository }) => {
+      repository.insert(newDocument().document);
+
+      expect(hits(storage, "トップは制作の姿勢を見せる")).toEqual(["doc-1"]);
+      expect(hits(storage, "サイト構成の方針")).toEqual(["doc-1"]);
+      expect(hits(storage, "存在しない語")).toEqual([]);
+    });
+  });
+});
+
+describe("DocumentRepository.insertRevision", () => {
+  it("stores the whole snapshot with its author and its reason", async () => {
+    await withUserData(({ storage, repository }) => {
+      const { document, revision } = newDocument();
+      repository.insert(document);
+      repository.insertRevision(revision);
+
+      const row = storage.sql
+        .exec<{
+          id: string;
+          revision_number: number;
+          title: string;
+          body: string;
+          actor_type: string;
+          change_reason: string;
+        }>(
+          "SELECT id, revision_number, title, body, actor_type, change_reason FROM document_revisions WHERE document_id = 'doc-1'",
+        )
+        .toArray();
+      expect(row).toEqual([
+        {
+          id: "rev-1",
+          revision_number: 1,
+          title: "サイト構成の方針",
+          body: "トップは制作の姿勢を見せる",
+          actor_type: "user",
+          change_reason: "初稿",
+        },
+      ]);
+    });
+  });
+
+  // `(document_id, revision_number)` is what makes history linear, and two
+  // writers arriving at the same number is a race the caller can retry out
+  // of — unlike the revision id's own key, which is freshly minted.
+  it("translates a repeated revision number into ConflictError(OPTIMISTIC_LOCK_FAILURE)", async () => {
+    await withUserData(({ repository }) => {
+      const first = newDocument();
+      repository.insert(first.document);
+      repository.insertRevision(first.revision);
+
+      let raised: unknown = null;
+      try {
+        repository.insertRevision({
+          ...first.revision,
+          id: DocumentRevisionId.create("rev-2"),
+        });
+      } catch (error) {
+        raised = error;
+      }
+      expect(isConflictError(raised)).toBe(true);
+      if (!isConflictError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("OPTIMISTIC_LOCK_FAILURE");
+    });
+  });
+});
+
+describe("DocumentRepository.insertSourceLinks", () => {
+  // AC-7 / TC-createDocument-001: both sides of the link are re-projected
+  // in the transaction that writes it.
+  it("puts the memo ids on the document's entry and the document id on each memo's", async () => {
+    await withUserData(({ storage, repository }) => {
+      seedIndexedMemo(storage, "memo-1");
+      seedIndexedMemo(storage, "memo-2");
+      const { document, sourceLinks } = newDocument({
+        sourceMemoIds: ["memo-1", "memo-2"],
+      });
+      repository.insert(document);
+      repository.insertSourceLinks(sourceLinks);
+
+      expect(sourceIdsOf(storage, "doc-1").sort()).toEqual([
+        "memo-1",
+        "memo-2",
+      ]);
+      expect(sourceIdsOf(storage, "memo-1")).toEqual(["doc-1"]);
+      expect(sourceIdsOf(storage, "memo-2")).toEqual(["doc-1"]);
+    });
+  });
+
+  // The memo's entry is remade, not replaced: a memo already cited by
+  // another document keeps that citation.
+  it("keeps the documents a memo was already a source of", async () => {
+    await withUserData(({ storage, repository }) => {
+      seedIndexedMemo(storage, "memo-1");
+      const first = newDocument({
+        id: "doc-1",
+        revisionId: "rev-1",
+        sourceMemoIds: ["memo-1"],
+      });
+      repository.insert(first.document);
+      repository.insertSourceLinks(first.sourceLinks);
+
+      const second = newDocument({
+        id: "doc-2",
+        revisionId: "rev-2",
+        sourceMemoIds: ["memo-1"],
+      });
+      repository.insert(second.document);
+      repository.insertSourceLinks(second.sourceLinks);
+
+      expect(sourceIdsOf(storage, "memo-1").sort()).toEqual(["doc-1", "doc-2"]);
+    });
+  });
+
+  // The document keeps its own terms after the fan-out remade its entry.
+  it("leaves the document findable by its body afterwards", async () => {
+    await withUserData(({ storage, repository }) => {
+      seedIndexedMemo(storage, "memo-1");
+      const { document, sourceLinks } = newDocument({
+        sourceMemoIds: ["memo-1"],
+      });
+      repository.insert(document);
+      repository.insertSourceLinks(sourceLinks);
+
+      expect(hits(storage, "トップは制作の姿勢を見せる")).toEqual(["doc-1"]);
+    });
+  });
+
+  it("writes nothing and asks nothing for an empty list", async () => {
+    await withUserData(({ repository, statements }) => {
+      statements.length = 0;
+      repository.insertSourceLinks([]);
+      expect(statements).toEqual([]);
+    });
+  });
+
+  // CLAUDE.md「Storage limits」: three bound values per row against the
+  // 100-parameter ceiling, so 33 rows is the largest run that fits.
+  it("splits past the bind ceiling and still writes every link", async () => {
+    await withUserData(({ storage, repository }) => {
+      const memoIds = Array.from({ length: 70 }, (_, index) => `memo-${index}`);
+      for (const memoId of memoIds) seedIndexedMemo(storage, memoId);
+      const { document, sourceLinks } = newDocument({
+        sourceMemoIds: memoIds,
+      });
+      repository.insert(document);
+      repository.insertSourceLinks(sourceLinks);
+
+      expect(
+        repository.listSourceLinksByDocument(DocumentId.create("doc-1")),
+      ).toHaveLength(70);
+      expect(sourceIdsOf(storage, "doc-1")).toHaveLength(70);
+    });
+  });
+
+  it("translates a driver failure into SystemError(DatabaseError)", async () => {
+    await withUserData(({ storage, repository }) => {
+      const { document, sourceLinks } = newDocument({
+        sourceMemoIds: ["memo-1"],
+      });
+      seedIndexedMemo(storage, "memo-1");
+      repository.insert(document);
+      storage.sql.exec(
+        "ALTER TABLE source_links RENAME TO source_links_hidden",
+      );
+
+      let raised: unknown = null;
+      try {
+        repository.insertSourceLinks(sourceLinks);
+      } catch (error) {
+        raised = error;
+      }
+      expect(isSystemError(raised)).toBe(true);
+      if (!isSystemError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("DATABASE_ERROR");
+    });
+  });
+});
+
+describe("DocumentRepository single-document reads", () => {
+  it("answers null from findById for a document in the trash", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, {
+        id: "doc-1",
+        topicId: "topic-1",
+        status: "trashed",
+      });
+      expect(repository.findById(DocumentId.create("doc-1"))).toBeNull();
+      expect(
+        repository.findByIdIncludingTrashed(DocumentId.create("doc-1"))?.entity
+          .status,
+      ).toBe("trashed");
+    });
+  });
+
+  it("answers null for an id that is not there", async () => {
+    await withUserData(({ repository }) => {
+      expect(repository.findById(DocumentId.create("doc-gone"))).toBeNull();
+      expect(
+        repository.findByIdIncludingTrashed(DocumentId.create("doc-gone")),
+      ).toBeNull();
+    });
+  });
+});
+
+describe("DocumentRepository.listByIdsIncludingTrashed", () => {
+  it("returns both states and drops the ids that are not there", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      insertDocument(storage, {
+        id: "doc-2",
+        topicId: "topic-1",
+        status: "trashed",
+      });
+
+      const documents = repository.listByIdsIncludingTrashed([
+        DocumentId.create("doc-1"),
+        DocumentId.create("doc-2"),
+        DocumentId.create("doc-gone"),
+      ]);
+      expect(
+        documents.map((document) => [document.id, document.status]).sort(),
+      ).toEqual([
+        ["doc-1", "active"],
+        ["doc-2", "trashed"],
+      ]);
+    });
+  });
+
+  it("reads many ids in one statement and splits past the ceiling", async () => {
+    await withUserData(({ storage, repository, statements }) => {
+      const ids = Array.from({ length: 120 }, (_, index) => `doc-${index}`);
+      for (const id of ids) insertDocument(storage, { id, topicId: "topic-1" });
+      statements.length = 0;
+
+      expect(
+        repository.listByIdsIncludingTrashed(
+          ids.map((id) => DocumentId.create(id)),
+        ),
+      ).toHaveLength(120);
+      expect(against(statements, "documents")).toBe(2);
+    });
+  });
+});
+
+describe("DocumentRepository memo-side link reads", () => {
+  it("reads one memo's inbound links", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      insertDocument(storage, { id: "doc-2", topicId: "topic-1" });
+      insertMemo(storage, "memo-1");
+      insertMemo(storage, "memo-2");
+      insertSourceLink(storage, "doc-1", "memo-1");
+      insertSourceLink(storage, "doc-2", "memo-1");
+      insertSourceLink(storage, "doc-1", "memo-2");
+
+      expect(
+        repository
+          .listSourceLinksByMemo(MemoId.create("memo-1"))
+          .map((link) => link.documentId),
+      ).toEqual(["doc-1", "doc-2"]);
+    });
+  });
+
+  // PAGE-timeline-009: a page of memos costs one statement, not one each.
+  it("reads a whole page of memos in one statement", async () => {
+    await withUserData(({ storage, repository, statements }) => {
+      const memoIds = Array.from({ length: 10 }, (_, index) => `memo-${index}`);
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      for (const memoId of memoIds) {
+        insertMemo(storage, memoId);
+        insertSourceLink(storage, "doc-1", memoId);
+      }
+      statements.length = 0;
+
+      expect(
+        repository.listSourceLinksByMemos(
+          memoIds.map((memoId) => MemoId.create(memoId)),
+        ),
+      ).toHaveLength(10);
+      expect(against(statements, "source_links")).toBe(1);
+    });
+  });
+
+  it("issues no statement at all for an empty list of memos", async () => {
+    await withUserData(({ repository, statements }) => {
+      statements.length = 0;
+      expect(repository.listSourceLinksByMemos([])).toEqual([]);
+      expect(against(statements, "source_links")).toBe(0);
     });
   });
 });

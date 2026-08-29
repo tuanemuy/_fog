@@ -1,3 +1,4 @@
+import type { SourceDocumentView } from "@repo/core/application/memo/view";
 import { describe, expect, it } from "vitest";
 import {
   conflictActorLabel,
@@ -5,6 +6,7 @@ import {
   dayLabel,
   endOfDay,
   relativeDayLabel,
+  sourceDocumentStep,
   timeLabel,
 } from "../format";
 
@@ -100,5 +102,35 @@ describe("endOfDay", () => {
     expect(dayKey(at)).toBe("2026-07-22");
     expect(dayKey(new Date(at.getTime() - window + 1))).toBe("2026-07-22");
     expect(dayKey(new Date(at.getTime() - window))).toBe("2026-07-21");
+  });
+});
+
+function sourceDocument(
+  overrides: Partial<SourceDocumentView> = {},
+): SourceDocumentView {
+  return {
+    documentId: "01890000-0000-7000-8000-000000000001",
+    title: "サイト構成の方針",
+    isTrashed: false,
+    ...overrides,
+  };
+}
+
+describe("sourceDocumentStep", () => {
+  it("leads to the document, reading as its title", () => {
+    expect(sourceDocumentStep(sourceDocument({ title: "設計メモ" }))).toEqual({
+      kind: "link",
+      label: "設計メモ",
+    });
+  });
+
+  // The document side spells the same answer `isTrashed`; reading the
+  // memo side's `deleted` here would leave every trashed document live.
+  it("leads nowhere once the document is trashed, and drops its title", () => {
+    expect(
+      sourceDocumentStep(
+        sourceDocument({ title: "設計メモ", isTrashed: true }),
+      ),
+    ).toEqual({ kind: "static", label: "削除済みのドキュメント" });
   });
 });

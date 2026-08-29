@@ -360,10 +360,16 @@ export function DocumentEditorBoard({
           // A document body is a block of text, so Enter is a newline here
           // and the chord is what saves — the same rule the composer, the
           // memo editor and the topic description follow.
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
+          if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) {
+            return;
           }
+          event.preventDefault();
+          // The save button's `disabled` does not reach this path:
+          // `requestSubmit()` names no submitter, so nothing consults it, and
+          // `useActionState` queues a second dispatch instead of dropping it —
+          // a chord pressed twice would create the document twice.
+          if (saving) return;
+          event.currentTarget.form?.requestSubmit();
         }}
         placeholder="本文を書く…"
         aria-label="本文（Ctrl+Enter / ⌘+Enter で保存）"

@@ -55,12 +55,10 @@ function toActorRpcInput(actor: Actor): ActorRpcInput {
  * **The only thing decided on this side is the change reason.** Blank
  * means「作成」— a revision with no "why" is not a thing the domain has —
  * and the substitution happens whoever asked, human UI and AI client
- * alike (`spec/usecases/knowledge.md#createDocument`). Keeping it in the
- * application layer rather than in `ChangeReason` is what leaves
- * `editDocumentByAi` free to demand a reason. Everything
- * else is checked once, on the far side: the topic and every cited memo
- * have to exist and be out of the trash, and a single failure fails the
- * whole thing rather than leaving a document half-cited.
+ * alike (`spec/usecases/knowledge.md#createDocument`). Everything else is
+ * checked once, on the far side: the topic and every cited memo have to
+ * exist and be out of the trash, and a single failure fails the whole
+ * thing rather than leaving a document half-cited.
  *
  * **Nothing is emitted.** The knowledge domain defines no event type —
  * the revision table already holds the business history, and the search

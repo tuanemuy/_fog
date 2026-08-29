@@ -616,12 +616,10 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
   /**
    * Creates a topic: one row, in one `transactionSync`.
    *
-   * The domain transition happens here rather than in the usecase, on the
-   * shape `postMemo` follows: the request container holds no unit of work,
-   * because the transaction scope is this object. So the value objects are
-   * rebuilt at this entry — the second validation point — the aggregate is
-   * created, and the usecase on the far side orchestrates the round trip
-   * and projects the result.
+   * The domain transition happens here for the same reason `postMemo`'s
+   * does — the request container holds no unit of work — and the value
+   * objects are rebuilt at this entry, which is the second validation
+   * point.
    *
    * **No search entry is written, and none exists to write.** A topic has
    * no index entry at all: the topic name a search result shows is joined
@@ -741,10 +739,10 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
    * Creates a document: the row, its first revision, its source links and
    * the search entries of both sides, in one `transactionSync`.
    *
-   * The domain transition happens here rather than in the usecase, on the
-   * shape `postMemo` and `createTopic` follow: the request container holds
-   * no unit of work, because the transaction scope is this object. So the
-   * value objects are rebuilt at this entry — the second validation point.
+   * The domain transition happens here for the same reason `postMemo`'s
+   * does — the request container holds no unit of work — and the value
+   * objects are rebuilt at this entry, which is the second validation
+   * point.
    *
    * **The topic is touched, but what excludes the race is the
    * serialisation, not that touch.** The unit of work is one

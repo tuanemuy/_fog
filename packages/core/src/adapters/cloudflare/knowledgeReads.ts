@@ -12,7 +12,6 @@ import type {
   TopicRowView,
 } from "@repo/core/application/knowledge/rpc";
 import type { SourceDocumentRowView } from "@repo/core/application/memo/rpc";
-import { snippetOf } from "@repo/core/domain/common/text";
 import type { Versioned } from "@repo/core/domain/common/transactionalRepository";
 import type {
   ActiveDocument,
@@ -25,6 +24,7 @@ import type {
 } from "@repo/core/domain/knowledge/valueObject";
 import type { Memo } from "@repo/core/domain/memo/entity";
 import type { MemoId } from "@repo/core/domain/memo/valueObject";
+import { snippetOf } from "@repo/core/lib/text";
 import { documentNotFound, memoNotFound, topicNotFound } from "./notFound";
 
 /**

@@ -199,31 +199,41 @@ describe("createDocument", () => {
   });
 
   // TC-createDocument-003 / 004. The default lives in the usecase, not in
-  // `ChangeReason`, so the AI path — where a reason is mandatory — cannot
-  // inherit it.
-  it.each([
-    ["omitted", {}],
-    ["whitespace only", { changeReason: "   " }],
-  ])("records「作成」when the reason is %s", async (_label, reason) => {
-    const { container, userId, topicId } = await withTopic();
+  // `ChangeReason`, and it is substituted whoever asked — the AI row is
+  // there because `spec/usecases/knowledge.md#createDocument` calls the
+  // substitution 人間 UI / AI 共通, and only `editDocumentByAi` demands one.
+  it.each<
+    [string, (userId: string) => Actor, { changeReason?: string }, string]
+  >([
+    ["omitted", userActor, {}, "user"],
+    ["whitespace only", userActor, { changeReason: "   " }, "user"],
+    ["omitted by an AI client", aiActor, {}, "ai_client"],
+  ])(
+    "records「作成」when the reason is %s",
+    async (_label, actorOf, reason, actorType) => {
+      const { container, userId, topicId } = await withTopic();
 
-    const created = await createDocument({
-      container,
-      input: {
-        userId,
-        actor: userActor(userId),
-        topicId,
-        title: "覚書",
-        body: BODY,
-        sourceMemoIds: [],
-        ...reason,
-      },
-    });
+      const created = await createDocument({
+        container,
+        input: {
+          userId,
+          actor: actorOf(userId),
+          topicId,
+          title: "覚書",
+          body: BODY,
+          sourceMemoIds: [],
+          ...reason,
+        },
+      });
 
-    expect((await revisionRowsOf(userId, created.id))[0]?.change_reason).toBe(
-      "作成",
-    );
-  });
+      expect(await revisionRowsOf(userId, created.id)).toEqual([
+        expect.objectContaining({
+          actor_type: actorType,
+          change_reason: "作成",
+        }),
+      ]);
+    },
+  );
 
   // TC-createDocument-005.
   it("collapses a memo cited twice into one link", async () => {

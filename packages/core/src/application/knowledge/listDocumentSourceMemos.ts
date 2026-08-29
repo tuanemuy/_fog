@@ -26,8 +26,10 @@ export type ListDocumentSourceMemosOutput = {
  * nothing, and one whose every source has since been erased — and neither
  * is an error.
  *
- * The memos are read in one query whatever their number, so the cost does
- * not grow with the length of the list.
+ * The memos are read in bulk rather than one at a time: the whole list
+ * costs `2 + ⌈distinct memo ids / 100⌉` statements — the divisor is
+ * SQLite's bind-parameter ceiling, which the store chunks against — so the
+ * number of queries does not grow with the length of the list.
  */
 export async function listDocumentSourceMemos({
   container,

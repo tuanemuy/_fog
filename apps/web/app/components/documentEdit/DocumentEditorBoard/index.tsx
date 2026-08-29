@@ -1,6 +1,6 @@
 "use client";
 
-import { snippetOf } from "@repo/core/domain/common/text";
+import { snippetOf } from "@repo/core/lib/text";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -17,6 +17,7 @@ import {
   DOCUMENT_BODY_MAX_LENGTH,
   DOCUMENT_TITLE_MAX_LENGTH,
   SOURCE_MEMO_IDS_MAX,
+  SOURCE_MEMO_SEARCH_LIMIT,
 } from "@/components/document/schema";
 import { KEYWORD_MAX_LENGTH } from "@/components/timeline/schema";
 import { FormMessage } from "@/components/ui/FormMessage";
@@ -226,14 +227,16 @@ export function DocumentEditorBoard({
           sourceMemoIds: selected.map((memo) => memo.memoId),
         },
       });
-      // Only the two screens that gain a row from this save are marked: the
-      // topic's document list (P-07) and the timeline, where the memos that
-      // became sources now link back. Both are cached rather than on screen,
-      // so the mark leaves no invalid current match and the editor this save
-      // is leaving is not fetched again on the way out.
+      // Only the three screens this save changes are marked: the topic's
+      // document list (P-07), the topic list, which draws a count of the
+      // documents under each topic (P-06), and the timeline, where the memos
+      // that became sources now link back. All three are cached rather than
+      // on screen, so the mark leaves no invalid current match and the editor
+      // this save is leaving is not fetched again on the way out.
       await router.invalidate({
         filter: (match) =>
           match.routeId === "/_app/topics_/$topicId" ||
+          match.routeId === "/_app/topics" ||
           match.routeId === "/_app/",
       });
       await router.navigate({
@@ -267,15 +270,16 @@ export function DocumentEditorBoard({
     if (formState.error !== null) formMessageRef.current?.focus();
   }, [formState]);
 
-  // Escape closes the picker, but only when it is the picker the key was
-  // pressed in. The popovers in this app listen on `document` because focus
-  // is theirs while they are open; this region expands inline and leaves the
-  // title and the body reachable, where Escape is how an IME takes back a
-  // conversion — a listener that wide would pull the writer out of the
-  // sentence they are in. So it is bound once on the region itself and read
-  // as the key bubbles: wiring it per control leaves a hole every time a
-  // control is added, and nothing inside the region may drop focus to
-  // `<body>`, which is why the row buttons go inert without going `disabled`.
+  // Escape closes the picker, but only when it is the sources section the key
+  // was pressed in. The popovers in this app listen on `document` because
+  // focus is theirs while they are open; this section expands inline and
+  // leaves the title and the body reachable, where Escape is how an IME takes
+  // back a conversion — a listener that wide would pull the writer out of the
+  // sentence they are in. So it is bound once on the section that holds every
+  // control the picker can be reached from — the attached rows included — and
+  // read as the key bubbles: splitting it across those controls leaves a hole
+  // every time one is added, and nothing inside may drop focus to `<body>`,
+  // which is why the row buttons go inert without going `disabled`.
   const closeOnEscape = (event: KeyboardEvent<HTMLElement>) => {
     if (!picking || event.key !== "Escape" || event.nativeEvent.isComposing) {
       return;
@@ -287,11 +291,17 @@ export function DocumentEditorBoard({
   const full = selected.length >= SOURCE_MEMO_IDS_MAX;
 
   const settled = searched && !searching && searchFailure === null;
+  // What is on screen, never what the search found: the query stops at
+  // `SOURCE_MEMO_SEARCH_LIMIT` and there is no way to read past it, so a
+  // count of the results would tell a reader who cannot see the list that
+  // these are all of them.
   const searchSummary = !settled
     ? ""
     : candidates.length === 0
       ? "該当するメモがありません"
-      : `${candidates.length}件のメモが見つかりました`;
+      : candidates.length >= SOURCE_MEMO_SEARCH_LIMIT
+        ? `${candidates.length}件を表示しています。一度に表示できる上限のため、続きはキーワードで絞り込んでください`
+        : `${candidates.length}件を表示しています`;
 
   return (
     <form action={submit} aria-busy={saving}>
@@ -316,6 +326,15 @@ export function DocumentEditorBoard({
         type="text"
         value={title}
         onChange={(event) => setTitle(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          // A lone text field submits its form on Enter, and Firefox and
+          // Safari report the Enter that settles an IME conversion as an
+          // ordinary `Enter` — so choosing the characters of a Japanese title
+          // would save the document and navigate away from a body that has
+          // not been written yet.
+          event.preventDefault();
+        }}
         placeholder="タイトル"
         aria-label="タイトル"
         aria-invalid={emptyTitle}
@@ -344,6 +363,7 @@ export function DocumentEditorBoard({
 
       <section
         aria-label="出典メモ"
+        onKeyDown={closeOnEscape}
         className="mt-section border-t border-neutral-100 pt-lg"
       >
         {/* `h3` and not `h4`: the title of a document being written is an
@@ -390,7 +410,6 @@ export function DocumentEditorBoard({
             }
             openPicker();
           }}
-          onKeyDown={closeOnEscape}
           disabled={!picking && full}
           aria-expanded={picking}
           aria-controls={picking ? pickerId : undefined}
@@ -402,13 +421,11 @@ export function DocumentEditorBoard({
 
         {picking ? (
           /* A landmark rather than a `<div>`: this region is a search
-             facility, and only an element that carries semantics of its own
-             may take a key listener. `block` covers user agents that do not
-             know `<search>` yet and would lay it out inline. */
+             facility. `block` covers user agents that do not know `<search>`
+             yet and would lay it out inline. */
           <search
             id={pickerId}
             aria-label="出典にするメモを探す"
-            onKeyDown={closeOnEscape}
             className="mt-md block"
           >
             <div className="flex gap-sm">

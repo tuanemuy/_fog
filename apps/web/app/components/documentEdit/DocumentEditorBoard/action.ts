@@ -22,6 +22,11 @@ import { validateInput } from "@/presentation/validator";
  * **No `changeReason`.** The create form has no field for one — that is the
  * edit mode's — so the usecase's default「作成」is what the first revision
  * records.
+ *
+ * **Only the new id crosses back.** The usecase's view carries the body it
+ * was just sent — up to 1,000,000 code points — and the caller navigates by
+ * id alone, so the projection happens here rather than in the usecase, whose
+ * DTO the AI surface shares.
  */
 export const createDocumentFn = createServerFn({ method: "POST" })
   .middleware([errorResponseMiddleware])
@@ -31,7 +36,7 @@ export const createDocumentFn = createServerFn({ method: "POST" })
       () => import("@repo/core/application/knowledge/createDocument"),
     );
     const userId = await requireUserId();
-    return module.createDocument({
+    const created = await module.createDocument({
       container,
       input: {
         userId,
@@ -42,6 +47,7 @@ export const createDocumentFn = createServerFn({ method: "POST" })
         sourceMemoIds: data.sourceMemoIds,
       },
     });
+    return { id: created.id };
   });
 
 /**

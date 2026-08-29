@@ -8,8 +8,8 @@ import { type CreatedDocumentView, toCreatedDocumentView } from "./view";
  *
  * `spec/domains/knowledge.md#ChangeReason` puts the default here rather
  * than in the value object on purpose: the domain always demands a
- * non-empty reason, and an AI client that omits one is refused instead of
- * being handed this.
+ * non-empty reason, so `editDocumentByAi` — the one entry where a reason
+ * is mandatory — can refuse a blank one instead of being handed this.
  */
 const DEFAULT_CHANGE_REASON = "作成";
 
@@ -53,9 +53,11 @@ function toActorRpcInput(actor: Actor): ActorRpcInput {
  * transaction as the writes they date.
  *
  * **The only thing decided on this side is the change reason.** Blank
- * means「作成」— a revision with no "why" is not a thing the domain has,
- * and the substitution belongs to the application layer so that the AI
- * path, where the reason is mandatory, does not inherit it. Everything
+ * means「作成」— a revision with no "why" is not a thing the domain has —
+ * and the substitution happens whoever asked, human UI and AI client
+ * alike (`spec/usecases/knowledge.md#createDocument`). Keeping it in the
+ * application layer rather than in `ChangeReason` is what leaves
+ * `editDocumentByAi` free to demand a reason. Everything
  * else is checked once, on the far side: the topic and every cited memo
  * have to exist and be out of the trash, and a single failure fails the
  * whole thing rather than leaving a document half-cited.

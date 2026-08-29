@@ -212,7 +212,7 @@ describe("TopicRepository.save", () => {
   });
 
   // AC-5. The conflict is the caller's to see, and nothing between here
-  // and the transport boundary retries it. `.thread/3/adr.md` ADR-005:
+  // and the transport boundary retries it (CLAUDE.md, "Retry strategy"):
   // the window only exists at this level, because a usecase reads and
   // writes inside one `transactionSync`.
   it("raises ConflictError when the guard matches no row", async () => {
@@ -291,6 +291,26 @@ describe("TopicRepository.save", () => {
       expect(isSystemError(raised)).toBe(true);
       if (!isSystemError(raised)) throw new Error("unreachable");
       expect(raised.code).toBe("DATABASE_ERROR");
+    });
+  });
+
+  // A stored row that cannot be rebuilt is an integrity fault and not a
+  // driver one: the two share `kind: "system"` but route differently.
+  it("translates an unrebuildable row into SystemError(DataIntegrityError)", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      await seam.runUnitOfWork((ctx) => {
+        ctx.topicRepository.insert(newTopic(userId, "topic-1", "読書メモ"));
+      });
+      storage.sql.exec("UPDATE topics SET name = '' WHERE id = 'topic-1'");
+
+      const raised = await seam
+        .runUnitOfWork((ctx) =>
+          ctx.topicRepository.findById(TopicId.create("topic-1")),
+        )
+        .catch((error: unknown) => error);
+      expect(isSystemError(raised)).toBe(true);
+      if (!isSystemError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("DATA_INTEGRITY_ERROR");
     });
   });
 });

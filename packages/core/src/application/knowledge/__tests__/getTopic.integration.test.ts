@@ -18,7 +18,7 @@ import {
 
 async function withTopic() {
   const account = await withAccount();
-  const { topic } = await createTopic({
+  const topic = await createTopic({
     container: account.container,
     input: { userId: account.userId, name: "読書メモ", description: "説明" },
   });

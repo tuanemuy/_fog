@@ -311,9 +311,9 @@ export function TopicDetailBoard({
           data: { topicId: topic.id, name, description },
         });
         setSaved({
-          name: result.topic.name,
-          description: result.topic.description,
-          status: result.topic.status,
+          name: result.name,
+          description: result.description,
+          status: result.status,
         });
         setFailure(null);
         await router.invalidate();
@@ -337,9 +337,9 @@ export function TopicDetailBoard({
           data: { topicId: topic.id, archived },
         });
         setSaved({
-          name: result.topic.name,
-          description: result.topic.description,
-          status: result.topic.status,
+          name: result.name,
+          description: result.description,
+          status: result.status,
         });
         setFailure(null);
         await router.invalidate();
@@ -391,6 +391,7 @@ export function TopicDetailBoard({
               type="button"
               role="menuitem"
               onClick={startEditing}
+              disabled={saving || toggling}
               className={POP_ITEM}
             >
               <EditIcon />
@@ -400,7 +401,7 @@ export function TopicDetailBoard({
               type="button"
               role="menuitem"
               onClick={toggleArchived}
-              disabled={toggling || view.editing}
+              disabled={toggling || saving || view.editing}
               className={POP_ITEM}
             >
               <CheckIcon />
@@ -411,7 +412,13 @@ export function TopicDetailBoard({
       </div>
 
       {view.editing ? (
-        <div className="mt-md flex flex-col gap-sm">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            save();
+          }}
+          className="mt-md flex flex-col gap-sm"
+        >
           <input
             ref={nameRef}
             type="text"
@@ -444,10 +451,18 @@ export function TopicDetailBoard({
               if (event.key === "Escape") {
                 event.preventDefault();
                 cancelEditing();
+                return;
+              }
+              // A description is a block of text, so Enter is a newline here
+              // and the chord is what saves — the same rule the composer and
+              // the memo editor follow.
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
               }
             }}
             placeholder="説明（任意）"
-            aria-label="トピックの説明（任意）"
+            aria-label="トピックの説明（任意。Ctrl+Enter / ⌘+Enter で保存）"
             maxLength={TOPIC_DESCRIPTION_MAX_LENGTH}
             className={`${FIELD} resize-none`}
           />
@@ -461,15 +476,14 @@ export function TopicDetailBoard({
               キャンセル
             </button>
             <button
-              type="button"
-              onClick={save}
+              type="submit"
               disabled={saving}
               className={`${EDIT_ACTION} text-primary-dark hover:text-primary-darker`}
             >
               {saving ? "保存中…" : "保存"}
             </button>
           </div>
-        </div>
+        </form>
       ) : view.description !== null ? (
         <p className="mt-2.5 text-sm leading-normal text-neutral-600">
           {view.description}
@@ -567,10 +581,13 @@ function RelatedMemoRow({ memo }: { memo: RelatedMemoView }) {
     <Link
       to="/"
       search={{ memoId: memo.memoId }}
-      aria-label="タイムラインで表示"
       className={`${ROW} hover:bg-neutral-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus`}
     >
       {body}
+      {/* Where the row leads, added to its name rather than put in an
+          `aria-label`, which would replace the date and the snippet and
+          leave every row announced alike. */}
+      <span className="sr-only">タイムラインで表示</span>
     </Link>
   );
 }

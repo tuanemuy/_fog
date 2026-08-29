@@ -43,8 +43,7 @@ const AT = new Date("2026-07-10T09:00:00.000Z");
  *
  * **There is no write path to go through.** Creating a document belongs to
  * a later slice, and this slice reads `documents` without ever writing to
- * it — so every non-empty case here is built by hand, the way #3 built its
- * AI-authored revisions.
+ * it — so every non-empty case here is built by hand.
  */
 export async function seedDocument(
   userId: string,

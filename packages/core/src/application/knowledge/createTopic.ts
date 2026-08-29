@@ -8,7 +8,7 @@ export type CreateTopicInput = {
   description?: string | null;
 };
 
-export type CreateTopicOutput = { topic: TopicView };
+export type CreateTopicOutput = TopicView;
 
 /**
  * Creates a topic (S-DT-01).
@@ -41,5 +41,5 @@ export async function createTopic({
     name: input.name,
     description: input.description ?? null,
   });
-  return { topic: toTopicView(topic) };
+  return toTopicView(topic);
 }

@@ -15,7 +15,7 @@ import {
 
 async function withTopic(description: string | null = "本の要約置き場") {
   const account = await withAccount();
-  const { topic } = await createTopic({
+  const topic = await createTopic({
     container: account.container,
     input: { userId: account.userId, name: "読書メモ", description },
   });
@@ -26,7 +26,7 @@ describe("updateTopic", () => {
   it("renames without touching the status (TC-updateTopic-001)", async () => {
     const { container, userId, topicId } = await withTopic();
 
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, name: "新しい名前" },
     });
@@ -58,7 +58,7 @@ describe("updateTopic", () => {
   it("replaces the description (TC-updateTopic-002)", async () => {
     const { container, userId, topicId } = await withTopic();
 
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, description: "新しい説明" },
     });
@@ -76,20 +76,20 @@ describe("updateTopic", () => {
       container,
       input: { userId, topicId, name: "別の名前" },
     });
-    expect(renamed.topic.description).toBe("本の要約置き場");
+    expect(renamed.description).toBe("本の要約置き場");
 
     const cleared = await updateTopic({
       container,
       input: { userId, topicId, description: null },
     });
-    expect(cleared.topic.description).toBeNull();
+    expect(cleared.description).toBeNull();
     expect((await topicRowOf(userId, topicId))?.description).toBeNull();
   });
 
   it("completes the topic (TC-updateTopic-004)", async () => {
     const { container, userId, topicId } = await withTopic();
 
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, archived: true },
     });
@@ -106,7 +106,7 @@ describe("updateTopic", () => {
       input: { userId, topicId, archived: true },
     });
 
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, archived: false },
     });
@@ -121,7 +121,7 @@ describe("updateTopic", () => {
       container,
       input: { userId, topicId, archived: true },
     });
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, archived: false },
     });
@@ -148,7 +148,7 @@ describe("updateTopic", () => {
       }
       const before = await topicRowOf(userId, topicId);
 
-      const { topic } = await updateTopic({
+      const topic = await updateTopic({
         container,
         input: { userId, topicId, archived },
       });
@@ -162,7 +162,7 @@ describe("updateTopic", () => {
   it("applies a rename and a completion together (TC-updateTopic-009)", async () => {
     const { container, userId, topicId } = await withTopic();
 
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, name: "新しい名前", archived: true },
     });
@@ -182,7 +182,7 @@ describe("updateTopic", () => {
       input: { userId, topicId, archived: true },
     });
 
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, name: "新しい名前" },
     });
@@ -304,7 +304,7 @@ describe("updateTopic", () => {
   ])("accepts %s (TC-updateTopic-017 / 019)", async (_label, patch) => {
     const { container, userId, topicId } = await withTopic();
 
-    const { topic } = await updateTopic({
+    const topic = await updateTopic({
       container,
       input: { userId, topicId, ...patch },
     });

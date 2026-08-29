@@ -27,7 +27,7 @@ export type UpdateTopicInput = {
   archived?: boolean;
 };
 
-export type UpdateTopicOutput = { topic: TopicView };
+export type UpdateTopicOutput = TopicView;
 
 /**
  * Renames a topic, re-describes it, and completes or re-opens it
@@ -67,5 +67,5 @@ export async function updateTopic({
       : { description: input.description }),
     ...(input.archived === undefined ? {} : { archived: input.archived }),
   });
-  return { topic: toTopicView(topic) };
+  return toTopicView(topic);
 }

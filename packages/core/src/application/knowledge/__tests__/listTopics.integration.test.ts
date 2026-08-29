@@ -25,12 +25,12 @@ describe("listTopics", () => {
     });
     await seedDocument(userId, {
       id: "doc-1",
-      topicId: first.topic.id,
+      topicId: first.id,
       title: "文書1",
     });
     await seedDocument(userId, {
       id: "doc-2",
-      topicId: second.topic.id,
+      topicId: second.id,
       title: "文書2",
     });
 
@@ -63,7 +63,7 @@ describe("listTopics", () => {
     });
     await updateTopic({
       container,
-      input: { userId, topicId: done.topic.id, archived: true },
+      input: { userId, topicId: done.id, archived: true },
     });
 
     const included = await listTopics({
@@ -102,14 +102,14 @@ describe("listTopics", () => {
       container,
       input: { userId, name: "かきく" },
     });
-    await trashTopic(userId, gone.topic.id);
+    await trashTopic(userId, gone.id);
 
     const { topics } = await listTopics({
       container,
       input: { userId, includeArchived: true },
     });
 
-    expect(topics.map((topic) => topic.id)).toEqual([kept.topic.id]);
+    expect(topics.map((topic) => topic.id)).toEqual([kept.id]);
   });
 
   it("answers with an empty list when there is nothing (TC-listTopics-005)", async () => {
@@ -138,7 +138,7 @@ describe("listTopics", () => {
   // TC-listTopics-007.
   it("leaves out a document in the trash", async () => {
     const { container, userId } = await withAccount();
-    const { topic } = await createTopic({
+    const topic = await createTopic({
       container,
       input: { userId, name: "あいう" },
     });
@@ -169,7 +169,7 @@ describe("listTopics", () => {
   it("shows nothing of another user's topics", async () => {
     const owner = await withAccount();
     const stranger = await withAccount();
-    const { topic } = await createTopic({
+    const topic = await createTopic({
       container: owner.container,
       input: { userId: owner.userId, name: "あいう" },
     });

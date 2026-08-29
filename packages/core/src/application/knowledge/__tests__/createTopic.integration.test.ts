@@ -15,7 +15,7 @@ describe("createTopic", () => {
   it("writes an active topic at version 0 and projects it back", async () => {
     const { container, userId } = await withAccount();
 
-    const { topic } = await createTopic({
+    const topic = await createTopic({
       container,
       input: { userId, name: "読書メモ", description: "本の要約置き場" },
     });
@@ -47,7 +47,7 @@ describe("createTopic", () => {
   it("stores no description when the field is omitted", async () => {
     const { container, userId } = await withAccount();
 
-    const { topic } = await createTopic({
+    const topic = await createTopic({
       container,
       input: { userId, name: "読書メモ" },
     });
@@ -59,7 +59,7 @@ describe("createTopic", () => {
   it("stores no description when it is explicitly null", async () => {
     const { container, userId } = await withAccount();
 
-    const { topic } = await createTopic({
+    const topic = await createTopic({
       container,
       input: { userId, name: "読書メモ", description: null },
     });
@@ -71,7 +71,7 @@ describe("createTopic", () => {
   it("trims the surrounding whitespace off a name (TC-createTopic-003)", async () => {
     const { container, userId } = await withAccount();
 
-    const { topic } = await createTopic({
+    const topic = await createTopic({
       container,
       input: { userId, name: "  読書メモ  " },
     });
@@ -91,7 +91,7 @@ describe("createTopic", () => {
       input: { userId, name: "読書メモ" },
     });
 
-    expect(second.topic.id).not.toBe(first.topic.id);
+    expect(second.id).not.toBe(first.id);
     expect(await countRowsOf(userId, "topics")).toBe(2);
   });
 
@@ -159,7 +159,7 @@ describe("createTopic", () => {
   ])("accepts %s (TC-createTopic-007 / 010)", async (_label, input) => {
     const { container, userId } = await withAccount();
 
-    const { topic } = await createTopic({
+    const topic = await createTopic({
       container,
       input: { userId, ...input },
     });

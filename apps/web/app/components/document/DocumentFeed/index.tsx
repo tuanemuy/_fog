@@ -54,6 +54,19 @@ const loadTopicName = cache(
 );
 
 /**
+ * Which of the screen's two outcomes a failed document read is.
+ *
+ * `"absent"` is a state of the screen; `"failure"` is a failure of it and
+ * has to travel on. The two are worth naming apart because widening this
+ * to any error would tell a reader their document is gone whenever
+ * storage merely could not be reached, and nothing downstream could tell
+ * the difference.
+ */
+export function documentReadOutcome(error: unknown): "absent" | "failure" {
+  return isNotFoundError(error) ? "absent" : "failure";
+}
+
+/**
  * The document screen's data (P-08).
  *
  * **"The document is not there" is a state of this screen, not a failure of
@@ -99,7 +112,7 @@ export async function DocumentFeed({ documentId }: { documentId: string }) {
           topicName: await loadTopicName(userId, document.topicId),
         };
       } catch (error) {
-        if (isNotFoundError(error)) return null;
+        if (documentReadOutcome(error) === "absent") return null;
         throw error;
       }
     },

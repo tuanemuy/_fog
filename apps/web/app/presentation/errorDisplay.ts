@@ -46,6 +46,20 @@ function renderBusinessMessage(code: string | null): string | null {
       return "説明文を入力してください";
     case KnowledgeErrorCode.TopicDescriptionTooLong:
       return "説明文は500文字以内で入力してください";
+    case KnowledgeErrorCode.EmptyDocumentTitle:
+      return "タイトルを入力してください";
+    case KnowledgeErrorCode.DocumentTitleMultiline:
+      return "タイトルに改行は使えません";
+    case KnowledgeErrorCode.DocumentTitleTooLong:
+      return "タイトルは200文字以内で入力してください";
+    case KnowledgeErrorCode.DocumentBodyTooLong:
+      return "本文は1,000,000文字以内で入力してください";
+    case KnowledgeErrorCode.EmptyChangeReason:
+      return "変更理由を入力してください";
+    case KnowledgeErrorCode.ChangeReasonMultiline:
+      return "変更理由に改行は使えません";
+    case KnowledgeErrorCode.ChangeReasonTooLong:
+      return "変更理由は200文字以内で入力してください";
     default:
       return null;
   }

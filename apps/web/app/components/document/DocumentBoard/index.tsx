@@ -8,6 +8,8 @@ import { Link } from "@tanstack/react-router";
 import { DocumentBodyText } from "@/components/document/documentText";
 import {
   documentUpdatedLabel,
+  selectTrailSection,
+  sourceMemoStep,
   sourcePostedLabel,
 } from "@/components/document/format";
 
@@ -42,9 +44,17 @@ function JumpIcon({ muted }: { muted: boolean }) {
  * and deletion belong to later ones and are deliberately absent rather than
  * present and inert — an affordance that leads nowhere is worse than none.
  *
- * The heading is the topic the document belongs to, which is also the way
- * back into it; the title is the page's `<h1>` because the document *is*
- * what this page is about.
+ * The line above the title is the topic the document belongs to, which is
+ * also the way back into it.
+ *
+ * **The title is an `<h3>`, not the `<h1>` the design mock draws.** The
+ * shell puts an `<h1 class="sr-only">` on every screen and the route adds
+ * the page's `<h2>`, so the mock's tag would land a second `<h1>` after an
+ * `<h2>`; the ladder continues at `<h3>` for the title and `<h4>` for
+ * everything under it — the「出典」heading and the body's `##` — which is
+ * the same shape トピック詳細 uses. The mock is standalone HTML with
+ * neither of those above it, so its levels do not carry over; the sizes
+ * are carried by the classes and are unchanged.
  */
 export function DocumentBoard({
   document,
@@ -52,7 +62,10 @@ export function DocumentBoard({
   sourceMemos,
 }: {
   document: DocumentView;
-  /** `null` when the topic could not be read; the link then names the id. */
+  /**
+   * `null` when the topic could not be read; the link then falls back to a
+   * generic label rather than naming the topic.
+   */
   topicName: string | null;
   sourceMemos: readonly SourceMemoView[];
 }) {
@@ -67,9 +80,9 @@ export function DocumentBoard({
           {topicName ?? "所属トピック"}
         </Link>
       </p>
-      <h1 className="mt-sm text-xl font-bold leading-tight text-neutral-900">
+      <h3 className="mt-sm text-xl font-bold leading-tight text-neutral-900">
         {document.title}
-      </h1>
+      </h3>
       <p className="mt-2.5 text-xs tabular-nums text-neutral-400">
         {documentUpdatedLabel(document.updatedAt)}
       </p>
@@ -78,17 +91,14 @@ export function DocumentBoard({
         <DocumentBodyText body={document.body} />
       </div>
 
-      {/* Hidden as a whole when there are no sources: an empty「出典」
-          heading would claim the document has a trail it does not
-          (`spec/pages/index.md#P-08`). */}
-      {sourceMemos.length > 0 ? (
+      {selectTrailSection(sourceMemos.length) === "list" ? (
         <section
           aria-label="元になったメモ"
           className="mt-section border-t border-neutral-100 pt-lg"
         >
-          <h2 className="text-xs font-semibold tracking-label text-neutral-600">
+          <h4 className="text-xs font-semibold tracking-label text-neutral-600">
             出典
-          </h2>
+          </h4>
           <ul className="mt-3">
             {sourceMemos.map((source) => (
               <li
@@ -108,12 +118,14 @@ export function DocumentBoard({
 /**
  * One memo this document was written from.
  *
- * A soft-deleted memo keeps its place — the trail still reads — but leads
- * nowhere and says so, which is why it is drawn as a `<div>` and not a
- * disabled link. A hard-deleted one has no link left at all and never
- * reaches this list.
+ * Whether the row leads anywhere is `sourceMemoStep`'s answer, so a
+ * soft-deleted memo is drawn as a `<div>` and not a disabled link: the
+ * trail still reads while leading nowhere. A hard-deleted one has no link
+ * left at all and never reaches this list.
  */
 function SourceMemoRow({ source }: { source: SourceMemoView }) {
+  const step = sourceMemoStep(source);
+  const muted = step.kind === "static";
   const body = (
     <>
       <span className="min-w-0 flex-1">
@@ -122,17 +134,17 @@ function SourceMemoRow({ source }: { source: SourceMemoView }) {
         </span>
         <span
           className={`mt-1.5 line-clamp-2 text-base leading-relaxed wrap-break-word ${
-            source.deleted ? "text-neutral-400" : "text-neutral-700"
+            muted ? "text-neutral-400" : "text-neutral-700"
           }`}
         >
-          {source.deleted ? "削除済みのメモ" : source.snippet}
+          {step.label}
         </span>
       </span>
-      <JumpIcon muted={source.deleted} />
+      <JumpIcon muted={muted} />
     </>
   );
 
-  if (source.deleted) {
+  if (step.kind === "static") {
     return <div className={ROW}>{body}</div>;
   }
   return (

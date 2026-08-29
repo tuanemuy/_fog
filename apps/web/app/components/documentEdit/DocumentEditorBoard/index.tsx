@@ -16,6 +16,7 @@ import {
   DOCUMENT_TITLE_MAX_LENGTH,
   SOURCE_MEMO_IDS_MAX,
 } from "@/components/document/schema";
+import { KEYWORD_MAX_LENGTH } from "@/components/timeline/schema";
 import { FormMessage } from "@/components/ui/FormMessage";
 import { displayError } from "@/presentation/errorDisplay";
 import {
@@ -26,6 +27,12 @@ import { createDocumentFn, searchSourceMemosFn } from "./action";
 
 const FIELD =
   "w-full rounded-md bg-bg-input p-(--pad-input) text-base text-neutral-900 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+
+// The title and the body carry no box of their own: the design puts reading
+// and writing on the same surface, and a filled input would draw a seam the
+// document does not have once it is saved.
+const EDITOR_FIELD =
+  "w-full border-none bg-transparent p-0 text-neutral-900 outline-none placeholder:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
 const SAVE_BUTTON =
   "flex-none cursor-pointer rounded-full bg-primary-dark p-(--pad-btn-sm) text-sm font-medium text-text-inverse transition-colors enabled:hover:bg-primary-darker disabled:cursor-default disabled:bg-neutral-200 disabled:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
@@ -107,6 +114,11 @@ function snippetOf(body: string): string {
  * so the retry is the same document, and success navigates to the document
  * that was just written.
  *
+ * **The save button sits at the top of the sheet rather than in the page
+ * header**, where the design puts it: the header is drawn by the route and
+ * this form is a streamed island, so the pending state the button has to
+ * report does not exist on the header's side of that boundary.
+ *
  * **The edit mode is not here.** Loading an existing document, the change
  * reason field and the conflict warning belong to the slice that owns
  * editing; what this component knows is how to create.
@@ -137,7 +149,9 @@ export function DocumentEditorBoard({
   const [searchFailure, setSearchFailure] = useState<string | null>(null);
 
   const formMessageRef = useRef<HTMLParagraphElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
   const keywordRef = useRef<HTMLInputElement>(null);
+  const pickerToggleRef = useRef<HTMLButtonElement>(null);
 
   // Derived rather than stored, so there is no slot that could still say
   // "empty" about a field that has since been typed into.
@@ -158,6 +172,10 @@ export function DocumentEditorBoard({
         );
         setSearchFailure(null);
       } catch (error) {
+        // The results are dropped along with the failure: leaving the last
+        // keyword's memos under the banner would let a memo be attached from
+        // a search that is no longer the one on screen.
+        setCandidates([]);
         setSearchFailure(displayError(error));
       } finally {
         setSearched(true);
@@ -171,6 +189,11 @@ export function DocumentEditorBoard({
     setSearchFailure(null);
     runSearch(keyword);
     requestAnimationFrame(() => keywordRef.current?.focus());
+  };
+
+  const closePicker = () => {
+    setPicking(false);
+    pickerToggleRef.current?.focus();
   };
 
   const attach = (memo: SelectedMemo) => {
@@ -190,6 +213,10 @@ export function DocumentEditorBoard({
     // say so costs a round trip — so this one never leaves the browser.
     if (title.trim().length === 0) {
       setEmptyTitleRejected(true);
+      // The rejection still passes through the pending state, so the submit
+      // button goes disabled and drops focus; the field the message points
+      // at is where the reader has to end up.
+      titleRef.current?.focus();
       return NO_ERROR;
     }
     try {
@@ -201,6 +228,7 @@ export function DocumentEditorBoard({
           sourceMemoIds: selected.map((memo) => memo.memoId),
         },
       });
+      await router.invalidate();
       await router.navigate({
         to: "/documents/$documentId",
         params: { documentId: created.id },
@@ -219,8 +247,29 @@ export function DocumentEditorBoard({
     if (formState.error !== null) formMessageRef.current?.focus();
   }, [formState]);
 
+  // An expanded region that only closed on its own toggle would stay open
+  // behind the next thing the reader does, and Escape is what the menus and
+  // the sheets in this app already answer to.
+  useEffect(() => {
+    if (!picking) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setPicking(false);
+      pickerToggleRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [picking]);
+
   const attachedIds = new Set(selected.map((memo) => memo.memoId));
   const full = selected.length >= SOURCE_MEMO_IDS_MAX;
+
+  const settled = searched && !searching && searchFailure === null;
+  const searchSummary = !settled
+    ? ""
+    : candidates.length === 0
+      ? "該当するメモがありません"
+      : `${candidates.length}件のメモが見つかりました`;
 
   return (
     <form action={submit} aria-busy={saving}>
@@ -241,6 +290,7 @@ export function DocumentEditorBoard({
       </p>
 
       <input
+        ref={titleRef}
         type="text"
         value={title}
         onChange={(event) => setTitle(event.currentTarget.value)}
@@ -249,7 +299,7 @@ export function DocumentEditorBoard({
         aria-invalid={emptyTitle}
         aria-describedby={emptyTitle ? titleErrorId : undefined}
         maxLength={DOCUMENT_TITLE_MAX_LENGTH}
-        className={`${FIELD} mt-sm text-xl font-bold leading-tight`}
+        className={`${EDITOR_FIELD} mt-sm text-xl font-bold leading-tight`}
       />
       {/* Announced but never focused: the reader is typing in the box right
           above it, and that box is what the message points at. */}
@@ -266,16 +316,16 @@ export function DocumentEditorBoard({
         placeholder="本文を書く…"
         aria-label="本文"
         maxLength={DOCUMENT_BODY_MAX_LENGTH}
-        className={`${FIELD} mt-lg resize-none leading-loose`}
+        className={`${EDITOR_FIELD} mt-lg resize-none text-base leading-loose`}
       />
 
       <section
         aria-label="出典メモ"
         className="mt-section border-t border-neutral-100 pt-lg"
       >
-        <h2 className="text-xs font-semibold tracking-label text-neutral-600">
+        <h4 className="text-xs font-semibold tracking-label text-neutral-600">
           出典
-        </h2>
+        </h4>
         {selected.length > 0 ? (
           <ul className="mt-3">
             {selected.map((memo) => (
@@ -306,16 +356,17 @@ export function DocumentEditorBoard({
 
         <button
           type="button"
+          ref={pickerToggleRef}
           onClick={() => {
             if (picking) {
-              setPicking(false);
+              closePicker();
               return;
             }
             openPicker();
           }}
           disabled={!picking && full}
           aria-expanded={picking}
-          aria-controls={pickerId}
+          aria-controls={picking ? pickerId : undefined}
           className={`${PILL_BUTTON} mt-md`}
         >
           {picking ? null : <PlusIcon />}
@@ -339,7 +390,7 @@ export function DocumentEditorBoard({
                 }}
                 placeholder="メモを検索"
                 aria-label="出典にするメモを検索"
-                maxLength={200}
+                maxLength={KEYWORD_MAX_LENGTH}
                 className={FIELD}
               />
               <button
@@ -357,6 +408,13 @@ export function DocumentEditorBoard({
                 <FormMessage>{searchFailure}</FormMessage>
               </div>
             ) : null}
+
+            {/* A failure announces itself through `FormMessage`'s
+                `role="alert"`; without this, only the failing search would
+                be heard and a successful one would land in silence. */}
+            <p aria-live="polite" className="sr-only">
+              {searchSummary}
+            </p>
 
             {searched && searchFailure === null && candidates.length === 0 ? (
               <p className="py-lg text-sm text-neutral-500">

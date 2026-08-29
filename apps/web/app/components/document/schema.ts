@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  KEYWORD_MAX_LENGTH,
+  MEMO_ID_MAX_LENGTH,
+} from "@/components/timeline/schema";
+import { TOPIC_ID_MAX_LENGTH } from "@/components/topics/schema";
 
 /**
  * Transport-boundary schemas for the document screens — shape and DoS only.
@@ -27,7 +32,7 @@ export const DOCUMENT_BODY_MAX_LENGTH = 2_000_000;
  */
 export const DOCUMENT_ID_MAX_LENGTH = 128;
 
-/** Ids the create form may cite. The same ceiling, and at most a page of them. */
+/** How many memos the create form may cite: at most a page of them. */
 export const SOURCE_MEMO_IDS_MAX = 100;
 
 const documentIdField = z.string().min(1).max(DOCUMENT_ID_MAX_LENGTH);
@@ -50,7 +55,7 @@ export function isDisplayableDocumentId(raw: string): boolean {
 }
 
 export const createDocumentSchema = z.object({
-  topicId: z.string().min(1).max(DOCUMENT_ID_MAX_LENGTH),
+  topicId: z.string().min(1).max(TOPIC_ID_MAX_LENGTH),
   title: z
     .string({ message: "タイトルを入力してください" })
     .min(1, { message: "タイトルを入力してください" })
@@ -59,7 +64,7 @@ export const createDocumentSchema = z.object({
     .string()
     .max(DOCUMENT_BODY_MAX_LENGTH, { message: "本文が長すぎます" }),
   sourceMemoIds: z
-    .array(z.string().min(1).max(DOCUMENT_ID_MAX_LENGTH))
+    .array(z.string().min(1).max(MEMO_ID_MAX_LENGTH))
     .max(SOURCE_MEMO_IDS_MAX, { message: "出典が多すぎます" }),
 });
 
@@ -68,5 +73,5 @@ export const SOURCE_MEMO_SEARCH_LIMIT = 20;
 
 export const searchSourceMemosSchema = z.object({
   /** Blank is the same as absent: the newest memos, unfiltered. */
-  keyword: z.string().max(200).nullable(),
+  keyword: z.string().max(KEYWORD_MAX_LENGTH).nullable(),
 });

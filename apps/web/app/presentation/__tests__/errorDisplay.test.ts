@@ -1,6 +1,9 @@
 import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
 import { KnowledgeErrorCode } from "@repo/core/domain/knowledge/errorCode";
 import {
+  ChangeReason,
+  DocumentBody,
+  DocumentTitle,
   TopicDescription,
   TopicName,
 } from "@repo/core/domain/knowledge/valueObject";
@@ -212,6 +215,69 @@ describe("renderErrorMessage", () => {
       "説明文は500文字以内で入力してください",
     ],
     [
+      "a blank document title",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.EmptyDocumentTitle,
+        message: "Document title cannot be empty",
+      },
+      "タイトルを入力してください",
+    ],
+    [
+      "a document title carrying a line break",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.DocumentTitleMultiline,
+        message: "Document title cannot contain a line break",
+      },
+      "タイトルに改行は使えません",
+    ],
+    [
+      "an over-long document title",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.DocumentTitleTooLong,
+        message: "Document title exceeds maximum length (200)",
+      },
+      "タイトルは200文字以内で入力してください",
+    ],
+    [
+      "an over-long document body",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.DocumentBodyTooLong,
+        message: "Document body exceeds maximum length (1000000)",
+      },
+      "本文は1,000,000文字以内で入力してください",
+    ],
+    [
+      "a blank change reason",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.EmptyChangeReason,
+        message: "Change reason cannot be empty",
+      },
+      "変更理由を入力してください",
+    ],
+    [
+      "a change reason carrying a line break",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.ChangeReasonMultiline,
+        message: "Change reason cannot contain a line break",
+      },
+      "変更理由に改行は使えません",
+    ],
+    [
+      "an over-long change reason",
+      {
+        kind: "business",
+        code: KnowledgeErrorCode.ChangeReasonTooLong,
+        message: "Change reason exceeds maximum length (200)",
+      },
+      "変更理由は200文字以内で入力してください",
+    ],
+    [
       "an already-registered address",
       {
         kind: "conflict",
@@ -382,6 +448,57 @@ describe("displayError", () => {
       );
 
       expect(displayError(held)).toBe(expected);
+    },
+  );
+
+  // `createDocumentSchema` deliberately does not restate the domain's rules:
+  // its title ceiling (800 UTF-16 units) is a DoS bound, and `.min(1)` is
+  // satisfied by whitespace. So every one of these reaches the value object
+  // and comes back as a `BusinessRuleError` whose own message is English.
+  it.each([
+    [
+      "a whitespace-only document title",
+      () => DocumentTitle.create("   "),
+      "タイトルを入力してください",
+    ],
+    [
+      "an over-long document title",
+      () => DocumentTitle.create("あ".repeat(201)),
+      "タイトルは200文字以内で入力してください",
+    ],
+    [
+      "a document title carrying a line break",
+      () => DocumentTitle.create("前\n後"),
+      "タイトルに改行は使えません",
+    ],
+    [
+      "an over-long document body",
+      () => DocumentBody.create("あ".repeat(1_000_001)),
+      "本文は1,000,000文字以内で入力してください",
+    ],
+    [
+      "an over-long change reason",
+      () => ChangeReason.create("あ".repeat(201)),
+      "変更理由は200文字以内で入力してください",
+    ],
+  ] as ReadonlyArray<readonly [string, () => unknown, string]>)(
+    "carries %s from the domain rule to the wording on screen",
+    (_label, build, expected) => {
+      let thrown: unknown;
+      try {
+        build();
+      } catch (error) {
+        thrown = error;
+      }
+
+      const held = extractSerializedError(
+        new AppServerError(redactForClient(serializeError(thrown))),
+      );
+
+      const rendered = displayError(held);
+
+      expect(rendered).toBe(expected);
+      expect(rendered).not.toMatch(/[A-Za-z]/);
     },
   );
 });

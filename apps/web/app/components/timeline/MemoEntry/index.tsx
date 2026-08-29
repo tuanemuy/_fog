@@ -18,6 +18,10 @@ import {
   useTransition,
 } from "react";
 import {
+  selectTrailSection,
+  sourceDocumentStep,
+} from "@/components/document/format";
+import {
   revisionLabel,
   revisionTimeLabel,
 } from "@/components/memoHistory/format";
@@ -564,28 +568,30 @@ function JumpArrowIcon({ muted }: { muted: boolean }) {
 /**
  * The documents this memo was used as a source for (S-TL-07).
  *
- * A soft-deleted one keeps its place — the trail from the memo to what it
- * fed still reads — but leads nowhere and says so, which is why it is a
- * `<span>` and not a disabled link. A hard-deleted one has no link left at
- * all and never reaches this list, so a memo nothing points at draws
- * nothing rather than an empty row.
+ * This is the memo side of the same trail P-08 draws, so which step leads
+ * anywhere and how many of them there have to be for the area to appear
+ * are both `document/format.ts`'s answers rather than a second copy of
+ * them here. A soft-deleted document is a `<span>` and not a disabled
+ * link; a hard-deleted one never reaches this list, so a memo nothing
+ * points at draws nothing rather than an empty row.
  */
 function SourceDocumentLinks({
   documents,
 }: {
   documents: readonly SourceDocumentView[];
 }) {
-  if (documents.length === 0) return null;
+  if (selectTrailSection(documents.length) === "hidden") return null;
   return (
     <div className="mt-2.5 flex flex-wrap items-center gap-sm">
-      {documents.map((document) =>
-        document.isTrashed ? (
+      {documents.map((document) => {
+        const step = sourceDocumentStep(document);
+        return step.kind === "static" ? (
           <span
             key={document.documentId}
             className={`${DOC_LINK} border-dashed text-neutral-400`}
           >
             <JumpArrowIcon muted />
-            削除済みのドキュメント
+            {step.label}
           </span>
         ) : (
           <Link
@@ -595,10 +601,10 @@ function SourceDocumentLinks({
             className={`${DOC_LINK} text-neutral-600 hover:border-primary-light hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
           >
             <JumpArrowIcon muted={false} />
-            {document.title}
+            {step.label}
           </Link>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }

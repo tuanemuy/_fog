@@ -7,7 +7,9 @@ import { MemoBodyText } from "@/components/timeline/memoText";
  * exactly what was written — so this is a rendering, applied nowhere near
  * storage. It is the memo renderer plus the one thing a document has that a
  * memo does not: `##` headings, which `spec/design/pages/document.html`
- * draws and a memo has no place for.
+ * draws and a memo has no place for. They render as `<h4>` — one step
+ * under the document's own title, which `DocumentBoard`'s JSDoc explains
+ * is an `<h3>` — and carry the mock's size in their classes.
  *
  * **Nothing is ever handed to `dangerouslySetInnerHTML`.** The output is
  * React nodes, so a body containing markup is text, not markup.
@@ -69,12 +71,12 @@ export function DocumentBodyText({ body }: { body: string }) {
     <>
       {blocks.map((block) =>
         block.kind === "heading" ? (
-          <h2
+          <h4
             key={block.id}
             className="mt-xl mb-md text-lg font-bold leading-tight text-neutral-900 first:mt-0"
           >
             {block.text}
-          </h2>
+          </h4>
         ) : (
           <div key={block.id} className="mt-md first:mt-0">
             <MemoBodyText body={block.text} />

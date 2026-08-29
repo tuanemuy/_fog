@@ -309,9 +309,16 @@ function TopicRow({
           }`}
         >
           {topic.name}
-          <span className="text-xs font-medium text-neutral-400">
-            {topic.documents.length}
-          </span>
+          {/* A bare number reads as「読書メモ 0」, and a topic with nothing
+              under it has no count worth announcing. The unit is `sr-only`
+              rather than an `aria-label`, which a generic span does not
+              expose. */}
+          {topic.documents.length > 0 ? (
+            <span className="text-xs font-medium text-neutral-400">
+              {topic.documents.length}
+              <span className="sr-only">件のドキュメント</span>
+            </span>
+          ) : null}
         </span>
         {!archived && topic.description !== null ? (
           <span className="mt-1.5 block text-sm leading-normal text-neutral-600">

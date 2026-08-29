@@ -22,12 +22,16 @@ import type { Memo } from "@repo/core/domain/memo/entity";
  *
  * **They are separate from the Durable Object's entry points on purpose.**
  * What has to hold here is that the cost does not grow with the number of
- * topics or documents — one query for the documents of every topic, one for
+ * topics or documents — one read for the documents of every topic, one for
  * the links of every document, one for the memos behind them — and that is
  * a property of the composition and not of the storage. Extracted, it can
  * be measured by counting the calls a fake context receives; left inside a
  * DO method, the only way to see a loop creep back in would be to read the
  * code.
+ *
+ * Each of those reads is one call and not necessarily one statement: the
+ * store splits a list of ids into runs of 100 (`stores/bindChunks.ts`), so
+ * the statement counts spelled out below are in terms of that ceiling.
  *
  * Everything here runs **inside** `transactionSync`, so every function is
  * synchronous and returns the RPC's own primitive shapes.
@@ -87,6 +91,12 @@ function toDocumentRowView(
   };
 }
 
+/** Code-unit order, which is the `ORDER BY … id` the stores sort under. */
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
+
 function toRelatedMemoRowView(memo: Memo): RelatedMemoRowView {
   return {
     memoId: memo.id,
@@ -99,9 +109,10 @@ function toRelatedMemoRowView(memo: Memo): RelatedMemoRowView {
 /**
  * Every live topic with the active documents under it.
  *
- * **Two queries, whatever the number of topics.** The document read takes
- * the whole list of ids at once; issuing it per topic is the N+1 this
- * shape exists to rule out.
+ * **Two reads — `1 + ⌈distinct topic ids / 100⌉` statements — whatever the
+ * number of topics.** The document read takes the whole list of ids at
+ * once and is split only by the bind ceiling; issuing it per topic is the
+ * N+1 this shape exists to rule out.
  */
 export function readTopicList(
   ctx: KnowledgeReadContext,
@@ -134,10 +145,11 @@ export function readTopicList(
  * One topic, its active documents, and the memos those documents were
  * written from.
  *
- * **Four queries, whatever the number of documents.** The links of every
- * document are read at once and their memo ids de-duplicated before the
- * memos are read, so two documents citing the same memo cost one row and
- * show one entry.
+ * **Four reads — `2 + ⌈distinct document ids / 100⌉ + ⌈distinct memo ids /
+ * 100⌉` statements — whatever the number of documents.** The links of
+ * every document are read at once and their memo ids de-duplicated before
+ * the memos are read, so two documents citing the same memo cost one row
+ * and show one entry.
  *
  * A memo that is not in the result is one that was hard-deleted: its links
  * went with it, so there is nothing to show and no placeholder is owed
@@ -161,9 +173,15 @@ export function readTopicDetail(
   return {
     topic: toTopicRowView(found.entity),
     documents: documents.map(toDocumentRowView),
-    // Newest first, as the timeline these link into is drawn.
+    // Newest first, as the timeline these link into is drawn. The id
+    // breaks the ties: `listByIdsIncludingTrashed` declares its order to be
+    // outside its contract, so two memos posted at the same instant would
+    // otherwise swap places between reads.
     relatedMemos: [...memos]
-      .sort((a, b) => b.postedAt.getTime() - a.postedAt.getTime())
+      .sort(
+        (a, b) =>
+          b.postedAt.getTime() - a.postedAt.getTime() || compareIds(a.id, b.id),
+      )
       .map(toRelatedMemoRowView),
   };
 }

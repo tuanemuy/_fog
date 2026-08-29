@@ -130,6 +130,11 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
    * `status = 'active'` is a literal so the statement reads the same as the
    * index's partial predicate; a bound value would leave the planner
    * scanning.
+   *
+   * The index gives the rows of the topics and not their order: `ORDER BY
+   * updated_at DESC, id` is outside it, so what it found is sorted. That is
+   * the whole of the claim the plan assertion in
+   * `__tests__/documentRepository.integration.test.ts` pins.
    */
   function readActiveByTopics(
     topicIds: readonly TopicId[],

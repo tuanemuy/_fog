@@ -190,9 +190,17 @@ export function createTopicRepository(sql: SqlStorage): TopicRepository {
      * The list both sections of the topic screen are drawn from.
      *
      * `ORDER BY status, name` is `topics_live_idx`'s own order, so the two
-     * sections arrive already separated and already sorted; `id` breaks the
-     * remaining ties, since topic names are deliberately not unique and two
-     * rows sharing one would otherwise swap places between reads.
+     * sections come out of the index already separated and already sorted
+     * by name; `id` breaks the remaining ties, since topic names are
+     * deliberately not unique and two rows sharing one would otherwise swap
+     * places between reads.
+     *
+     * That third term is not in the index, so it is sorted rather than
+     * read: measured, the plan is `SEARCH topics USING INDEX
+     * topics_live_idx` plus `USE TEMP B-TREE FOR LAST TERM OF ORDER BY`.
+     * The sort is per group of rows sharing a `(status, name)` and never
+     * over the whole list, which is what the plan assertion in
+     * `__tests__/topicRepository.integration.test.ts` pins.
      *
      * The status terms are literals rather than bound values: SQLite
      * decides an index is usable by matching the statement's terms

@@ -1,6 +1,16 @@
 import type { ServiceArgs } from "../types";
 import { type TopicView, toTopicView } from "./view";
 
+/**
+ * What `updateTopic` takes — the three mutable fields independently
+ * optional, as `spec/usecases/knowledge.md#updateTopic` defines them.
+ *
+ * **Its limit: omitting all three is representable here and this layer does
+ * not reject it.** That rejection belongs to the transport schema
+ * (`spec/testcases/knowledge/updateTopic.md` TC-011), and an empty update
+ * reaching this far succeeds — `Topic.touch` advances the version and
+ * nothing else changes.
+ */
 export type UpdateTopicInput = {
   userId: string;
   topicId: string;

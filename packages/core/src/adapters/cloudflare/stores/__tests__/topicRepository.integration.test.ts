@@ -17,6 +17,7 @@ import {
   seamOf,
   type UnitOfWorkSeam,
 } from "../../__tests__/helpers";
+import { createTopicRepository } from "../topicRepository";
 
 const NOW = new Date("2026-07-10T09:00:00.000Z");
 const LATER = new Date("2026-07-11T09:00:00.000Z");
@@ -380,4 +381,73 @@ describe("TopicRepository.listByUser", () => {
       expect(order).toEqual(["topic-a", "topic-z"]);
     });
   });
+});
+
+/**
+ * A `SqlStorage` that keeps what was issued through it, so the plan below
+ * is taken of the statement this module builds and not of a copy of it.
+ */
+function recordingSql(sql: SqlStorage): {
+  sql: SqlStorage;
+  issued: { query: string; bindings: SqlStorageValue[] }[];
+} {
+  const issued: { query: string; bindings: SqlStorageValue[] }[] = [];
+  const proxy = {
+    exec: <T extends Record<string, SqlStorageValue>>(
+      query: string,
+      ...bindings: SqlStorageValue[]
+    ) => {
+      issued.push({ query, bindings });
+      return sql.exec<T>(query, ...bindings);
+    },
+  } as unknown as SqlStorage;
+  return { sql: proxy, issued };
+}
+
+// The order `listByUser` promises is `topics_live_idx`'s, and no assertion
+// about the rows can see whether it came from the index or from a sort of
+// everything: both return the same three topics.
+//
+// Measured on the DO pool: reordering the terms so the index's leading
+// column is not the first one turns both plans into `SCAN topics` +
+// `USE TEMP B-TREE FOR ORDER BY`, and both assertions turn red. The `id`
+// term keeps a `USE TEMP B-TREE FOR LAST TERM OF ORDER BY` in the plan —
+// it sorts within one `(status, name)` group rather than over the list —
+// which is why the second assertion names the whole-list form exactly.
+//
+// Limits — the same ones `memoRepository.integration.test.ts` carries:
+// this is measured on a DO holding three rows and no `sqlite_stat1`, so
+// the plan under gathered statistics is unmeasured, and the plan is
+// SQLite's and therefore depends on the version workerd bundles.
+describe("the topic list resolves from topics_live_idx", () => {
+  it.each([true, false])(
+    "reads includeArchived=%s from the index without sorting the list",
+    async (includeArchived) => {
+      await withUserData(async ({ seam, storage, userId }) => {
+        await seam.runUnitOfWork((ctx) => {
+          ctx.topicRepository.insert(newTopic(userId, "topic-a", "あいう"));
+          ctx.topicRepository.insert(newTopic(userId, "topic-b", "いろは"));
+          ctx.topicRepository.insert(newTopic(userId, "topic-c", "うえお"));
+        });
+
+        const recording = recordingSql(storage.sql);
+        createTopicRepository(recording.sql).listByUser({ includeArchived });
+        const issued = recording.issued[0];
+        if (issued === undefined) throw new Error("expected a statement");
+
+        const plan = storage.sql
+          .exec<{ detail: string }>(
+            `EXPLAIN QUERY PLAN ${issued.query}`,
+            ...issued.bindings,
+          )
+          .toArray()
+          .map((row) => row.detail)
+          .join("\n");
+
+        expect(plan).toContain("topics_live_idx");
+        expect(plan).toContain("SEARCH");
+        expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+      });
+    },
+  );
 });

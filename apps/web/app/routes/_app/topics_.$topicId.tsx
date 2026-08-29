@@ -63,7 +63,7 @@ export const Route = createFileRoute("/_app/topics_/$topicId")({
   head: ({ match, params }) =>
     routeHead(match, {
       title: PAGE_TITLE,
-      path: `/topics/${params.topicId}`,
+      path: `/topics/${encodeURIComponent(params.topicId)}`,
     }),
   component: TopicDetailPage,
 });

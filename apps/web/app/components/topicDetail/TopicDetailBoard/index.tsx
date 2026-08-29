@@ -107,7 +107,7 @@ function JumpIcon({ muted }: { muted: boolean }) {
       }`}
     >
       <path
-        d="M7.5 4.5L13 10L7.5 15.5"
+        d="M5 15L15 5M15 5H7.5M15 5V12.5"
         stroke="currentColor"
         strokeWidth="1.7"
         strokeLinecap="round"
@@ -359,9 +359,9 @@ export function TopicDetailBoard({
         className="relative flex items-start justify-between gap-sm"
       >
         <div className="min-w-0">
-          <h1 className="text-xl font-bold leading-tight text-neutral-900">
+          <h2 className="text-xl font-bold leading-tight text-neutral-900">
             {view.name}
-          </h1>
+          </h2>
           {completed ? (
             <p className="mt-sm text-xs font-medium tracking-label text-neutral-500">
               完了済み
@@ -401,7 +401,7 @@ export function TopicDetailBoard({
               type="button"
               role="menuitem"
               onClick={toggleArchived}
-              disabled={toggling}
+              disabled={toggling || view.editing}
               className={POP_ITEM}
             >
               <CheckIcon />
@@ -465,7 +465,7 @@ export function TopicDetailBoard({
             <button
               type="button"
               onClick={save}
-              disabled={saving || nameDraft.trim().length === 0}
+              disabled={saving}
               className={`${EDIT_ACTION} text-primary-dark hover:text-primary-darker`}
             >
               {saving ? "保存中…" : "保存"}
@@ -551,7 +551,7 @@ function RelatedMemoRow({ memo }: { memo: RelatedMemoView }) {
           {postedLabel(memo.postedAt)}
         </span>
         <span
-          className={`mt-1.5 block text-base leading-relaxed wrap-break-word ${
+          className={`mt-1.5 line-clamp-2 text-base leading-relaxed wrap-break-word ${
             memo.deleted ? "text-neutral-400" : "text-neutral-700"
           }`}
         >

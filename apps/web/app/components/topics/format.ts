@@ -1,4 +1,5 @@
 import type { TopicWithDocumentsView } from "@repo/core/application/knowledge/view";
+import { DISPLAY_TIME_ZONE, timeLabel } from "@/components/timeline/format";
 
 /**
  * How the topic screens render instants, and how a topic list is split
@@ -7,29 +8,19 @@ import type { TopicWithDocumentsView } from "@repo/core/application/knowledge/vi
  * Everything here is a pure function of its arguments, which is what lets
  * the islands stay a rendering of them.
  *
- * **The zone is fixed rather than the viewer's**, for the same reason the
- * timeline's is: these strings are produced twice — once while the server
- * renders the island, once when the browser hydrates it — and a zone that
- * differed between the two would make the two renders disagree. The product
- * is Japanese throughout, so the reader's day and this one coincide.
+ * The zone and the clock come from the timeline's formatters rather than
+ * from a second copy of them: the two screens link into each other, so a
+ * memo must not be read one way here and another there.
  */
-const DISPLAY_TIME_ZONE = "Asia/Tokyo";
 
+/**
+ * The day half, which is topics' own: it carries no year, because the
+ * label sits beside a topic rather than heading a day of the timeline.
+ */
 const DAY_LABEL = new Intl.DateTimeFormat("ja-JP", {
   timeZone: DISPLAY_TIME_ZONE,
   month: "long",
   day: "numeric",
-});
-
-// The clock half is `en-US` for the same reason the timeline's is: it is
-// the one locale that renders「12:30 PM」rather than「午後00:30」, and the
-// two screens link into each other, so a memo must not read one way here
-// and another there.
-const TIME_LABEL = new Intl.DateTimeFormat("en-US", {
-  timeZone: DISPLAY_TIME_ZONE,
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: true,
 });
 
 /** 「7月20日 更新」— when a document was last written to. */
@@ -39,7 +30,7 @@ export function updatedLabel(at: Date): string {
 
 /** 「7月20日 12:30 PM」— when a related memo was posted. */
 export function postedLabel(at: Date): string {
-  return `${DAY_LABEL.format(at)} ${TIME_LABEL.format(at)}`;
+  return `${DAY_LABEL.format(at)} ${timeLabel(at)}`;
 }
 
 export type TopicSections = Readonly<{

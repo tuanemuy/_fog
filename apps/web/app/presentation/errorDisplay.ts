@@ -1,4 +1,5 @@
 import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
+import { KnowledgeErrorCode } from "@repo/core/domain/knowledge/errorCode";
 import { MemoErrorCode } from "@repo/core/domain/memo/errorCode";
 import {
   asSerializedError,
@@ -35,6 +36,16 @@ function renderBusinessMessage(code: string | null): string | null {
       return "メモは10,000文字以内で入力してください";
     case MemoErrorCode.EmptyBody:
       return "メモを入力してください";
+    case KnowledgeErrorCode.EmptyTopicName:
+      return "トピック名を入力してください";
+    case KnowledgeErrorCode.TopicNameMultiline:
+      return "トピック名に改行は使えません";
+    case KnowledgeErrorCode.TopicNameTooLong:
+      return "トピック名は100文字以内で入力してください";
+    case KnowledgeErrorCode.EmptyTopicDescription:
+      return "説明文を入力してください";
+    case KnowledgeErrorCode.TopicDescriptionTooLong:
+      return "説明文は500文字以内で入力してください";
     default:
       return null;
   }

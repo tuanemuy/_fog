@@ -24,9 +24,12 @@ type TopicFields = Readonly<{
 /**
  * One topic in full.
  *
- * `version` is the OCC token the detail screen holds from the moment it
- * opens until it saves; it is here because the screen has to hand it back,
- * not because it means anything to a reader.
+ * `version` is the row's OCC token, here because the topic output DTO
+ * carries it (`spec/usecases/knowledge.md#updateTopic`). **It does not make
+ * a round trip** — no update input has a version field, so the token a
+ * reader holds is never handed back, and `updateTopic` reads the topic and
+ * saves it under the version its own read returned. A caller cannot detect
+ * a concurrent edit from this value.
  */
 export type TopicView = TopicFields & Readonly<{ version: number }>;
 
@@ -39,10 +42,10 @@ export type TopicDocumentView = Readonly<{
 /**
  * A topic as the list draws it.
  *
- * **No `version`, unlike {@link TopicView}.** Nothing on the list screen
- * writes to a topic — creating one is the only mutation there, and it
- * writes a row that does not exist yet — so carrying an OCC token would
- * offer a write this shape cannot support.
+ * **No `version`, unlike {@link TopicView}.** The projection drops the OCC
+ * token the row view carries, because nothing on the list screen reads it:
+ * creating a topic is the only mutation there, and it writes a row that
+ * does not exist yet.
  */
 export type TopicWithDocumentsView = TopicFields &
   Readonly<{ documents: readonly TopicDocumentView[] }>;

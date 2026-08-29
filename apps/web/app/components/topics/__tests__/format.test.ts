@@ -1,5 +1,6 @@
 import type { TopicWithDocumentsView } from "@repo/core/application/knowledge/view";
 import { describe, expect, it } from "vitest";
+import { timeLabel } from "@/components/timeline/format";
 import {
   postedLabel,
   selectTopicsBody,
@@ -39,6 +40,18 @@ describe("updatedLabel / postedLabel", () => {
     expect(updatedLabel(new Date("2026-07-20T16:00:00.000Z"))).toBe(
       "7月21日 更新",
     );
+  });
+
+  // The two screens link into each other, so the same memo must carry the
+  // same clock in both. This turns red if topics grows a clock of its own.
+  it.each([
+    ["2026-07-20T03:30:00.000Z"],
+    ["2026-07-20T15:00:00.000Z"],
+    ["2026-07-20T16:00:00.000Z"],
+  ])("reads the clock exactly as the timeline does (%s)", (iso) => {
+    const at = new Date(iso);
+    const [, ...clock] = postedLabel(at).split(" ");
+    expect(clock.join(" ")).toBe(timeLabel(at));
   });
 });
 

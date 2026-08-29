@@ -334,3 +334,61 @@ describe("DocumentRepository error translation", () => {
     });
   });
 });
+
+// The bulk reads say which index they resolve from, and the rows cannot
+// show it: a full scan returns exactly the same documents and links.
+//
+// The statement is taken from `statements`, so it is the one this module
+// issued; only the bound ids are supplied again, because workerd checks
+// the bind count even for `EXPLAIN QUERY PLAN`.
+//
+// Limits: measured on a DO holding one row and no `sqlite_stat1`, so the
+// plan under gathered statistics is unmeasured, and the plan is SQLite's
+// and therefore depends on the version workerd bundles. Neither read is
+// claimed to avoid a sort — `ORDER BY updated_at DESC, id` is outside
+// `docs_topic_active_idx`, so the documents read sorts what it found.
+describe("the bulk reads resolve from their declared index", () => {
+  const planOf = (
+    storage: DurableObjectStorage,
+    statement: string,
+    bindings: readonly SqlStorageValue[],
+  ): string =>
+    storage.sql
+      .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement}`, ...bindings)
+      .toArray()
+      .map((row) => row.detail)
+      .join("\n");
+
+  it("reads a topic's documents through docs_topic_active_idx", async () => {
+    await withUserData(({ storage, repository, statements }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      statements.length = 0;
+
+      repository.listActiveByTopic(TopicId.create("topic-1"));
+      const statement = statements[0];
+      if (statement === undefined) throw new Error("expected a statement");
+
+      const plan = planOf(storage, statement, ["topic-1"]);
+      expect(plan).toContain("docs_topic_active_idx");
+      expect(plan).toContain("SEARCH");
+    });
+  });
+
+  it("reads the source links forwards along their primary key", async () => {
+    await withUserData(({ storage, repository, statements }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      insertMemo(storage, "memo-1");
+      insertSourceLink(storage, "doc-1", "memo-1");
+      statements.length = 0;
+
+      repository.listSourceLinksByDocuments([DocumentId.create("doc-1")]);
+      const statement = statements[0];
+      if (statement === undefined) throw new Error("expected a statement");
+
+      const plan = planOf(storage, statement, ["doc-1"]);
+      expect(plan).toContain("SEARCH");
+      expect(plan).not.toContain("SCAN");
+      expect(plan).not.toContain("TEMP B-TREE");
+    });
+  });
+});

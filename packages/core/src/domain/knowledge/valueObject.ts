@@ -48,6 +48,14 @@ export const DocumentId = {
     ) as DocumentId,
 };
 
+/**
+ * A document revision's id.
+ *
+ * Present although nothing calls it yet: the value objects are held as the
+ * whole of `spec/domains/knowledge.md#値オブジェクト` rather than the subset
+ * a slice consumes, on the same terms as {@link KnowledgeErrorCode}. The
+ * revision-writing slice is what reaches for this one.
+ */
 export type DocumentRevisionId = string & {
   readonly [documentRevisionIdBrand]: true;
 };
@@ -69,6 +77,10 @@ export const DocumentRevisionId = {
  * other's (`spec/domains/knowledge.md#RevisionNumber`): the coincidence is
  * in the concept, and sharing the type would make a document revision
  * number pass where a memo one is expected.
+ *
+ * `first()` and `next(n)` are the pair that section defines, kept together
+ * even though neither has a caller yet — the revision-writing slice is
+ * what uses them.
  */
 export type RevisionNumber = number & { readonly [revisionNumberBrand]: true };
 

@@ -681,7 +681,10 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     });
   }
 
-  /** Every live topic with the active documents under it, in two queries. */
+  /**
+   * Every live topic with the active documents under it, in two reads —
+   * the statement count each of them costs is `knowledgeReads.ts`'s.
+   */
   async readTopics(
     input: ListTopicsRpcInput,
   ): Promise<RpcEnvelope<ListTopicsRpcView>> {

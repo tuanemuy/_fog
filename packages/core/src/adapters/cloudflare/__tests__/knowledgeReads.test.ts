@@ -336,6 +336,29 @@ describe("readTopicDetail", () => {
     ).toEqual(["memo-new", "memo-old"]);
   });
 
+  // The supplier declares its order to be outside its contract
+  // (`MemoRepository.listByIdsIncludingTrashed`), so without a tie-break
+  // the two below keep whatever order the rows arrived in — which is what
+  // makes the ids the assertion here, and the input deliberately reversed.
+  it("orders memos posted at the same instant by their id", () => {
+    const sameInstant = new Date("2026-07-09T00:00:00Z");
+    const { ctx } = stubContext({
+      topics: [liveTopic("topic-1", "あ")],
+      documents: [activeDocument("doc-1", "topic-1")],
+      links: [sourceLink("doc-1", "memo-b"), sourceLink("doc-1", "memo-a")],
+      memos: [
+        memo("memo-b", "後", "active", sameInstant),
+        memo("memo-a", "先", "active", sameInstant),
+      ],
+    });
+
+    expect(
+      readTopicDetail(ctx, TopicId.create("topic-1")).relatedMemos.map(
+        (related) => related.memoId,
+      ),
+    ).toEqual(["memo-a", "memo-b"]);
+  });
+
   // TC-getTopic-008. Ten documents, one link read and one memo read.
   it("reads the links and the memos once however many documents there are", () => {
     const documents = Array.from({ length: 10 }, (_, index) =>

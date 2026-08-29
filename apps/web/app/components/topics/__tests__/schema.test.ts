@@ -65,6 +65,19 @@ describe("editTopicSchema", () => {
     ).toBe(true);
   });
 
+  // `null` erases the description and is a different instruction from
+  // leaving it out, which `updateTopic` reads as "do not change it" — so
+  // the edit payload has to carry it.
+  it("accepts an explicit null description", () => {
+    expect(
+      editTopicSchema.safeParse({
+        topicId: "topic-1",
+        name: "読書メモ",
+        description: null,
+      }).success,
+    ).toBe(true);
+  });
+
   it.each([
     ["an empty id", { topicId: "", name: "n", description: null }],
     [
@@ -75,6 +88,19 @@ describe("editTopicSchema", () => {
         description: null,
       },
     ],
+    // The name is required here, unlike a create's description: a save
+    // carries both fields because the form edits them as one.
+    ["a missing name", { topicId: "topic-1", description: null }],
+    ["an empty name", { topicId: "topic-1", name: "", description: null }],
+    [
+      "a name past the transport ceiling",
+      {
+        topicId: "topic-1",
+        name: "a".repeat(TOPIC_NAME_MAX_LENGTH + 1),
+        description: null,
+      },
+    ],
+    ["a missing description key", { topicId: "topic-1", name: "n" }],
   ])("refuses %s", (_label, input) => {
     expect(editTopicSchema.safeParse(input).success).toBe(false);
   });

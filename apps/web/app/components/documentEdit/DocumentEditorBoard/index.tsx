@@ -296,6 +296,7 @@ export function DocumentEditorBoard({
   // count of the results would tell a reader who cannot see the list that
   // these are all of them.
   const truncated = settled && candidates.length >= SOURCE_MEMO_SEARCH_LIMIT;
+  const noResults = settled && candidates.length === 0;
   const searchSummary = !settled
     ? ""
     : candidates.length === 0
@@ -485,26 +486,29 @@ export function DocumentEditorBoard({
 
             {/* A failure announces itself through `FormMessage`'s
                 `role="alert"`; without this, only the failing search would
-                be heard and a successful one would land in silence. It shows
-                itself once the results are cut off at the limit, because a
-                reader looking at the list has no other sign that there are
-                older memos past the last row; a plain count is noise on a
-                list that is already on screen, so it stays announced-only.
-                One element, so the announcement is not heard twice. */}
+                be heard and a successful one would land in silence. Every
+                outcome is carried by this one element, so no wording is
+                heard twice: it stands in for the list when the search found
+                nothing, and it shows itself as a note under the list once
+                the results are cut off at the limit, because a reader
+                looking at the list has no other sign that there are older
+                memos past the last row. A plain count is noise on a list
+                that is already on screen, so that case stays
+                announced-only. */}
             <p
               aria-live="polite"
               className={
-                truncated ? "mt-sm text-xs text-neutral-500" : "sr-only"
+                noResults
+                  ? "py-lg text-sm text-neutral-500"
+                  : truncated
+                    ? "mt-sm text-xs text-neutral-500"
+                    : "sr-only"
               }
             >
               {searchSummary}
             </p>
 
-            {searched && searchFailure === null && candidates.length === 0 ? (
-              <p className="py-lg text-sm text-neutral-500">
-                該当するメモがありません
-              </p>
-            ) : (
+            {noResults ? null : (
               <ul className="mt-sm">
                 {candidates.map((memo) => {
                   const attached = attachedIds.has(memo.memoId);

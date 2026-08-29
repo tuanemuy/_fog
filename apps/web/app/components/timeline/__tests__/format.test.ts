@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  conflictActorLabel,
   dayKey,
   dayLabel,
   endOfDay,
@@ -51,6 +52,21 @@ describe("relativeDayLabel", () => {
     expect(relativeDayLabel(new Date("2026-07-22T04:00:00.000Z"), later)).toBe(
       "昨日",
     );
+  });
+});
+
+// The warning names the side that got in first, never the reader — which
+// is the whole difference between this label and the history screen's.
+describe("conflictActorLabel", () => {
+  it("names a human interruption as another session, not as the reader", () => {
+    expect(conflictActorLabel({ kind: "user" })).toBe("別のセッション");
+    expect(conflictActorLabel({ kind: "user" })).not.toBe("あなた");
+  });
+
+  it("names the AI client that got in first", () => {
+    expect(
+      conflictActorLabel({ kind: "aiClient", clientName: "メモ整理くん" }),
+    ).toBe("メモ整理くん");
   });
 });
 

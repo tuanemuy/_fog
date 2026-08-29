@@ -16,6 +16,10 @@ export function trippingMemoGateway(
 ): MemoGateway {
   return {
     postMemo: async () => trip("memoGateway.postMemo"),
+    editMemo: async () => trip("memoGateway.editMemo"),
+    rollbackMemo: async () => trip("memoGateway.rollbackMemo"),
+    readMemoRevisions: async () => trip("memoGateway.readMemoRevisions"),
+    readRevisionPair: async () => trip("memoGateway.readRevisionPair"),
     readTimelinePage: async () => trip("memoGateway.readTimelinePage"),
     readTimelineAroundDate: async () =>
       trip("memoGateway.readTimelineAroundDate"),

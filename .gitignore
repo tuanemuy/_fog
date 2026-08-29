@@ -35,6 +35,13 @@ wrangler.state.production.toml
 # Test run evidence / reports written by the verification scripts.
 .artifacts/
 
+# Review scaffolding a new thread writes under `.thread/`. The rest of
+# `.thread/` is committed as the work log, but these files are intermediate:
+# what outlives them is the code itself, plus any deliberate deviation
+# transcribed into `.thread/{N}/adr.md`.
+.thread/*/review/
+.thread/*/plan-review/
+
 # Fixture written by `lint/pluginWiring.test.ts` and removed in its `finally`.
 # It has to sit under a linted root (`packages/**`) for the test to mean
 # anything, hence the repo-wide pattern; the test passes

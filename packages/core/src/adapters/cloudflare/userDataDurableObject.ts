@@ -1,5 +1,11 @@
 import type { RpcEnvelope } from "@repo/core/application/delivery/types";
-import { ConflictError, ValidationError } from "@repo/core/application/errors";
+import {
+  ConflictError,
+  NotFoundError,
+  SystemError,
+  SystemErrorCode,
+  ValidationError,
+} from "@repo/core/application/errors";
 import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
 import type {
   AccountStateView,
@@ -12,9 +18,20 @@ import type {
 } from "@repo/core/application/identity/rpc";
 import type {
   ActorRpcInput,
+  ActorRpcView,
+  DiffMemoRevisionsRpcInput,
+  DiffMemoRevisionsRpcView,
+  EditMemoRpcInput,
+  EditMemoRpcView,
   JumpToDateRpcInput,
+  ListMemoRevisionsRpcInput,
+  ListMemoRevisionsRpcView,
   MemoRowView,
   PostMemoRpcInput,
+  RevisionRowView,
+  RevisionSummaryRowView,
+  RollbackMemoRpcInput,
+  RollbackMemoRpcView,
   ShowMemoInTimelineRpcInput,
   ShowMemoInTimelineRpcView,
   TimelineAroundRpcView,
@@ -24,6 +41,7 @@ import type {
 import { SystemClock } from "@repo/core/application/ports/clock";
 import { UuidV7Generator } from "@repo/core/application/ports/idGenerator";
 import { ConsoleLogger } from "@repo/core/application/ports/logger";
+import { Version } from "@repo/core/domain/common/version";
 import type { CredentialRef } from "@repo/core/domain/identity/entity";
 import { User } from "@repo/core/domain/identity/entity";
 import type { CredentialLocator } from "@repo/core/domain/identity/ports/credentialLocatorStore";
@@ -33,10 +51,14 @@ import {
   CredentialId,
   UserId,
 } from "@repo/core/domain/identity/valueObject";
-import type { ActiveMemo } from "@repo/core/domain/memo/entity";
+import type { ActiveMemo, MemoRevision } from "@repo/core/domain/memo/entity";
 import { Memo } from "@repo/core/domain/memo/entity";
 import type { TimelineAround } from "@repo/core/domain/memo/ports/memoRepository";
-import { MemoId, TimelineCursor } from "@repo/core/domain/memo/valueObject";
+import {
+  MemoId,
+  RevisionNumber,
+  TimelineCursor,
+} from "@repo/core/domain/memo/valueObject";
 import {
   AsyncWorkDurableObject,
   type StateWorkerEnv,
@@ -281,6 +303,185 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     });
   }
 
+  /**
+   * Edits a memo's body: the row, the new revision and the remade search
+   * entry, in one `transactionSync`.
+   *
+   * The domain transition runs here for the same reason `postMemo`'s does
+   * — the request container holds no unit of work — and the value objects
+   * are rebuilt at this entry, which is the second validation point.
+   *
+   * **The version comparison is made here, before anything is written, and
+   * a mismatch returns rather than throws.** It is the answer the warning
+   * UI is built on: nothing was written, and the reader is shown who got
+   * there first. `MemoRepository.save` still carries its own OCC guard for
+   * the window between this comparison and the write, and *that* one
+   * raises — the two are deliberately different outcomes.
+   *
+   * A memo that is absent, trashed or somebody else's is one answer:
+   * `findById` returns active memos only, and no other user's row exists
+   * in this object.
+   */
+  async editMemo(
+    input: EditMemoRpcInput,
+  ): Promise<RpcEnvelope<EditMemoRpcView>> {
+    return this.envelope(async () => {
+      const now = this.config.clock.now();
+      const userId = UserId.create(input.userId);
+      const memoId = MemoId.create(input.memoId);
+      const actor = toActor(input.actor, userId);
+      const expectedVersion = Version.create(input.expectedVersion);
+
+      return await this.runUnitOfWork((ctx): EditMemoRpcView => {
+        const found = ctx.memoRepository.findById(memoId);
+        if (found === null) throw memoNotFound();
+
+        if (found.entity.version !== expectedVersion) {
+          const latest = ctx.memoRepository.findRevision(
+            memoId,
+            found.entity.latestRevisionNumber,
+          );
+          if (latest === null) {
+            throw new SystemError(
+              SystemErrorCode.DataIntegrityError,
+              "A memo has no revision at its latest revision number",
+            );
+          }
+          return {
+            result: "conflict",
+            memo: toMemoRowView(found.entity),
+            conflict: {
+              currentBody: found.entity.body,
+              currentVersion: found.entity.version,
+              latestRevision: toRevisionSummaryRowView(latest),
+            },
+          };
+        }
+
+        const { memo, newRevision } = Memo.edit(
+          found.entity,
+          { body: input.body, actor },
+          now,
+        );
+        if (newRevision === null) {
+          return { result: "unchanged", memo: toMemoRowView(memo) };
+        }
+        ctx.memoRepository.save(memo, found.expectedVersion);
+        ctx.memoRepository.insertRevision(newRevision);
+        return { result: "saved", memo: toMemoRowView(memo) };
+      });
+    });
+  }
+
+  /**
+   * Stacks the content of a past revision as a new one.
+   *
+   * The target revision is read inside the same transaction as the memo,
+   * so `Memo.rollback`'s check that the two belong together is measured
+   * against rows that cannot have moved apart in between. It stays a
+   * defence rather than a path: `findRevision` only ever reaches this
+   * object's own tables.
+   */
+  async rollbackMemo(
+    input: RollbackMemoRpcInput,
+  ): Promise<RpcEnvelope<RollbackMemoRpcView>> {
+    return this.envelope(async () => {
+      const now = this.config.clock.now();
+      const userId = UserId.create(input.userId);
+      const memoId = MemoId.create(input.memoId);
+      const actor = toActor(input.actor, userId);
+      const targetRevisionNumber = RevisionNumber.create(
+        input.targetRevisionNumber,
+      );
+
+      return await this.runUnitOfWork((ctx): RollbackMemoRpcView => {
+        const found = ctx.memoRepository.findById(memoId);
+        if (found === null) throw memoNotFound();
+        const targetRevision = ctx.memoRepository.findRevision(
+          memoId,
+          targetRevisionNumber,
+        );
+        if (targetRevision === null) {
+          throw new NotFoundError(
+            "MEMO_REVISION_NOT_FOUND",
+            "The revision was not found",
+          );
+        }
+
+        const { memo, newRevision } = Memo.rollback(
+          found.entity,
+          { targetRevision, actor },
+          now,
+        );
+        if (newRevision === null) {
+          return { result: "unchanged", memo: toMemoRowView(memo) };
+        }
+        ctx.memoRepository.save(memo, found.expectedVersion);
+        ctx.memoRepository.insertRevision(newRevision);
+        return { result: "rolledBack", memo: toMemoRowView(memo) };
+      });
+    });
+  }
+
+  /**
+   * The revision history of one memo — who and when, without the bodies.
+   *
+   * **Existence is decided by `findByIdIncludingTrashed`**, not by the
+   * revision list: a memo in the trash keeps its history readable from the
+   * human UI, and an empty list would otherwise be indistinguishable from
+   * a memo that is not there.
+   */
+  async readMemoRevisions(
+    input: ListMemoRevisionsRpcInput,
+  ): Promise<RpcEnvelope<ListMemoRevisionsRpcView>> {
+    return this.envelope(async () => {
+      const memoId = MemoId.create(input.memoId);
+      const read = await this.runUnitOfWork((ctx) => {
+        const found = ctx.memoRepository.findByIdIncludingTrashed(memoId);
+        if (found === null) throw memoNotFound();
+        return {
+          latestRevisionNumber: found.entity.latestRevisionNumber as number,
+          revisions: ctx.memoRepository
+            .listRevisions(memoId)
+            .map(toRevisionSummaryRowView),
+        };
+      });
+      return { memoId, ...read } satisfies ListMemoRevisionsRpcView;
+    });
+  }
+
+  /**
+   * Two revisions in full, in the order they were asked for.
+   *
+   * No separate existence check: a memo that is absent has no revisions,
+   * so one lookup answers both questions. Trashed memos read normally, as
+   * they do for {@link readMemoRevisions}.
+   */
+  async readRevisionPair(
+    input: DiffMemoRevisionsRpcInput,
+  ): Promise<RpcEnvelope<DiffMemoRevisionsRpcView>> {
+    return this.envelope(async () => {
+      const memoId = MemoId.create(input.memoId);
+      const baseNumber = RevisionNumber.create(input.baseRevisionNumber);
+      const targetNumber = RevisionNumber.create(input.targetRevisionNumber);
+
+      return await this.runUnitOfWork((ctx): DiffMemoRevisionsRpcView => {
+        const base = ctx.memoRepository.findRevision(memoId, baseNumber);
+        const target = ctx.memoRepository.findRevision(memoId, targetNumber);
+        if (base === null || target === null) {
+          throw new NotFoundError(
+            "MEMO_REVISION_NOT_FOUND",
+            "The revision was not found",
+          );
+        }
+        return {
+          base: toRevisionRowView(base),
+          target: toRevisionRowView(target),
+        };
+      });
+    });
+  }
+
   /** One page of the timeline, read from a cursor position in one direction. */
   async readTimelinePage(
     query: TimelinePageRpcInput,
@@ -388,6 +589,37 @@ function toActor(input: ActorRpcInput, userId: UserId): Actor {
     throw new ValidationError("INVALID_RPC_INPUT", "Unknown actor kind");
   }
   return Actor.user(userId);
+}
+
+/**
+ * The one answer for "absent", "in the trash" and "somebody else's".
+ *
+ * Written once so the three cannot drift into three messages, which is
+ * what would let a caller tell them apart — the trash is invisible from
+ * the AI surface and another user's memo must not be knowable at all.
+ */
+function memoNotFound(): NotFoundError {
+  return new NotFoundError("MEMO_NOT_FOUND", "The memo was not found");
+}
+
+function toActorRpcView(actor: Actor): ActorRpcView {
+  return actor.kind === "user"
+    ? { kind: "user" }
+    : { kind: "aiClient", clientName: actor.clientName };
+}
+
+function toRevisionSummaryRowView(
+  revision: MemoRevision,
+): RevisionSummaryRowView {
+  return {
+    revisionNumber: revision.revisionNumber,
+    actor: toActorRpcView(revision.actor),
+    createdAt: revision.createdAt.getTime(),
+  };
+}
+
+function toRevisionRowView(revision: MemoRevision): RevisionRowView {
+  return { ...toRevisionSummaryRowView(revision), body: revision.body };
 }
 
 function toMemoRowView(memo: ActiveMemo): MemoRowView {

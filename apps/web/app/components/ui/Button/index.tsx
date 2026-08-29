@@ -1,9 +1,10 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 
 type ButtonProps = Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   "className" | "children"
 > & {
+  ref?: Ref<HTMLButtonElement>;
   variant?: "primary" | "outline";
   /** Disables the button and swaps in `pendingLabel` while a submit is in flight. */
   pending?: boolean;

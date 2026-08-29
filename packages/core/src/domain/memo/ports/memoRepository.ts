@@ -1,6 +1,9 @@
-import type { Versioned } from "@repo/core/domain/common/transactionalRepository";
+import type {
+  ExpectedVersion,
+  Versioned,
+} from "@repo/core/domain/common/transactionalRepository";
 import type { ActiveMemo, Memo, MemoRevision } from "../entity";
-import type { MemoId, TimelineCursor } from "../valueObject";
+import type { MemoId, RevisionNumber, TimelineCursor } from "../valueObject";
 
 export type TimelinePageQuery = Readonly<{
   /** `null` reads from the head (newest). `direction: "newer"` requires one. */
@@ -58,9 +61,9 @@ export type TimelineAround = Readonly<{
  * - an undecodable cursor, a `limit` out of range, `direction: "newer"`
  *   without a cursor → `ValidationError`
  *
- * **Limit: this is the slice's share of the port.** `save`,
- * `hardDelete`, the revision reads, the trash reads and the bulk id reads
- * declared in `spec/domains/memo.md` arrive with the slices that own them.
+ * **Limit: this is the slice's share of the port.** `hardDelete`, the
+ * trash reads, the bulk id reads and `recalculatePurgeAfter` declared in
+ * `spec/domains/memo.md` arrive with the slices that own them.
  */
 export interface MemoRepository {
   /** First-time persistence (version 0). No OCC token, and none needed. */
@@ -72,6 +75,23 @@ export interface MemoRepository {
    * the last line of defence for history being linear.
    */
   insertRevision(revision: MemoRevision): void;
+
+  /**
+   * Overwrites the current state, whichever it is — an edit, a rollback, a
+   * soft delete and a restore all land here rather than each having a
+   * verb of its own.
+   *
+   * **The token is required, so "write without having read" is a type
+   * error.** It comes from the `Versioned<...>` a lookup returned, and a
+   * conditional `UPDATE` guarded on it that matches no row is
+   * `ConflictError("OPTIMISTIC_LOCK_FAILURE")` — the caller's to see, never
+   * retried below it.
+   *
+   * The search projection moves with the row in the same transaction: an
+   * active memo's entry is remade from the new body, a trashed one's is
+   * removed.
+   */
+  save(memo: Memo, expectedVersion: ExpectedVersion<Memo>): void;
 
   /** Active memos only — a trashed one answers `null` (the AI sees no trash). */
   findById(id: MemoId): Versioned<ActiveMemo> | null;
@@ -105,4 +125,20 @@ export interface MemoRepository {
     anchor: TimelineAnchor,
     query: TimelineAroundQuery,
   ): TimelineAround;
+
+  /**
+   * Every revision of one memo, `revisionNumber` ascending.
+   *
+   * **A memo that is not there answers `[]`, not an error**: existence is
+   * the caller's question and it has already asked it — history is read
+   * for a memo the caller looked up, and folding the two answers together
+   * here would give it two ways to learn the same thing.
+   */
+  listRevisions(memoId: MemoId): readonly MemoRevision[];
+
+  /** One revision — for a diff, or as the target of a rollback. */
+  findRevision(
+    memoId: MemoId,
+    revisionNumber: RevisionNumber,
+  ): MemoRevision | null;
 }

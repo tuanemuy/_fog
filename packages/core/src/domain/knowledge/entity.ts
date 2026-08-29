@@ -186,11 +186,15 @@ function changeDescription<T extends LiveTopic>(
  * Two callers need it and neither is a business change: an update that
  * asked for the state the topic is already in still writes
  * (TC-updateTopic-007 / 008), and creating a document touches its topic so
- * that the write serialises against a concurrent archive or trash through
- * OCC (`spec/usecases/knowledge.md#createDocument`). It is here rather than
- * in the adapter because "what the next version is" is the aggregate's to
- * say — a repository computing `expectedVersion + 1` itself would disagree
- * with an entity that two transitions had already advanced twice.
+ * that a topic which gained a document is a topic that was updated. A
+ * creation racing an archive or a trash is excluded by the unit of work
+ * being one `transactionSync`, not by this — the `version` spent here
+ * bites only a writer holding the topic's OCC token across a transaction
+ * boundary (`spec/usecases/knowledge.md#createDocument`). It is here rather
+ * than in the adapter because "what the next version is" is the
+ * aggregate's to say — a repository computing `expectedVersion + 1` itself
+ * would disagree with an entity that two transitions had already advanced
+ * twice.
  */
 function touch<T extends LiveTopic>(topic: T, now: Date): T {
   return {

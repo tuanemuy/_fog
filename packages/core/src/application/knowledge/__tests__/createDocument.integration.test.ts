@@ -548,12 +548,11 @@ describe("createDocument", () => {
     expect(await countRowsOf(userId, "documents")).toBe(0);
   });
 
-  // TC-createDocument-023 / AC-8. The touch is the whole of the race
-  // exclusion, and it is invisible in the document it wrote: only the
-  // topic's own row shows it happened. `updated_at` travels with the
-  // `version` and carries the instant the document was written — a topic
-  // that gained a document is a topic that was updated — so "unchanged"
-  // means the content: name, description and status.
+  // TC-createDocument-023 / AC-8. The touch is invisible in the document it
+  // wrote: only the topic's own row shows it happened. `updated_at` travels
+  // with the `version` and carries the instant the document was written — a
+  // topic that gained a document is a topic that was updated — so
+  // "unchanged" means the content: name, description and status.
   it("advances the topic's version, restamps it, and leaves its content alone", async () => {
     const { container, userId, topicId } = await withTopic();
     await backdateTopic(userId, topicId);
@@ -674,6 +673,43 @@ describe("createDocument", () => {
       expect.objectContaining({ name: "刷新の記録", version: 3 }),
     );
     expect(await documentRowOf(userId, after.id)).toEqual(
+      expect.objectContaining({ topic_id: topicId, status: "active" }),
+    );
+  });
+
+  // TC-createDocument-022 / AC-8. The same pair dispatched at once rather
+  // than one after the other. The type rejects an `await` inside a unit of
+  // work, but not a writer that reads in one unit of work and saves in
+  // another carrying the version it read; only overlapping calls tell that
+  // shape apart from serialisation. Which of the two lands first is not
+  // decided here, so nothing asserted below depends on it.
+  it("stacks the topic's version when both are dispatched at once", async () => {
+    const { container, userId, topicId } = await withTopic();
+
+    const [created, renamed] = await Promise.all([
+      createDocument({
+        container,
+        input: {
+          userId,
+          actor: userActor(userId),
+          topicId,
+          title: "覚書",
+          body: BODY,
+          sourceMemoIds: [],
+        },
+      }),
+      updateTopic({
+        container,
+        input: { userId, topicId, name: "刷新の記録" },
+      }),
+    ]);
+
+    expect(created.version).toBe(0);
+    expect(renamed.name).toBe("刷新の記録");
+    expect(await topicRowOf(userId, topicId)).toEqual(
+      expect.objectContaining({ name: "刷新の記録", version: 2 }),
+    );
+    expect(await documentRowOf(userId, created.id)).toEqual(
       expect.objectContaining({ topic_id: topicId, status: "active" }),
     );
   });

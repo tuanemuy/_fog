@@ -346,6 +346,11 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
      * two writers arriving at the same number is a race the caller can see
      * and retry out of — unlike the memo side, where the same constraint is
      * only ever reached through a number the aggregate just computed alone.
+     *
+     * It carries `OPTIMISTIC_LOCK_FAILURE` because the number comes from the
+     * version the writer read: losing this constraint and losing the `save`
+     * guard are the same event seen from the caller — a concurrent revision
+     * won — and one code keeps both on one recovery path.
      */
     insertRevision: (revision: DocumentRevision) =>
       mapDbError("Failed to insert the document revision", () => {
@@ -371,8 +376,8 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
         } catch (error) {
           if (!isRevisionNumberCollision(error)) throw error;
           throw new ConflictError(
-            "REVISION_ALREADY_EXISTS",
-            "That revision number is already taken: the document was revised concurrently",
+            "OPTIMISTIC_LOCK_FAILURE",
+            "Optimistic lock failure: the document was revised concurrently",
           );
         }
       }),

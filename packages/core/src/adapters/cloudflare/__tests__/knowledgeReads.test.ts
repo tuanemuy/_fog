@@ -512,9 +512,9 @@ describe("readDocumentSourceMemos", () => {
     const { ctx } = stubContext({
       documents: [activeDocument("doc-1", "topic-1")],
       links: [
-        sourceLink("doc-1", "memo-1"),
-        sourceLink("doc-1", "memo-2"),
         sourceLink("doc-1", "memo-gone"),
+        sourceLink("doc-1", "memo-2"),
+        sourceLink("doc-1", "memo-1"),
       ],
       memos: [
         memo("memo-1", "生きている", "active", new Date(NOW.getTime() + 1000)),
@@ -530,6 +530,45 @@ describe("readDocumentSourceMemos", () => {
       ["memo-1", false],
       ["memo-2", true],
     ]);
+  });
+
+  // The links arrive in whatever order the rows did and the bulk read
+  // declares its own order to be outside its contract, so the input of the
+  // two below is deliberately reversed: without the sort the answer keeps
+  // the order it was handed.
+  it("orders the sources newest first", () => {
+    const { ctx } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      links: [sourceLink("doc-1", "memo-old"), sourceLink("doc-1", "memo-new")],
+      memos: [
+        memo("memo-old", "古い", "active", new Date("2026-07-01T00:00:00Z")),
+        memo("memo-new", "新しい", "active", new Date("2026-07-09T00:00:00Z")),
+      ],
+    });
+
+    expect(
+      readDocumentSourceMemos(ctx, DocumentId.create("doc-1")).sourceMemos.map(
+        (source) => source.memoId,
+      ),
+    ).toEqual(["memo-new", "memo-old"]);
+  });
+
+  it("orders sources posted at the same instant by their id", () => {
+    const sameInstant = new Date("2026-07-09T00:00:00Z");
+    const { ctx } = stubContext({
+      documents: [activeDocument("doc-1", "topic-1")],
+      links: [sourceLink("doc-1", "memo-b"), sourceLink("doc-1", "memo-a")],
+      memos: [
+        memo("memo-b", "後", "active", sameInstant),
+        memo("memo-a", "先", "active", sameInstant),
+      ],
+    });
+
+    expect(
+      readDocumentSourceMemos(ctx, DocumentId.create("doc-1")).sourceMemos.map(
+        (source) => source.memoId,
+      ),
+    ).toEqual(["memo-a", "memo-b"]);
   });
 
   // TC-listDocumentSourceMemos-008. The document's own state is read
@@ -583,9 +622,9 @@ describe("readDocumentsReferencingMemo", () => {
       documents: [activeDocument("doc-1", "topic-1")],
       trashed: [trashedDocument("doc-2", "topic-1")],
       links: [
-        sourceLink("doc-1", "memo-1"),
-        sourceLink("doc-2", "memo-1"),
         sourceLink("doc-gone", "memo-1"),
+        sourceLink("doc-2", "memo-1"),
+        sourceLink("doc-1", "memo-1"),
       ],
       memos: [memo("memo-1", "本文", "active")],
     });
@@ -598,6 +637,26 @@ describe("readDocumentsReferencingMemo", () => {
       ["doc-1", false],
       ["doc-2", true],
     ]);
+  });
+
+  // Nothing here mirrors a timeline, so the id is the whole of the order —
+  // and the input is deliberately reversed, since without the sort the
+  // answer keeps the order the links arrived in.
+  it("orders the referencing documents by their id", () => {
+    const { ctx } = stubContext({
+      documents: [
+        activeDocument("doc-b", "topic-1"),
+        activeDocument("doc-a", "topic-1"),
+      ],
+      links: [sourceLink("doc-b", "memo-1"), sourceLink("doc-a", "memo-1")],
+      memos: [memo("memo-1", "本文", "active")],
+    });
+
+    expect(
+      readDocumentsReferencingMemo(ctx, MemoId.create("memo-1")).documents.map(
+        (document) => document.documentId,
+      ),
+    ).toEqual(["doc-a", "doc-b"]);
   });
 
   // TC-listDocumentsReferencingMemo-006. The memo's own state is read
@@ -655,9 +714,9 @@ describe("readSourceDocumentsByMemo", () => {
       documents: [activeDocument("doc-1", "topic-1")],
       trashed: [trashedDocument("doc-2", "topic-1")],
       links: [
-        sourceLink("doc-1", "memo-1"),
-        sourceLink("doc-2", "memo-1"),
         sourceLink("doc-gone", "memo-1"),
+        sourceLink("doc-2", "memo-1"),
+        sourceLink("doc-1", "memo-1"),
       ],
     });
 
@@ -667,6 +726,25 @@ describe("readSourceDocumentsByMemo", () => {
       { documentId: "doc-1", title: "題 doc-1", isTrashed: false },
       { documentId: "doc-2", title: "題 doc-2", isTrashed: true },
     ]);
+  });
+
+  // Each memo's own bucket is ordered by the document id, and the input is
+  // deliberately reversed: without the sort the trail keeps the order the
+  // links arrived in.
+  it("orders each memo's trail by document id", () => {
+    const { ctx } = stubContext({
+      documents: [
+        activeDocument("doc-b", "topic-1"),
+        activeDocument("doc-a", "topic-1"),
+      ],
+      links: [sourceLink("doc-b", "memo-1"), sourceLink("doc-a", "memo-1")],
+    });
+
+    expect(
+      readSourceDocumentsByMemo(ctx, [MemoId.create("memo-1")])
+        .get("memo-1")
+        ?.map((document) => document.documentId),
+    ).toEqual(["doc-a", "doc-b"]);
   });
 
   it("asks nothing at all for an empty page", () => {

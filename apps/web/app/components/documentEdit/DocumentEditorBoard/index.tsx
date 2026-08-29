@@ -40,7 +40,7 @@ const SAVE_BUTTON =
   "flex-none cursor-pointer rounded-full bg-primary-dark p-(--pad-btn-sm) text-sm font-medium text-text-inverse transition-colors enabled:hover:bg-primary-darker disabled:cursor-default disabled:bg-neutral-200 disabled:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
 const PILL_BUTTON =
-  "inline-flex cursor-pointer items-center gap-1.5 rounded-full [border:var(--border-input)] px-md py-2 text-sm font-medium text-primary-dark transition-colors enabled:hover:text-primary-darker disabled:cursor-default disabled:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+  "inline-flex cursor-pointer items-center gap-1.5 rounded-full [border:var(--border-input)] px-md py-2 text-sm font-medium text-primary-dark transition-colors not-aria-disabled:enabled:hover:text-primary-darker disabled:cursor-default disabled:text-neutral-400 aria-disabled:cursor-default aria-disabled:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
 const ROW_ACTION =
   "inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-md text-neutral-500 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
@@ -200,6 +200,10 @@ export function DocumentEditorBoard({
 
   const detach = (memoId: string) => {
     setSelected((current) => current.filter((item) => item.memoId !== memoId));
+    // The row unmounts with the button that was pressed, so focus would fall
+    // to `<body>` — out of the picker, where the Escape that closes it can no
+    // longer be heard. The section's own control is where its actions start.
+    requestAnimationFrame(() => pickerToggleRef.current?.focus());
   };
 
   const [formState, submit, saving] = useActionState<FormState>(async () => {
@@ -222,7 +226,16 @@ export function DocumentEditorBoard({
           sourceMemoIds: selected.map((memo) => memo.memoId),
         },
       });
-      await router.invalidate();
+      // Only the two screens that gain a row from this save are marked: the
+      // topic's document list (P-07) and the timeline, where the memos that
+      // became sources now link back. Both are cached rather than on screen,
+      // so the mark leaves no invalid current match and the editor this save
+      // is leaving is not fetched again on the way out.
+      await router.invalidate({
+        filter: (match) =>
+          match.routeId === "/_app/topics_/$topicId" ||
+          match.routeId === "/_app/",
+      });
       await router.navigate({
         to: "/documents/$documentId",
         params: { documentId: created.id },
@@ -259,7 +272,10 @@ export function DocumentEditorBoard({
   // is theirs while they are open; this region expands inline and leaves the
   // title and the body reachable, where Escape is how an IME takes back a
   // conversion — a listener that wide would pull the writer out of the
-  // sentence they are in.
+  // sentence they are in. So it is bound once on the region itself and read
+  // as the key bubbles: wiring it per control leaves a hole every time a
+  // control is added, and nothing inside the region may drop focus to
+  // `<body>`, which is why the row buttons go inert without going `disabled`.
   const closeOnEscape = (event: KeyboardEvent<HTMLElement>) => {
     if (!picking || event.key !== "Escape" || event.nativeEvent.isComposing) {
       return;
@@ -385,7 +401,16 @@ export function DocumentEditorBoard({
         </button>
 
         {picking ? (
-          <div id={pickerId} className="mt-md">
+          /* A landmark rather than a `<div>`: this region is a search
+             facility, and only an element that carries semantics of its own
+             may take a key listener. `block` covers user agents that do not
+             know `<search>` yet and would lay it out inline. */
+          <search
+            id={pickerId}
+            aria-label="出典にするメモを探す"
+            onKeyDown={closeOnEscape}
+            className="mt-md block"
+          >
             <div className="flex gap-sm">
               <input
                 ref={keywordRef}
@@ -393,7 +418,6 @@ export function DocumentEditorBoard({
                 value={keyword}
                 onChange={(event) => setKeyword(event.currentTarget.value)}
                 onKeyDown={(event) => {
-                  closeOnEscape(event);
                   if (event.key !== "Enter") return;
                   // The picker lives inside the save form, so Enter would
                   // otherwise submit the document instead of searching.
@@ -413,7 +437,6 @@ export function DocumentEditorBoard({
               <button
                 type="button"
                 onClick={() => runSearch(keyword)}
-                onKeyDown={closeOnEscape}
                 disabled={searching}
                 className={PILL_BUTTON}
               >
@@ -440,33 +463,44 @@ export function DocumentEditorBoard({
               </p>
             ) : (
               <ul className="mt-sm">
-                {candidates.map((memo) => (
-                  <li
-                    key={memo.memoId}
-                    className={`${ROW} border-t border-neutral-100 first:border-t-0`}
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-xs font-medium tabular-nums tracking-label text-neutral-400">
-                        {sourcePostedLabel(memo.postedAt)}
-                      </span>
-                      <span className="mt-1.5 line-clamp-2 text-base leading-relaxed wrap-break-word text-neutral-700">
-                        {memo.snippet}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => attach(memo)}
-                      onKeyDown={closeOnEscape}
-                      disabled={attachedIds.has(memo.memoId) || full}
-                      className={PILL_BUTTON}
+                {candidates.map((memo) => {
+                  const attached = attachedIds.has(memo.memoId);
+                  return (
+                    <li
+                      key={memo.memoId}
+                      className={`${ROW} border-t border-neutral-100 first:border-t-0`}
                     >
-                      {attachedIds.has(memo.memoId) ? "追加済み" : "追加"}
-                    </button>
-                  </li>
-                ))}
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-medium tabular-nums tracking-label text-neutral-400">
+                          {sourcePostedLabel(memo.postedAt)}
+                        </span>
+                        <span className="mt-1.5 line-clamp-2 text-base leading-relaxed wrap-break-word text-neutral-700">
+                          {memo.snippet}
+                        </span>
+                      </span>
+                      {/* `aria-disabled` rather than `disabled`, because the
+                          press is what turns this very button inert and the
+                          browser blurs a `disabled` element: focus would leave
+                          the picker for `<body>` and take Escape with it. It
+                          only announces the state, so the handler guards
+                          itself. */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (attached || full) return;
+                          attach(memo);
+                        }}
+                        aria-disabled={attached || full}
+                        className={PILL_BUTTON}
+                      >
+                        {attached ? "追加済み" : "追加"}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
-          </div>
+          </search>
         ) : null}
       </section>
 

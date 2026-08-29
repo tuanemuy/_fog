@@ -55,10 +55,11 @@ export function toMemoView(row: MemoRowView): MemoView {
 /**
  * Projects one timeline row.
  *
- * `sourceDocuments` is resolved on the far side, in the same read as the
- * memos themselves, so all three timeline entries — `getTimeline`,
- * `jumpToDate`, `showMemoInTimeline` — carry it without each arranging the
- * reverse lookup for itself.
+ * `sourceDocuments` is resolved on the far side, inside the same
+ * transaction as the memos but by two further reads for the whole page, so
+ * all three timeline entries — `getTimeline`, `jumpToDate`,
+ * `showMemoInTimeline` — carry it without each arranging the reverse lookup
+ * for itself.
  */
 export function toTimelineItemView(row: TimelineItemRowView): TimelineItemView {
   return { ...toMemoView(row), sourceDocuments: row.sourceDocuments };

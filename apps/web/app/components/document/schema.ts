@@ -22,7 +22,7 @@ import { TOPIC_ID_MAX_LENGTH } from "@/components/topics/schema";
  */
 export const DOCUMENT_TITLE_MAX_LENGTH = 800;
 
-export const DOCUMENT_BODY_MAX_LENGTH = 2_000_000;
+export const DOCUMENT_BODY_MAX_LENGTH = 4_000_000;
 
 /**
  * The `documentId` ceiling, shared with every boundary that carries one —

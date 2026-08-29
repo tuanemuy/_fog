@@ -1,6 +1,6 @@
 import type { SourceMemoView } from "@repo/core/application/knowledge/view";
 import {
-  DISPLAY_TIME_ZONE,
+  dayLabel,
   timeLabel,
   type TrailStep,
 } from "@/components/timeline/format";
@@ -9,26 +9,20 @@ import {
  * How the document screens render instants, and how the memo end of the
  * memo⇄document trail reads.
  *
- * The zone and `TrailStep` both come from the timeline's formatters rather
- * than from a second copy of them: the two screens link into each other, so
- * a memo must not be read one way here and another there, and taking the
- * shape from there is what keeps the dependency one-way.
+ * The formatters and `TrailStep` both come from the timeline rather than
+ * from a second copy of them: the two screens link into each other, so a
+ * memo must not be read one way here and another there, and taking them
+ * from there is what keeps the dependency one-way.
+ *
+ * 「2026年7月20日 12:42 PM 更新」— when the document was last written to.
  */
-const DAY_LABEL = new Intl.DateTimeFormat("ja-JP", {
-  timeZone: DISPLAY_TIME_ZONE,
-  year: "numeric",
-  month: "long",
-  day: "numeric",
-});
-
-/** 「2026年7月20日 12:42 PM 更新」— when the document was last written to. */
 export function documentUpdatedLabel(at: Date): string {
-  return `${DAY_LABEL.format(at)} ${timeLabel(at)} 更新`;
+  return `${dayLabel(at)} ${timeLabel(at)} 更新`;
 }
 
 /** 「2026年7月20日 12:30 PM」— when a source memo was posted. */
 export function sourcePostedLabel(at: Date): string {
-  return `${DAY_LABEL.format(at)} ${timeLabel(at)}`;
+  return `${dayLabel(at)} ${timeLabel(at)}`;
 }
 
 /**

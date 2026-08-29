@@ -533,7 +533,7 @@ describe("DocumentRepository.insertRevision", () => {
   // `(document_id, revision_number)` is what makes history linear, and two
   // writers arriving at the same number is a race the caller can retry out
   // of — unlike the revision id's own key, which is freshly minted.
-  it("translates a repeated revision number into ConflictError", async () => {
+  it("translates a repeated revision number into ConflictError(OPTIMISTIC_LOCK_FAILURE)", async () => {
     await withUserData(({ repository }) => {
       const first = newDocument();
       repository.insert(first.document);
@@ -549,6 +549,8 @@ describe("DocumentRepository.insertRevision", () => {
         raised = error;
       }
       expect(isConflictError(raised)).toBe(true);
+      if (!isConflictError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("OPTIMISTIC_LOCK_FAILURE");
     });
   });
 });

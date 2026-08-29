@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createDocumentSchema,
+  DOCUMENT_BODY_MAX_LENGTH,
   DOCUMENT_ID_MAX_LENGTH,
   documentDetailSchema,
   isDisplayableDocumentId,
@@ -73,6 +74,24 @@ describe("createDocumentSchema", () => {
       createDocumentSchema.safeParse({ ...valid, title: "あ".repeat(201) })
         .success,
     ).toBe(true);
+  });
+
+  // The domain's bound, restated because `DocumentBody` keeps it private.
+  const DOMAIN_BODY_MAX_CODE_POINTS = 1_000_000;
+
+  it("lets an over-long-by-the-domain body through to the domain", () => {
+    const overLong = "🙂".repeat(DOMAIN_BODY_MAX_CODE_POINTS + 1);
+    expect(overLong.length).toBe((DOMAIN_BODY_MAX_CODE_POINTS + 1) * 2);
+    expect(
+      createDocumentSchema.safeParse({ ...valid, body: overLong }).success,
+    ).toBe(true);
+  });
+
+  // The case above is the worst one a single ceiling has to clear, so the
+  // ceiling is pinned rather than only sampled: at exactly twice the bound
+  // that body would fail here instead of reaching `DocumentBody`.
+  it("holds the body ceiling at four times the domain's bound", () => {
+    expect(DOCUMENT_BODY_MAX_LENGTH).toBe(DOMAIN_BODY_MAX_CODE_POINTS * 4);
   });
 
   it("refuses more sources than a page of them", () => {

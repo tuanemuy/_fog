@@ -746,14 +746,18 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
    * no unit of work, because the transaction scope is this object. So the
    * value objects are rebuilt at this entry — the second validation point.
    *
-   * **The topic is touched, and that touch is the whole of the race
-   * exclusion.** Reading the topic under its OCC token and writing it back
-   * unchanged serialises this creation against a concurrent `trashTopic`
+   * **The topic is touched, but what excludes the race is the
+   * serialisation, not that touch.** The unit of work is one
+   * `transactionSync`, so this creation and a concurrent `trashTopic`
    * (which decides its set-deletion members from `listActiveByTopic`) or
-   * archive toggle: one of the two loses on `version` and raises
-   * `ConflictError`. Without it, a document could be born active under a
-   * topic that has just gone to the trash — a state no later read would
-   * repair (`spec/usecases/knowledge.md#createDocument`).
+   * archive toggle on the same topic run one after the other, and
+   * whichever goes second stacks onto the `version` the first advanced:
+   * creation first and the trash picks the new document up, trash first
+   * and the `findById` above answers `null`. Neither side conflicts. The
+   * `version` the touch spends bites a writer that holds the topic's OCC
+   * token across a transaction boundary, a shape only a direct
+   * `TopicRepository` call can take
+   * (`spec/usecases/knowledge.md#createDocument`).
    *
    * **A cited memo that is absent, in the trash or somebody else's is one
    * answer**, and a single one of them fails the whole creation:

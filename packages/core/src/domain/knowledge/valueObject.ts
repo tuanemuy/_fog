@@ -207,6 +207,14 @@ export const DocumentTitle = {
  * The empty string is accepted: a document that has been created and not
  * yet written is a legitimate state. The value is stored verbatim, since
  * leading and trailing whitespace can be part of the markup.
+ *
+ * **Limit: the maximum counts code points, and passing it does not mean the
+ * body can be stored.** The Durable Object's 2 MB row cap is measured in
+ * bytes, so a multi-byte body reaches the platform's limit first — around
+ * 700,000 code points of three-byte text — and surfaces as
+ * `SystemError(DatabaseError)` from the write rather than as a
+ * `BusinessRuleError` from here. Issue #101 tracks restating the maximum in
+ * bytes.
  */
 export type DocumentBody = string & { readonly [documentBodyBrand]: true };
 

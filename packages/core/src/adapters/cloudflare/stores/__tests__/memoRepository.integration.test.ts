@@ -354,9 +354,9 @@ describe("MemoRepository.listByIdsIncludingTrashed", () => {
  */
 describe("MemoRepository.listActiveByIds", () => {
   // The OCC token is half of what `spec/domains/memo.md` asks this read to
-  // return, and its only caller counts the results without ever opening
-  // one — so this is the only place a token taken off the wrong column
-  // would be seen.
+  // return, and its only caller compares the ids it asked for against the
+  // ones that came back, without ever opening the token — so this is the
+  // only place a token taken off the wrong column would be seen.
   it("answers the active memos with each row's own version", async () => {
     await withMemo(async (seam, storage) => {
       insertMemoRow(storage, "memo-edited", "active", 7);
@@ -377,6 +377,16 @@ describe("MemoRepository.listActiveByIds", () => {
         [MEMO_ID, 0],
         ["memo-edited", 7],
       ]);
+    });
+  });
+
+  it("answers once for an id asked for twice", async () => {
+    await withMemo(async (seam) => {
+      const memos = await seam.runUnitOfWork((ctx) =>
+        ctx.memoRepository.listActiveByIds([MEMO_ID, MEMO_ID]),
+      );
+
+      expect(memos.map((memo) => memo.entity.id)).toEqual([MEMO_ID]);
     });
   });
 

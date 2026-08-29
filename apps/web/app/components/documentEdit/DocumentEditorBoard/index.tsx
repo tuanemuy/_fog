@@ -1,8 +1,10 @@
 "use client";
 
+import { snippetOf } from "@repo/core/domain/common/text";
 import { Link, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
+  type KeyboardEvent,
   useActionState,
   useEffect,
   useId,
@@ -91,15 +93,6 @@ type SelectedMemo = Readonly<{
 type FormState = { error: SerializedError | null };
 const NO_ERROR: FormState = { error: null };
 
-const SNIPPET_MAX_LENGTH = 140;
-
-function snippetOf(body: string): string {
-  const characters = [...body];
-  return characters.length <= SNIPPET_MAX_LENGTH
-    ? body
-    : `${characters.slice(0, SNIPPET_MAX_LENGTH).join("")}…`;
-}
-
 /**
  * The new-document editor (P-09, new mode).
  *
@@ -150,6 +143,7 @@ export function DocumentEditorBoard({
 
   const formMessageRef = useRef<HTMLParagraphElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
   const keywordRef = useRef<HTMLInputElement>(null);
   const pickerToggleRef = useRef<HTMLButtonElement>(null);
 
@@ -241,25 +235,37 @@ export function DocumentEditorBoard({
     }
   }, NO_ERROR);
 
+  // The mock sizes the body to its content; `rows={16}` is only the resting
+  // shape it starts at. A document runs to a million characters, so a fixed
+  // box would put everything past the sixteenth line behind an inner
+  // scrollbar and the writer would never see the whole of what they wrote.
+  // `scrollHeight` is the content height exactly here, the field carrying
+  // neither padding nor border, so re-measuring cannot creep upwards.
+  useEffect(() => {
+    const node = bodyRef.current;
+    if (node === null) return;
+    node.style.height = "auto";
+    if (body.length > 0) node.style.height = `${node.scrollHeight}px`;
+  }, [body]);
+
   // The submit button is disabled while the save is in flight, so a failure
   // drops focus to `<body>`; the banner takes it, as in LoginForm.
   useEffect(() => {
     if (formState.error !== null) formMessageRef.current?.focus();
   }, [formState]);
 
-  // An expanded region that only closed on its own toggle would stay open
-  // behind the next thing the reader does, and Escape is what the menus and
-  // the sheets in this app already answer to.
-  useEffect(() => {
-    if (!picking) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setPicking(false);
-      pickerToggleRef.current?.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [picking]);
+  // Escape closes the picker, but only when it is the picker the key was
+  // pressed in. The popovers in this app listen on `document` because focus
+  // is theirs while they are open; this region expands inline and leaves the
+  // title and the body reachable, where Escape is how an IME takes back a
+  // conversion — a listener that wide would pull the writer out of the
+  // sentence they are in.
+  const closeOnEscape = (event: KeyboardEvent<HTMLElement>) => {
+    if (!picking || event.key !== "Escape" || event.nativeEvent.isComposing) {
+      return;
+    }
+    closePicker();
+  };
 
   const attachedIds = new Set(selected.map((memo) => memo.memoId));
   const full = selected.length >= SOURCE_MEMO_IDS_MAX;
@@ -310,6 +316,7 @@ export function DocumentEditorBoard({
       ) : null}
 
       <textarea
+        ref={bodyRef}
         rows={16}
         value={body}
         onChange={(event) => setBody(event.currentTarget.value)}
@@ -323,9 +330,12 @@ export function DocumentEditorBoard({
         aria-label="出典メモ"
         className="mt-section border-t border-neutral-100 pt-lg"
       >
-        <h4 className="text-xs font-semibold tracking-label text-neutral-600">
+        {/* `h3` and not `h4`: the title of a document being written is an
+            `<input>`, so this is the first heading under the route's `h2` —
+            the level the reading screens give the same section. */}
+        <h3 className="text-xs font-semibold tracking-label text-neutral-600">
           出典
-        </h4>
+        </h3>
         {selected.length > 0 ? (
           <ul className="mt-3">
             {selected.map((memo) => (
@@ -364,6 +374,7 @@ export function DocumentEditorBoard({
             }
             openPicker();
           }}
+          onKeyDown={closeOnEscape}
           disabled={!picking && full}
           aria-expanded={picking}
           aria-controls={picking ? pickerId : undefined}
@@ -382,10 +393,16 @@ export function DocumentEditorBoard({
                 value={keyword}
                 onChange={(event) => setKeyword(event.currentTarget.value)}
                 onKeyDown={(event) => {
+                  closeOnEscape(event);
                   if (event.key !== "Enter") return;
                   // The picker lives inside the save form, so Enter would
                   // otherwise submit the document instead of searching.
                   event.preventDefault();
+                  // Firefox and Safari report the Enter that settles an IME
+                  // conversion as an ordinary `Enter`, so without this the
+                  // first press of a Japanese keyword searches for whatever
+                  // the reader had not finished choosing yet.
+                  if (event.nativeEvent.isComposing || searching) return;
                   runSearch(keyword);
                 }}
                 placeholder="メモを検索"
@@ -396,6 +413,7 @@ export function DocumentEditorBoard({
               <button
                 type="button"
                 onClick={() => runSearch(keyword)}
+                onKeyDown={closeOnEscape}
                 disabled={searching}
                 className={PILL_BUTTON}
               >
@@ -438,6 +456,7 @@ export function DocumentEditorBoard({
                     <button
                       type="button"
                       onClick={() => attach(memo)}
+                      onKeyDown={closeOnEscape}
                       disabled={attachedIds.has(memo.memoId) || full}
                       className={PILL_BUTTON}
                     >

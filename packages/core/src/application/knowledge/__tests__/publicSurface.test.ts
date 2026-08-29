@@ -49,6 +49,10 @@ describe("the knowledge usecases' public surface", () => {
     expect(noActor<GetTopicInput>({ userId: "u", topicId: "t" })).toBe(true);
     // `getDocument` is published to both and still has no actor: nothing
     // in reading a document could branch on who asked (TC-getDocument-008).
+    // **Limit: this is the type alone.** No AI-facing presentation wires
+    // `getDocument` yet, so "an AI caller gets the same result" has no run
+    // to assert on here; what is held is that the input carries nothing to
+    // branch on.
     expect(noActor<GetDocumentInput>({ userId: "u", documentId: "d" })).toBe(
       true,
     );

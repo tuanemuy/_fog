@@ -129,3 +129,34 @@ spec/design/pages/document.html はドキュメント本文の上に**所属ト�
 - 追随: トピック名だけを解決する軽い読み取り（`TopicRepository.listByIds` を使うユースケース、または `getDocument` 出力への `topicName` 追加）を spec 側で検討する余地がある。実装を先に変えず、spec-sync の題材として残す
 
 ---
+
+## ADR-006: トピック touch のレース排除は OCC ではなく単一 `transactionSync` による直列化である
+
+### Context
+
+ADR-002 は「衝突は `createDocument` ではなく並行する `trashTopic` / `updateTopic` の側に出る」と結論したが、この根拠は誤りだった。実装を確かめると次の 3 点が成り立つ。
+
+- `updateTopic`（`packages/core/src/adapters/cloudflare/userDataDurableObject.ts`）は `findById` と `save` を 1 つの同期 UoW コールバックに収めており、呼び出し側に `expectedVersion` を渡す入口を持たない。spec の `trashTopic` の処理フロー（手順 2〜5）も同形である
+- したがって、どちらのユースケースもトランザクション境界をまたいで古い OCC トークンを保持できない
+- UoW コールバックが単一の `transactionSync` である以上、同一トピックへの `createDocument` と `trashTopic` / `updateTopic` は完全に直列化される
+
+3 点目から、衝突は**どちら側にも出ない**。後から入った側は先行が進めた `version` の上に積まれるだけである。ADR-002 が「反対側に出る」と読んだのは、並行する側が createDocument の開始より前にトークンを取得できると仮定したためで、その仮定が実装と合っていなかった。
+
+### Decision
+
+**「ソフトデリート済みトピック配下に active ドキュメントが生まれる」レースを排除しているのは直列化そのものである、と spec を訂正する。**
+
+排除の中身は順序で尽きる。先に作成が入れば `trashTopic` の `listActiveByTopic` が新ドキュメントを拾い、先に trash が入れば `createDocument` の手順 2 の `findById` が `null` を返して `NotFoundError` になる（TC-createDocument-015）。touch が消費する `version` が効く相手は、トランザクション境界をまたいでトピックの OCC トークンを保持する書き手だけであり、その形を取れるのは `TopicRepository` の直呼びに限られる。
+
+TC は番号を据え置いたまま次のように意味を入れ替えた。
+
+- `TC-createDocument-021`: 境界をまたいでトークンを保持する書き手の `save` が `ConflictError("OPTIMISTIC_LOCK_FAILURE")` になる。「現行ユースケースにこの形は無い」という限界を期待結果に併記する（既存のリポジトリ直呼びテストがそのまま準拠する）
+- `TC-createDocument-022`: `createDocument` と `updateTopic` が単一 `transactionSync` で直列化され、トピックの `version` が 2 進みどちらも `ConflictError` にならない（ユースケース経由のテストを 1 本追加した）
+
+`Topic.touch` が `version` を進めないようにする変異で追加テストが red になることは確認済み。
+
+### Consequences
+
+- 良い点: testcases / inventory / usecases の 3 ファイルが 1 つの答えを持つ。到達不能なエラーケース（`createDocument` が touch の競合で `ConflictError` を返す）が spec から消えた
+- トレードオフ: touch は「レース排除のため」という当初の理由を失い、残る効果は「ドキュメントを得たトピックは更新されたトピックである」という `version` / `updated_at` の前進のみになる。touch 自体を残すべきかは spec-revise の持ち分として本 PR では判断しない
+- 追随: `packages/core/src/adapters/cloudflare/userDataDurableObject.ts` の `createDocument` と `packages/core/src/domain/knowledge/entity.ts` の `Topic.touch` の JSDoc に、ADR-002 と同じ「衝突は反対側に出る」という記述が残っている。別担当・別 Issue の持ち分として訂正が要る

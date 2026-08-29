@@ -89,7 +89,6 @@ import {
 } from "./durableObjectBase";
 import {
   type KnowledgeReadContext,
-  memoNotFound,
   readDocument,
   readDocumentSourceMemos,
   readDocumentsReferencingMemo,
@@ -97,10 +96,10 @@ import {
   readTopicDetail,
   readTopicList,
   toDocumentRowView,
-  topicNotFound,
   toTopicRowView,
 } from "./knowledgeReads";
 import { isInitialized } from "./migrationGate";
+import { memoNotFound, topicNotFound } from "./notFound";
 import { canonicalPayloadDigest } from "./payloadDigest";
 import { USER_DATA_MIGRATION_PLAN } from "./schema/userData";
 import { assertTimelineLimit } from "./stores/memoRepository";

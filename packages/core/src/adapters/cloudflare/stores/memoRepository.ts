@@ -341,7 +341,7 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     if (memo.status !== "active") {
       throw new SystemError(
         SystemErrorCode.DataIntegrityError,
-        "A timeline read returned a memo that is not active",
+        "A read restricted to active memos returned one that is not",
       );
     }
     return memo;

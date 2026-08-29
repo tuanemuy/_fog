@@ -418,6 +418,9 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
         }
 
         for (const [documentId, memoIds] of memoIdsByDocument) {
+          // A document that is not active carries no entry: it is in the
+          // trash or already gone, and remaking one would put it back into
+          // search results.
           const row = findActiveDocumentRow(documentId);
           if (row === null) continue;
           projectDocument(row, memoIds);

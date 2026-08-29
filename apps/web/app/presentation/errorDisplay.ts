@@ -54,6 +54,10 @@ function renderBusinessMessage(code: string | null): string | null {
       return "タイトルは200文字以内で入力してください";
     case KnowledgeErrorCode.DocumentBodyTooLong:
       return "本文は1,000,000文字以内で入力してください";
+    // **The three change-reason codes reach no screen yet.** A change reason
+    // is posted only by the editor's edit mode, which the slice that owns
+    // editing brings; the wording waits here so that slice adds a field
+    // rather than a row of this table.
     case KnowledgeErrorCode.EmptyChangeReason:
       return "変更理由を入力してください";
     case KnowledgeErrorCode.ChangeReasonMultiline:

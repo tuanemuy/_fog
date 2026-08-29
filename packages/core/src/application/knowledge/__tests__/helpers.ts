@@ -41,10 +41,10 @@ const AT = new Date("2026-07-10T09:00:00.000Z");
 /**
  * Writes a document row directly.
  *
- * The write path exists now, but it insists on a live topic and on every
- * cited memo being there, and it decides the id and the timestamps itself;
- * the read suites want a document in a chosen state, so they place one
- * rather than arrange for it.
+ * The write path insists on a live topic and on every cited memo being
+ * there, and it decides the id and the timestamps itself; the read suites
+ * want a document in a chosen state, so they place one rather than arrange
+ * for it.
  */
 export async function seedDocument(
   userId: string,

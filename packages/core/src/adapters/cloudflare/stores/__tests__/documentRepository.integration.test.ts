@@ -68,9 +68,9 @@ async function withUserData(
 /**
  * Writes a document row directly.
  *
- * The write path exists now, but it insists on a live topic and on every
- * cited memo being there; these suites want the stored state alone, so
- * they place it rather than arrange for it.
+ * The write path insists on a live topic and on every cited memo being
+ * there; these suites want the stored state alone, so they place it rather
+ * than arrange for it.
  */
 function insertDocument(
   storage: DurableObjectStorage,

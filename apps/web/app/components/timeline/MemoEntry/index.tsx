@@ -18,16 +18,13 @@ import {
   useTransition,
 } from "react";
 import {
-  selectTrailSection,
-  sourceDocumentStep,
-} from "@/components/document/format";
-import {
   revisionLabel,
   revisionTimeLabel,
 } from "@/components/memoHistory/format";
 import {
   conflictActorLabel,
   memoElementId,
+  sourceDocumentStep,
   timeLabel,
 } from "@/components/timeline/format";
 import { MemoBodyText } from "@/components/timeline/memoText";
@@ -568,19 +565,18 @@ function JumpArrowIcon({ muted }: { muted: boolean }) {
 /**
  * The documents this memo was used as a source for (S-TL-07).
  *
- * This is the memo side of the same trail P-08 draws, so which step leads
- * anywhere and how many of them there have to be for the area to appear
- * are both `document/format.ts`'s answers rather than a second copy of
- * them here. A soft-deleted document is a `<span>` and not a disabled
- * link; a hard-deleted one never reaches this list, so a memo nothing
- * points at draws nothing rather than an empty row.
+ * This is the memo side of the same trail P-08 draws, and whether a step
+ * leads anywhere is `sourceDocumentStep`'s answer, shared with it. A
+ * soft-deleted document is a `<span>` and not a disabled link; a
+ * hard-deleted one never reaches this list, so a memo nothing points at
+ * draws nothing rather than an empty row.
  */
 function SourceDocumentLinks({
   documents,
 }: {
   documents: readonly SourceDocumentView[];
 }) {
-  if (selectTrailSection(documents.length) === "hidden") return null;
+  if (documents.length === 0) return null;
   return (
     <div className="mt-2.5 flex flex-wrap items-center gap-sm">
       {documents.map((document) => {

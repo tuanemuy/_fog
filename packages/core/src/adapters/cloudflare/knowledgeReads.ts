@@ -1,4 +1,3 @@
-import { NotFoundError } from "@repo/core/application/errors";
 import type { UserDataUnitOfWorkContext } from "@repo/core/application/execution/unitOfWork";
 import type {
   DocumentRowView,
@@ -13,7 +12,7 @@ import type {
   TopicRowView,
 } from "@repo/core/application/knowledge/rpc";
 import type { SourceDocumentRowView } from "@repo/core/application/memo/rpc";
-import { codePointLength } from "@repo/core/domain/common/text";
+import { snippetOf } from "@repo/core/domain/common/text";
 import type { Versioned } from "@repo/core/domain/common/transactionalRepository";
 import type {
   ActiveDocument,
@@ -26,19 +25,24 @@ import type {
 } from "@repo/core/domain/knowledge/valueObject";
 import type { Memo } from "@repo/core/domain/memo/entity";
 import type { MemoId } from "@repo/core/domain/memo/valueObject";
+import { documentNotFound, memoNotFound, topicNotFound } from "./notFound";
 
 /**
- * The reads the topic screens are composed of, as pure functions over the
- * unit-of-work context.
+ * The reads the knowledge screens are composed of, as pure functions over
+ * the unit-of-work context: the topic list and one topic (P-06 / P-07), one
+ * document and the memos behind it (P-08), the documents one memo is a
+ * source of, and the「→ ドキュメントX」trail a whole timeline page carries
+ * (P-04).
  *
  * **They are separate from the Durable Object's entry points on purpose.**
  * What has to hold here is that the cost does not grow with the number of
- * topics or documents — one read for the documents of every topic, one for
- * the links of every document, one for the memos behind them — and that is
- * a property of the composition and not of the storage. Extracted, it can
- * be measured by counting the calls a fake context receives; left inside a
- * DO method, the only way to see a loop creep back in would be to read the
- * code.
+ * topics, documents, sources or rows on a page — one read for the documents
+ * of every topic, one for the links of every document, one for the memos
+ * behind them, and for the timeline trail one read for the links of a whole
+ * page and one for the documents they name — and that is a property of the
+ * composition and not of the storage. Extracted, it can be measured by
+ * counting the calls a fake context receives; left inside a DO method, the
+ * only way to see a loop creep back in would be to read the code.
  *
  * Each of those reads is one call and not necessarily one statement: the
  * store splits a list of ids into runs of 100 (`stores/bindChunks.ts`), so
@@ -51,51 +55,6 @@ export type KnowledgeReadContext = Pick<
   UserDataUnitOfWorkContext,
   "topicRepository" | "documentRepository" | "memoRepository"
 >;
-
-/**
- * How much of a memo's body travels with a source link.
- *
- * Cut here, on the object's side, rather than by the screen: a topic whose
- * documents cite a hundred memos would otherwise put a hundred full bodies
- * — up to 10,000 code points each — on the wire so that the list could show
- * two lines of each.
- */
-const SNIPPET_MAX_LENGTH = 140;
-
-const ELLIPSIS = "…";
-
-function snippetOf(body: string): string {
-  if (codePointLength(body) <= SNIPPET_MAX_LENGTH) return body;
-  return `${[...body].slice(0, SNIPPET_MAX_LENGTH).join("")}${ELLIPSIS}`;
-}
-
-/**
- * The one answer for "absent", "in the trash" and "somebody else's".
- *
- * Written once so the three cannot drift into three messages, which is what
- * would let a caller tell them apart — the trash is invisible from the AI
- * surface and another user's topic must not be knowable at all.
- */
-export function topicNotFound(): NotFoundError {
-  return new NotFoundError("TOPIC_NOT_FOUND", "The topic was not found");
-}
-
-/** The same one answer, for documents. */
-export function documentNotFound(): NotFoundError {
-  return new NotFoundError("DOCUMENT_NOT_FOUND", "The document was not found");
-}
-
-/**
- * The same one answer, for memos.
- *
- * It never names an id, which matters most where several were asked for at
- * once: telling a caller *which* of the memos it cited was refused would
- * leak the existence of a trashed one as surely as accepting it would
- * (S-AI-03).
- */
-export function memoNotFound(): NotFoundError {
-  return new NotFoundError("MEMO_NOT_FOUND", "The memo was not found");
-}
 
 export function toTopicRowView(topic: LiveTopic): TopicRowView {
   return {

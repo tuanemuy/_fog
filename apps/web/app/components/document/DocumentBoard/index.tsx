@@ -8,7 +8,6 @@ import { Link } from "@tanstack/react-router";
 import { DocumentBodyText } from "@/components/document/documentText";
 import {
   documentUpdatedLabel,
-  selectTrailSection,
   sourceMemoStep,
   sourcePostedLabel,
 } from "@/components/document/format";
@@ -46,6 +45,10 @@ function JumpIcon({ muted }: { muted: boolean }) {
  *
  * The line above the title is the topic the document belongs to, which is
  * also the way back into it.
+ *
+ * The「出典」area is absent rather than empty when there are no source
+ * memos: a bare heading would claim the document has a trail it does not
+ * (`spec/pages/index.md#P-08`).
  *
  * **The title is an `<h3>`, not the `<h1>` the design mock draws.** The
  * shell puts an `<h1 class="sr-only">` on every screen and the route adds
@@ -87,11 +90,15 @@ export function DocumentBoard({
         {documentUpdatedLabel(document.updatedAt)}
       </p>
 
-      <div className="mt-section leading-loose">
+      {/* The mock's `.doc-body`: paragraphs and list items are read at
+          `--leading-loose`, one step looser than the `leading-normal` the
+          memo renderer writes onto each of them. A bare `leading-loose`
+          here would be inherited by neither, so the two are named. */}
+      <div className="mt-section [&_li]:leading-loose [&_p]:leading-loose">
         <DocumentBodyText body={document.body} />
       </div>
 
-      {selectTrailSection(sourceMemos.length) === "list" ? (
+      {sourceMemos.length > 0 ? (
         <section
           aria-label="元になったメモ"
           className="mt-section border-t border-neutral-100 pt-lg"

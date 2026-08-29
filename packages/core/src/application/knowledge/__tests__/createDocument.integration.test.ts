@@ -579,15 +579,11 @@ describe("createDocument", () => {
     expect(after?.status).toBe(before?.status);
   });
 
-  // TC-createDocument-021 / 022 / AC-8. The creation reads and touches the
-  // topic inside one `transactionSync`, so the conflict can never land on
-  // *this* side — nothing can interleave between the read and the write.
-  // What the touch buys is that it lands on the other one: a concurrent
-  // `trashTopic` or archive toggle holding the token from before the
-  // creation now writes zero rows, which is what stops an active document
-  // being born under a topic that has just gone to the trash. That is the
-  // property measured here, since the version this creation spent is the
-  // only observable it leaves behind.
+  // TC-createDocument-021 / AC-8. The version the touch spends is what
+  // invalidates a token held across a transaction boundary. Only a direct
+  // `TopicRepository` call can hold one: every usecase reads and writes the
+  // topic inside one `transactionSync`, so the repository is driven
+  // directly here rather than through a usecase that cannot express it.
   it("spends the topic's version, so a writer holding the older token loses", async () => {
     const { container, userId, topicId } = await withTopic();
     const stale = await inTopicRepository(userId, (repository) => {
@@ -622,6 +618,64 @@ describe("createDocument", () => {
     expect(isConflictError(raised)).toBe(true);
     if (!isConflictError(raised)) throw new Error("unreachable");
     expect(raised.code).toBe("OPTIMISTIC_LOCK_FAILURE");
+  });
+
+  // TC-createDocument-022 / AC-8. What excludes the race is the
+  // serialisation, not the token the touch spends: the unit of work is one
+  // `transactionSync`, so a creation and an update of the same topic run
+  // one after the other, and whichever goes second reads the version the
+  // first advanced and stacks onto it. Neither conflicts, in either order.
+  it("serialises with updateTopic and stacks the topic's version", async () => {
+    const { container, userId, topicId } = await withTopic();
+    const before = (await topicRowOf(userId, topicId))?.version;
+
+    const created = await createDocument({
+      container,
+      input: {
+        userId,
+        actor: userActor(userId),
+        topicId,
+        title: "覚書",
+        body: BODY,
+        sourceMemoIds: [],
+      },
+    });
+    const renamed = await updateTopic({
+      container,
+      input: { userId, topicId, name: "刷新の記録" },
+    });
+
+    expect(before).toBe(0);
+    expect(renamed.version).toBe(2);
+    expect(renamed.name).toBe("刷新の記録");
+    expect(await topicRowOf(userId, topicId)).toEqual(
+      expect.objectContaining({ name: "刷新の記録", version: 2 }),
+    );
+    expect(await documentRowOf(userId, created.id)).toEqual(
+      expect.objectContaining({ topic_id: topicId, status: "active" }),
+    );
+
+    // The other order: the creation is the one that goes second now, and
+    // it touches the version the rename left behind rather than the one it
+    // would have read before it.
+    const after = await createDocument({
+      container,
+      input: {
+        userId,
+        actor: userActor(userId),
+        topicId,
+        title: "二通目",
+        body: BODY,
+        sourceMemoIds: [],
+      },
+    });
+
+    expect(await topicRowOf(userId, topicId)).toEqual(
+      expect.objectContaining({ name: "刷新の記録", version: 3 }),
+    );
+    expect(await documentRowOf(userId, after.id)).toEqual(
+      expect.objectContaining({ topic_id: topicId, status: "active" }),
+    );
   });
 
   // TC-createDocument-024. The AI path reaches the same entry and produces

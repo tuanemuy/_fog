@@ -7,13 +7,13 @@ import {
   initialiseUserData,
   seamOf,
 } from "../../../adapters/cloudflare/__tests__/helpers";
-import { createDocument } from "../../knowledge/createDocument";
-import { createTopic } from "../../knowledge/createTopic";
 import {
   createTestContainer,
   inUserDataStorage,
   userDataStub,
 } from "../../identity/__tests__/helpers";
+import { createDocument } from "../../knowledge/createDocument";
+import { createTopic } from "../../knowledge/createTopic";
 
 export {
   capture,

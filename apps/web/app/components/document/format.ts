@@ -1,8 +1,8 @@
 import type { SourceMemoView } from "@repo/core/application/knowledge/view";
 import {
   dayLabel,
-  timeLabel,
   type TrailStep,
+  timeLabel,
 } from "@/components/timeline/format";
 
 /**

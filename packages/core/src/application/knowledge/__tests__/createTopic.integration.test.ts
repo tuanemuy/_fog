@@ -29,9 +29,10 @@ describe("createTopic", () => {
     expect((await topicRowOf(userId, topic.id))?.name).toBe("読書メモ");
   });
 
-  // AC-7 / TC-createTopic-001. A topic has no index entry at all: the name
-  // a search result shows is joined from `topics`, so an entry written
-  // here would put topics into results they must never appear in.
+  // TC-createTopic-001 / `spec/domains/knowledge.md#Topic`, whose index
+  // column reads "なし" for `create`. A topic has no index entry at all:
+  // the name a search result shows is joined from `topics`, so an entry
+  // written here would put topics into results they must never appear in.
   it("writes nothing to the search index", async () => {
     const { container, userId } = await withAccount();
 

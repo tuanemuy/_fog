@@ -37,8 +37,10 @@ describe("updateTopic", () => {
     expect((await topicRowOf(userId, topicId))?.name).toBe("新しい名前");
   });
 
-  // AC-7 / TC-updateTopic-001 / 002. Renaming is reflected in search
-  // results by the join, so there is nothing to re-project.
+  // TC-updateTopic-001 / 002 / `spec/domains/knowledge.md#Topic`, whose
+  // index column reads "なし" for `rename` and for `archive` alike.
+  // Renaming is reflected in search results by the join, so there is
+  // nothing to re-project.
   it("writes nothing to the search index", async () => {
     const { container, userId, topicId } = await withTopic();
 

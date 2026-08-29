@@ -78,7 +78,7 @@ function activeDocument(
       topicId: TopicId.create(topicId),
       title: DocumentTitle.create(`題 ${id}`),
       body: DocumentBody.create(""),
-      latestRevision: RevisionNumber.first(),
+      latestRevision: RevisionNumber.create(1),
       version: Version.initial(),
       createdAt: NOW,
       updatedAt: NOW,

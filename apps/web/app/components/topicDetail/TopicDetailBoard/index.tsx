@@ -326,6 +326,7 @@ export function TopicDetailBoard({
 
   const toggleArchived = () => {
     setMenuOpen(false);
+    menuButtonRef.current?.focus();
     const archived = current.status !== "archived";
     startToggling(async () => {
       showPending({
@@ -353,7 +354,9 @@ export function TopicDetailBoard({
   // `aria-disabled` rather than `disabled`, because a `role="menu"` whose
   // every item is unreachable has nowhere to put focus while a save is in
   // flight. It only announces the state, so each handler guards itself.
-  const editInert = saving || toggling;
+  // Both go inert while the editor is open: reopening it would overwrite
+  // what has been typed with the server's values, with nothing asked.
+  const editInert = saving || toggling || view.editing;
   const toggleInert = toggling || saving || view.editing;
 
   return (

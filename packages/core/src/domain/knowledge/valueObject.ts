@@ -1,3 +1,16 @@
+/**
+ * The knowledge domain's value objects.
+ *
+ * **Limit: this is the slice's share of
+ * `spec/domains/knowledge.md#値オブジェクト`, not the whole of that
+ * section** — unlike {@link KnowledgeErrorCode}, which is a roster and
+ * carries every code its own section names. `DocumentRevisionId`,
+ * `ChangeReason` and `DocumentPatch`, and `RevisionNumber`'s `first()` /
+ * `next(n)`, arrive with the revision-writing slice that calls them, the
+ * `DocumentPatch` among them carrying the `apply` behaviour that defines a
+ * patch.
+ */
+
 import { codePointLength } from "@repo/core/domain/common/text";
 import { BusinessRuleError } from "@repo/core/domain/error";
 import { KnowledgeErrorCode } from "./errorCode";
@@ -9,7 +22,6 @@ const DOCUMENT_BODY_MAX_LENGTH = 1_000_000;
 
 declare const topicIdBrand: unique symbol;
 declare const documentIdBrand: unique symbol;
-declare const documentRevisionIdBrand: unique symbol;
 declare const revisionNumberBrand: unique symbol;
 declare const topicNameBrand: unique symbol;
 declare const topicDescriptionBrand: unique symbol;
@@ -49,33 +61,6 @@ export const DocumentId = {
 };
 
 /**
- * A document revision's id.
- *
- * Present although nothing calls it yet: an id is placed ahead of the slice
- * that consumes it, since its shape is settled by
- * `spec/domains/knowledge.md#値オブジェクト` and not by the use a slice makes
- * of it. The revision-writing slice is what reaches for this one.
- *
- * Its limit: the placement is per value object, not a roster, so this file
- * is **not** the whole of that section the way {@link KnowledgeErrorCode} is
- * of its own — `ChangeReason` and `DocumentPatch` arrive with the
- * revision-writing slice, the latter carrying the `apply` behaviour that
- * defines a patch.
- */
-export type DocumentRevisionId = string & {
-  readonly [documentRevisionIdBrand]: true;
-};
-
-export const DocumentRevisionId = {
-  create: (raw: string): DocumentRevisionId =>
-    opaqueId(
-      raw,
-      KnowledgeErrorCode.InvalidRevisionId,
-      "document revision",
-    ) as DocumentRevisionId,
-};
-
-/**
  * A document's revision number — 1-based and its own brand.
  *
  * **Deliberately not the memo domain's `RevisionNumber`, despite the
@@ -83,10 +68,6 @@ export const DocumentRevisionId = {
  * other's (`spec/domains/knowledge.md#RevisionNumber`): the coincidence is
  * in the concept, and sharing the type would make a document revision
  * number pass where a memo one is expected.
- *
- * `first()` and `next(n)` are the pair that section defines, kept together
- * even though neither has a caller yet — the revision-writing slice is
- * what uses them.
  */
 export type RevisionNumber = number & { readonly [revisionNumberBrand]: true };
 
@@ -100,9 +81,6 @@ export const RevisionNumber = {
     }
     return raw as RevisionNumber;
   },
-  first: (): RevisionNumber => 1 as RevisionNumber,
-  next: (n: RevisionNumber): RevisionNumber =>
-    ((n as number) + 1) as RevisionNumber,
 };
 
 /**

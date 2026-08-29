@@ -98,9 +98,12 @@ describe("TopicRepository.insert", () => {
     });
   });
 
-  // AC-7. A topic has no index entry at all — the name a search result
-  // shows is joined from `topics` — so an entry written here would put a
-  // topic into results it must never appear in.
+  // `spec/domains/knowledge.md#Topic` reads "なし" in the index column of
+  // every topic behaviour, and `search_entries.id` holds a `MemoId` or a
+  // `DocumentId` and nothing else (`spec/database/index.md#search_entries`).
+  // A topic has no index entry at all — the name a search result shows is
+  // joined from `topics` — so an entry written here would put a topic into
+  // results it must never appear in.
   it("writes no search entry", async () => {
     await withUserData(async ({ seam, storage, userId }) => {
       await seam.runUnitOfWork((ctx) => {
@@ -155,9 +158,11 @@ describe("TopicRepository.findById", () => {
     });
   });
 
-  // AC-5 / TC-updateTopic-013. The trash is not a state this read can
-  // return: an editor reaching a trashed topic must see the same "not
-  // there" as one reaching an id that never existed.
+  // TC-updateTopic-013 / `spec/domains/knowledge.md#TopicRepository`, where
+  // `findById` is declared to return the live topics only. The trash is
+  // not a state this read can return: an editor reaching a trashed topic
+  // must see the same "not there" as one reaching an id that never
+  // existed.
   it("answers null for a trashed topic", async () => {
     await withUserData(async ({ seam, storage, userId }) => {
       await seam.runUnitOfWork((ctx) => {
@@ -211,10 +216,12 @@ describe("TopicRepository.save", () => {
     });
   });
 
-  // AC-5. The conflict is the caller's to see, and nothing between here
-  // and the transport boundary retries it (CLAUDE.md, "Retry strategy"):
-  // the window only exists at this level, because a usecase reads and
-  // writes inside one `transactionSync`.
+  // `spec/domains/knowledge.md#TopicRepository` puts `save` under the
+  // `TransactionalRepository` OCC contract. The conflict is the caller's
+  // to see, and nothing between here and the transport boundary retries
+  // it (CLAUDE.md, "Retry strategy"): the window only exists at this
+  // level, because a usecase reads and writes inside one
+  // `transactionSync`.
   it("raises ConflictError when the guard matches no row", async () => {
     await withUserData(async ({ seam, userId }) => {
       const raised = await seam.runUnitOfWork((ctx) => {
@@ -261,7 +268,7 @@ describe("TopicRepository.save", () => {
     });
   });
 
-  it("writes no search entry (AC-7)", async () => {
+  it("writes no search entry when the topic changes", async () => {
     await withUserData(async ({ seam, storage, userId }) => {
       await seam.runUnitOfWork((ctx) => {
         const topic = newTopic(userId, "topic-1", "読書メモ");

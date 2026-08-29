@@ -110,8 +110,11 @@ function isRevisionNumberCollision(error: unknown): boolean {
  * **Limit: every document comes back whole, `body` included.** The port
  * returns `ActiveDocument`, and a document is not a document without its
  * body, so a topic listing that only prints titles still reads and
- * re-validates up to a megabyte per row. Narrowing that would mean a
- * projection type of its own.
+ * re-validates up to a megabyte per row. `listByIdsIncludingTrashed` is on
+ * the same terms, which puts the cost on every timeline page that draws a
+ * source trail out of nothing but titles. Narrowing it would mean a
+ * projection type of its own and a port contract to carry it; issue #98
+ * tracks that.
  *
  * The `userId` comes from `_meta.self_locator` and never from a column, as
  * everywhere else in this object.
@@ -369,7 +372,7 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
           if (!isRevisionNumberCollision(error)) throw error;
           throw new ConflictError(
             "REVISION_ALREADY_EXISTS",
-            "Optimistic lock failure: the document was revised concurrently",
+            "That revision number is already taken: the document was revised concurrently",
           );
         }
       }),

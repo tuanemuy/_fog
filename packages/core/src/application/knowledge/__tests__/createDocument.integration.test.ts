@@ -21,6 +21,7 @@ import {
   countRowsOf,
   documentRowOf,
   hideTable,
+  inUserDataStorage,
   revisionRowsOf,
   searchHits,
   seedMemo,
@@ -55,6 +56,22 @@ async function withTopic() {
     input: { userId, name: "ブランド刷新" },
   });
   return { container, userId, topicId: topic.id };
+}
+
+/**
+ * Dates a topic's row back.
+ *
+ * The clock is the system one, so the topic's own creation and the
+ * creation of a document under it can share a millisecond; without a gap,
+ * a stamp the touch wrote is indistinguishable from the one it replaced.
+ */
+async function backdateTopic(userId: string, topicId: string): Promise<void> {
+  await inUserDataStorage(userId, (storage) => {
+    storage.sql.exec(
+      "UPDATE topics SET updated_at = updated_at - 60000 WHERE id = ?",
+      topicId,
+    );
+  });
 }
 
 /** Posts a memo through its own usecase, so its search entry is real. */
@@ -533,12 +550,16 @@ describe("createDocument", () => {
 
   // TC-createDocument-023 / AC-8. The touch is the whole of the race
   // exclusion, and it is invisible in the document it wrote: only the
-  // topic's own row shows it happened.
-  it("advances the topic's version by one and changes nothing else", async () => {
+  // topic's own row shows it happened. `updated_at` travels with the
+  // `version` and carries the instant the document was written — a topic
+  // that gained a document is a topic that was updated — so "unchanged"
+  // means the content: name, description and status.
+  it("advances the topic's version, restamps it, and leaves its content alone", async () => {
     const { container, userId, topicId } = await withTopic();
+    await backdateTopic(userId, topicId);
     const before = await topicRowOf(userId, topicId);
 
-    await createDocument({
+    const created = await createDocument({
       container,
       input: {
         userId,
@@ -552,6 +573,7 @@ describe("createDocument", () => {
 
     const after = await topicRowOf(userId, topicId);
     expect(after?.version).toBe((before?.version ?? 0) + 1);
+    expect(after?.updated_at).toBe(created.updatedAt.getTime());
     expect(after?.name).toBe(before?.name);
     expect(after?.description).toBe(before?.description ?? null);
     expect(after?.status).toBe(before?.status);

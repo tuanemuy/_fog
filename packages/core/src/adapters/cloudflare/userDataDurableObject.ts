@@ -783,8 +783,12 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
         if (topic === null) throw topicNotFound();
 
         if (sourceMemoIds.length > 0) {
-          const found = ctx.memoRepository.listActiveByIds(sourceMemoIds);
-          if (found.length !== sourceMemoIds.length) throw memoNotFound();
+          const usable = new Set(
+            ctx.memoRepository
+              .listActiveByIds(sourceMemoIds)
+              .map((memo) => memo.entity.id),
+          );
+          if (sourceMemoIds.some((id) => !usable.has(id))) throw memoNotFound();
         }
 
         const created = Document.create(

@@ -5,9 +5,14 @@ import {
 import { isBusinessRuleError } from "@repo/core/domain/error";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_TIMELINE_LIMIT, getTimeline } from "../getTimeline";
+import type { SourceDocumentView } from "../view";
 import {
   capture,
+  hardDeleteDocument,
   inUserDataStorage,
+  seedDocument,
+  seedSourceDocuments,
+  seedSourceLink,
   seedTimeline,
   trashMemo,
   withAccount,
@@ -31,6 +36,26 @@ function idsOf(result: { items: readonly { id: string }[] }): string[] {
   return result.items.map((item) => item.id);
 }
 
+function required<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("the fixture is missing a row");
+  return value;
+}
+
+// The order the trail comes back in is not part of the contract, so both
+// sides of an expectation are put in the same one.
+function byTitle(a: SourceDocumentView, b: SourceDocumentView): number {
+  return a.title < b.title ? -1 : 1;
+}
+
+function trailOf(
+  result: {
+    items: readonly { sourceDocuments: readonly SourceDocumentView[] }[];
+  },
+  index: number,
+): SourceDocumentView[] {
+  return [...required(result.items[index]).sourceDocuments].sort(byTitle);
+}
+
 describe("getTimeline (integration)", () => {
   it("reads the newest page and hands back a cursor for the past (TC-getTimeline-001)", async () => {
     const { container, userId } = await withAccount();
@@ -43,8 +68,6 @@ describe("getTimeline (integration)", () => {
     expect(page.items[0]?.postedAt.getTime()).toBeGreaterThan(
       page.items[2]?.postedAt.getTime() ?? 0,
     );
-    // The source trail is part of the contract from the start, and empty
-    // until the knowledge slice fills it (TC-getTimeline-011 〜 014).
     expect(page.items[0]?.sourceDocuments).toEqual([]);
   });
 
@@ -196,6 +219,76 @@ describe("getTimeline (integration)", () => {
       expect(page.nextCursor).toBeNull();
     },
   );
+
+  it("carries every document a memo is a source of (TC-getTimeline-011 / 012)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(2));
+    const cited = required(ids[0]);
+    const { documentIds } = await seedSourceDocuments(container, userId, [
+      { title: "サイト構成の方針", sourceMemoIds: [cited] },
+      { title: "ロゴ検討の経緯", sourceMemoIds: [cited] },
+    ]);
+
+    const page = await getTimeline({ container, input: { userId } });
+
+    expect(idsOf(page)[0]).toBe(cited);
+    expect(trailOf(page, 0)).toEqual(
+      [
+        {
+          documentId: required(documentIds[0]),
+          title: "サイト構成の方針",
+          isTrashed: false,
+        },
+        {
+          documentId: required(documentIds[1]),
+          title: "ロゴ検討の経緯",
+          isTrashed: false,
+        },
+      ].sort(byTitle),
+    );
+    // The memo nothing cites keeps an empty trail: the reverse lookup is
+    // per memo, not per page.
+    expect(trailOf(page, 1)).toEqual([]);
+  });
+
+  it("keeps a soft-deleted document in the trail and drops a hard-deleted one (TC-getTimeline-013 / 014)", async () => {
+    const { container, userId } = await withAccount();
+    const ids = await seedTimeline(userId, series(1));
+    const cited = required(ids[0]);
+    const { topicId, documentIds } = await seedSourceDocuments(
+      container,
+      userId,
+      [
+        { title: "残るドキュメント", sourceMemoIds: [cited] },
+        { title: "消えるドキュメント", sourceMemoIds: [cited] },
+      ],
+    );
+    await hardDeleteDocument(userId, required(documentIds[1]));
+    await seedDocument(userId, {
+      id: "doc-trashed",
+      topicId,
+      title: "捨てたドキュメント",
+      status: "trashed",
+    });
+    await seedSourceLink(userId, "doc-trashed", cited);
+
+    const page = await getTimeline({ container, input: { userId } });
+
+    expect(trailOf(page, 0)).toEqual(
+      [
+        {
+          documentId: required(documentIds[0]),
+          title: "残るドキュメント",
+          isTrashed: false,
+        },
+        {
+          documentId: "doc-trashed",
+          title: "捨てたドキュメント",
+          isTrashed: true,
+        },
+      ].sort(byTitle),
+    );
+  });
 
   it("leaves trashed memos out of the timeline (TC-getTimeline-015)", async () => {
     const { container, userId } = await withAccount();

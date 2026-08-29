@@ -286,8 +286,8 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-createDocument-018 | 出典の一部がゴミ箱内 | spec/testcases/knowledge/createDocument.md#L24 | listActiveByIds に含まれず NotFoundError で全体失敗すれば PASS |
 | TC-createDocument-019 | 出典の一部が他ユーザー所有 | spec/testcases/knowledge/createDocument.md#L25 | 区別なしの NotFoundError で全体失敗すれば PASS |
 | TC-createDocument-020 | 出典 ID に空文字 | spec/testcases/knowledge/createDocument.md#L26 | MemoId 構築違反で BusinessRuleError なら PASS |
-| TC-createDocument-021 | トピック touch と trashTopic の競合 | spec/testcases/knowledge/createDocument.md#L27 | touch が 0 行更新で ConflictError となり trashed トピック配下に active ドキュメントが生まれなければ PASS |
-| TC-createDocument-022 | トピック touch と updateTopic の競合 | spec/testcases/knowledge/createDocument.md#L28 | 同様に ConflictError となり非作成なら PASS |
+| TC-createDocument-021 | トピック touch に負ける trashTopic | spec/testcases/knowledge/createDocument.md#L27 | 作成前のトークンを握る trashTopic の save が 0 行更新で ConflictError("OPTIMISTIC_LOCK_FAILURE") となり trashed トピック配下に active ドキュメントが生まれなければ PASS |
+| TC-createDocument-022 | トピック touch に負ける updateTopic | spec/testcases/knowledge/createDocument.md#L28 | 同様に updateTopic の save が ConflictError となり更新が保存されなければ PASS |
 | TC-createDocument-023 | touch の副作用範囲 | spec/testcases/knowledge/createDocument.md#L29 | トピックの version のみ進み内容不変なら PASS（touch は内容変更ではない） |
 | TC-createDocument-024 | AI 経由の作成 | spec/testcases/knowledge/createDocument.md#L30 | MCP create_document が人間 UI と同一の振る舞いになれば PASS |
 | TC-createDocument-025 | insertSourceLinks DB 例外 | spec/testcases/knowledge/createDocument.md#L31 | SystemError(DatabaseError)・UoW 全体ロールバックなら PASS |

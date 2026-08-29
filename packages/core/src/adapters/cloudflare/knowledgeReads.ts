@@ -329,6 +329,11 @@ export function readDocumentsReferencingMemo(
       linkedAt: link.createdAt.getTime(),
     });
   }
+  // Determinism is the whole requirement, unlike the reverse read: there
+  // is no timeline here for the order to mirror, and
+  // `listByIdsIncludingTrashed` declares its own order to be outside its
+  // contract. The id settles it — UUIDv7, so it reads as creation order,
+  // which is an implementation detail and not a promise to the screen.
   return {
     documents: referencing.sort((a, b) =>
       compareIds(a.documentId, b.documentId),
@@ -344,6 +349,11 @@ export function readDocumentsReferencingMemo(
  * statements — whatever the length of the page.** Resolving it per memo is
  * the N+1 this shape exists to rule out, and a timeline page carries up to
  * a hundred rows.
+ *
+ * That is a count of statements and not of bytes: the second read pulls
+ * whole document rows, `body` and all, to keep three fields of each — so
+ * what it moves does grow with the page. Issue #98 tracks the projection
+ * that would end it.
  *
  * It is built here rather than by the screen because a hard-deleted
  * document has no link left and must not appear at all, while a
@@ -378,6 +388,8 @@ export function readSourceDocumentsByMemo(
     });
     byMemo.set(link.memoId, bucket);
   }
+  // Deterministic on the id, for the reason `readDocumentsReferencingMemo`
+  // gives above.
   for (const [memoId, bucket] of byMemo) {
     byMemo.set(
       memoId,

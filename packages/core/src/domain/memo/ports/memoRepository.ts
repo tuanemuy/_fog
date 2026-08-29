@@ -126,7 +126,8 @@ export interface MemoRepository {
    * of the two reads an AI-facing usecase may use.
    *
    * The order is not part of the contract; the caller holds the ids it
-   * asked for.
+   * asked for. **A repeated id folds into one entry**, so a caller asking
+   * whether every id was usable compares the sets, never the lengths.
    */
   listActiveByIds(ids: readonly MemoId[]): readonly Versioned<ActiveMemo>[];
 

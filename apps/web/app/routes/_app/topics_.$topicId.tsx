@@ -15,7 +15,7 @@ import { routeHead } from "@/presentation/head";
 import { noStoreMiddleware } from "@/presentation/noStoreMiddleware";
 import { validateInput } from "@/presentation/validator";
 
-const PAGE_TITLE = "トピック";
+const PAGE_TITLE = "トピック詳細";
 
 const renderTopicDetail = createServerFn({ method: "GET" })
   .middleware([errorResponseMiddleware, noStoreMiddleware])

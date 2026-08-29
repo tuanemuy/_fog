@@ -30,7 +30,7 @@ const ICON_BUTTON =
   "inline-flex size-7 flex-none cursor-pointer items-center justify-center rounded-sm text-neutral-500 transition-colors hover:text-neutral-900 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
 
 const POP_ITEM =
-  "flex w-full cursor-pointer items-center gap-sm rounded-md p-(--pad-menu) text-left text-sm font-medium text-neutral-900 no-underline transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
+  "flex w-full cursor-pointer items-center gap-sm rounded-md p-(--pad-menu) text-left text-sm font-medium text-neutral-900 no-underline transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus aria-disabled:cursor-default aria-disabled:text-neutral-400";
 
 const EDIT_ACTION =
   "cursor-pointer rounded-sm text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-default disabled:text-neutral-400";
@@ -350,6 +350,11 @@ export function TopicDetailBoard({
   };
 
   const completed = view.status === "archived";
+  // `aria-disabled` rather than `disabled`, because a `role="menu"` whose
+  // every item is unreachable has nowhere to put focus while a save is in
+  // flight. It only announces the state, so each handler guards itself.
+  const editInert = saving || toggling;
+  const toggleInert = toggling || saving || view.editing;
 
   return (
     <>
@@ -390,8 +395,11 @@ export function TopicDetailBoard({
             <button
               type="button"
               role="menuitem"
-              onClick={startEditing}
-              disabled={saving || toggling}
+              onClick={() => {
+                if (editInert) return;
+                startEditing();
+              }}
+              aria-disabled={editInert}
               className={POP_ITEM}
             >
               <EditIcon />
@@ -400,8 +408,11 @@ export function TopicDetailBoard({
             <button
               type="button"
               role="menuitem"
-              onClick={toggleArchived}
-              disabled={toggling || saving || view.editing}
+              onClick={() => {
+                if (toggleInert) return;
+                toggleArchived();
+              }}
+              aria-disabled={toggleInert}
               className={POP_ITEM}
             >
               <CheckIcon />

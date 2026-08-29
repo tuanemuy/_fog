@@ -8,11 +8,15 @@ import type { DocumentId, TopicId } from "../valueObject";
  * Synchronous and `userId`-free on the same terms as `TopicRepository`.
  *
  * **Limit: this is the slice's share of the port, and it is read-only.**
- * `insert` / `save` / `delete`, the revision and source-link writes, the
- * trash reads and `recalculatePurgeAfter` declared in
+ * The writes — `insert`, `save`, `delete`, `insertRevision`,
+ * `insertSourceLinks`, `deleteSourceLinksByMemo` — the reads `findById`,
+ * `findByIdIncludingTrashed`, `listByIdsIncludingTrashed`,
+ * `listTrashedByTopic`, `listTrashedByUser`, `listRevisions`,
+ * `findRevision`, `listSourceLinksByDocument`, `listSourceLinksByMemo`
+ * and `listSourceLinksByMemos`, and `recalculatePurgeAfter` declared in
  * `spec/domains/knowledge.md` arrive with the slices that own them — and
- * with them the obligation to maintain the search projection, which a
- * document *does* have an entry in.
+ * the writes bring with them the obligation to maintain the search
+ * projection, which a document *does* have an entry in.
  *
  * Errors:
  * - a driver failure → `SystemError(DatabaseError)`

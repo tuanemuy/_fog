@@ -199,7 +199,11 @@ describe("User Data DO schema v1", () => {
     const stub = await initialiseUserData(nextUserId());
 
     await runInDurableObject(stub, (_instance, state) => {
+      // The id is a parameter so that the two legitimate rows below can
+      // both land: a second `'t'` would fail on the primary key and turn
+      // the positive control into another negative one.
       const insert = (
+        id: string,
         status: string,
         trashedAt: number | null,
         purgeAfter: number | null,
@@ -207,20 +211,25 @@ describe("User Data DO schema v1", () => {
       ) =>
         state.storage.sql.exec(
           `INSERT INTO topics (id, name, description, status, trashed_at, purge_after, was_archived, version, created_at, updated_at)
-           VALUES ('t', 'n', NULL, ?, ?, ?, ?, 0, 1, 1)`,
+           VALUES (?, 'n', NULL, ?, ?, ?, ?, 0, 1, 1)`,
+          id,
           status,
           trashedAt,
           purgeAfter,
           wasArchived,
         );
       // A live topic carrying any of the three trash columns.
-      expect(() => insert("active", 1, 1, 0)).toThrow();
-      expect(() => insert("archived", null, null, 1)).toThrow();
+      expect(() => insert("t", "active", 1, 1, 0)).toThrow();
+      expect(() => insert("t", "archived", null, null, 1)).toThrow();
       // A trashed topic missing them, or remembering a non-boolean.
-      expect(() => insert("trashed", null, null, null)).toThrow();
-      expect(() => insert("trashed", 1, 1, 2)).toThrow();
+      expect(() => insert("t", "trashed", null, null, null)).toThrow();
+      expect(() => insert("t", "trashed", 1, 1, 2)).toThrow();
       // The value domain of `status` itself.
-      expect(() => insert("nonsense", null, null, null)).toThrow();
+      expect(() => insert("t", "nonsense", null, null, null)).toThrow();
+      // Both legitimate shapes, for contrast: without them a statement
+      // broken for some other reason would throw everywhere and pass.
+      insert("live", "active", null, null, null);
+      insert("gone", "trashed", 1, 1, 0);
     });
   });
 
@@ -250,6 +259,59 @@ describe("User Data DO schema v1", () => {
       expect(() => insert("trashed", 1, 1, "topic-2")).toThrow();
       // The legitimate set-deleted shape, for contrast.
       insert("trashed", 1, 1, "topic-1");
+    });
+  });
+
+  // The actor union and the two revision-number floors are the CHECKs
+  // that neither the column counts nor the index list above can see, and
+  // no other test writes a row that would violate them.
+  it("constrains the actor union of `document_revisions` and both revision-number floors", async () => {
+    const stub = await initialiseUserData(nextUserId());
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const insertDocument = (id: string, latestRevisionNumber: number) =>
+        state.storage.sql.exec(
+          `INSERT INTO documents (id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at)
+           VALUES (?, 'topic-1', 'title', '', ?, 'active', NULL, NULL, NULL, 0, 1, 1)`,
+          id,
+          latestRevisionNumber,
+        );
+      const insertRevision = (
+        id: string,
+        revisionNumber: number,
+        actorType: string,
+        connectionId: string | null,
+        clientName: string | null,
+      ) =>
+        state.storage.sql.exec(
+          `INSERT INTO document_revisions (id, document_id, revision_number, title, body, actor_type, actor_connection_id, actor_client_name, change_reason, created_at)
+           VALUES (?, 'd', ?, 'title', 'body', ?, ?, ?, '作成', 1)`,
+          id,
+          revisionNumber,
+          actorType,
+          connectionId,
+          clientName,
+        );
+
+      expect(() => insertDocument("zero", 0)).toThrow();
+      // The parent of every revision below, and the positive control for
+      // `documents.latest_revision_number >= 1`.
+      insertDocument("d", 1);
+
+      // A user revision carrying either AI column.
+      expect(() => insertRevision("r1", 1, "user", "conn-1", null)).toThrow();
+      expect(() => insertRevision("r2", 1, "user", null, "client")).toThrow();
+      // An AI revision missing either of them.
+      expect(() => insertRevision("r3", 1, "ai_client", null, null)).toThrow();
+      expect(() =>
+        insertRevision("r4", 1, "ai_client", "conn-1", null),
+      ).toThrow();
+      // The value domain of `actor_type` itself.
+      expect(() => insertRevision("r5", 1, "nonsense", null, null)).toThrow();
+      expect(() => insertRevision("r6", 0, "user", null, null)).toThrow();
+      // Both legitimate actors, for contrast.
+      insertRevision("r7", 1, "user", null, null);
+      insertRevision("r8", 2, "ai_client", "conn-1", "client");
     });
   });
 

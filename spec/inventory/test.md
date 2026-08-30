@@ -273,8 +273,8 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-createDocument-005 | 出典 ID の重複除去 | spec/testcases/knowledge/createDocument.md#L11 | 重複 ID が除去され SourceLink 1件のみになれば PASS |
 | TC-createDocument-006 | archived トピック配下への作成 | spec/testcases/knowledge/createDocument.md#L12 | archived トピック配下でも正常に作成されれば PASS |
 | TC-createDocument-007 | 空本文での作成 | spec/testcases/knowledge/createDocument.md#L13 | body:"" で正常作成されれば PASS |
-| TC-createDocument-008 | 本文 1,000,000 文字境界 | spec/testcases/knowledge/createDocument.md#L14 | 上限ちょうどで正常作成されれば PASS |
-| TC-createDocument-009 | 本文 1,000,001 文字 | spec/testcases/knowledge/createDocument.md#L15 | BusinessRuleError(DocumentBodyTooLong)・非作成なら PASS |
+| TC-createDocument-008 | 本文 400,000 文字境界 | spec/testcases/knowledge/createDocument.md#L14 | 上限ちょうどで正常作成されれば PASS |
+| TC-createDocument-009 | 本文 400,001 文字 | spec/testcases/knowledge/createDocument.md#L15 | BusinessRuleError(DocumentBodyTooLong)・非作成なら PASS |
 | TC-createDocument-010 | タイトル不正各種 | spec/testcases/knowledge/createDocument.md#L16 | 空/空白のみ/改行入り/201文字がそれぞれ対応する BusinessRuleError になれば PASS |
 | TC-createDocument-011 | タイトル200文字境界 | spec/testcases/knowledge/createDocument.md#L17 | ちょうど200文字で正常作成されれば PASS |
 | TC-createDocument-012 | changeReason 不正 | spec/testcases/knowledge/createDocument.md#L18 | 改行入り/201文字が ChangeReasonMultiline/ChangeReasonTooLong になれば PASS |
@@ -328,7 +328,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-editDocument-009 | タイトル改行/201文字 | spec/testcases/knowledge/editDocument.md#L15 | DocumentTitleMultiline/DocumentTitleTooLong になれば PASS |
 | TC-editDocument-010 | タイトル200文字境界 | spec/testcases/knowledge/editDocument.md#L16 | 正常保存されれば PASS |
 | TC-editDocument-011 | 空本文への保存 | spec/testcases/knowledge/editDocument.md#L17 | body:"" で正常保存されれば PASS |
-| TC-editDocument-012 | 本文上限境界 | spec/testcases/knowledge/editDocument.md#L18 | 1,000,000 文字は正常・1,000,001 文字は DocumentBodyTooLong なら PASS |
+| TC-editDocument-012 | 本文上限境界 | spec/testcases/knowledge/editDocument.md#L18 | 400,000 文字は正常・400,001 文字は DocumentBodyTooLong なら PASS |
 | TC-editDocument-013 | changeReason 不正 | spec/testcases/knowledge/editDocument.md#L19 | 改行入り/201文字が対応する BusinessRuleError になれば PASS |
 | TC-editDocument-014 | ドキュメント不在 | spec/testcases/knowledge/editDocument.md#L20 | NotFoundError なら PASS |
 | TC-editDocument-015 | ゴミ箱内ドキュメントの編集 | spec/testcases/knowledge/editDocument.md#L21 | findById が active のみ返し NotFoundError なら PASS |

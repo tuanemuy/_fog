@@ -1,4 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
+import { codePointLength } from "@repo/core/domain/common/text";
 import { isBusinessRuleError } from "@repo/core/domain/error";
 import {
   Actor,
@@ -56,6 +57,20 @@ async function withTopic() {
     input: { userId, name: "ブランド刷新" },
   });
   return { container, userId, topicId: topic.id };
+}
+
+/** The body the search projection holds for one entry, normalised. */
+async function searchEntryBodyOf(userId: string, id: string): Promise<string> {
+  return inUserDataStorage(
+    userId,
+    (storage) =>
+      storage.sql
+        .exec<{ body: string }>(
+          "SELECT body FROM search_entries WHERE id = ?",
+          id,
+        )
+        .toArray()[0]?.body ?? "",
+  );
 }
 
 /**
@@ -281,12 +296,14 @@ describe("createDocument", () => {
     expect((await topicRowOf(userId, topicId))?.status).toBe("archived");
   });
 
-  // TC-createDocument-008. The ceiling is a code-point count, and the
-  // character is one byte so the stored row stays inside SQLite's own 2 MB
-  // limit — a three-byte one at the same length would fail on the platform
-  // rather than on the rule under test.
-  it("accepts a body of exactly 1,000,000 code points", async () => {
+  // TC-createDocument-008. The character is U+20BB7, four bytes in UTF-8 —
+  // the worst case the maximum was worked back from — so this pins the net
+  // under that arithmetic: a body written at the ceiling in the heaviest
+  // encoding still fits the row. The three rows the one transaction writes
+  // are all checked, because the body is copied into every one of them.
+  it("accepts a body of exactly 400,000 four-byte code points", async () => {
     const { container, userId, topicId } = await withTopic();
+    const body = "𠮷".repeat(400_000);
 
     const created = await createDocument({
       container,
@@ -295,13 +312,28 @@ describe("createDocument", () => {
         actor: userActor(userId),
         topicId,
         title: "長文",
-        body: "a".repeat(1_000_000),
+        body,
         sourceMemoIds: [],
       },
     });
 
-    expect((await documentRowOf(userId, created.id))?.body).toHaveLength(
-      1_000_000,
+    // `.length` counts UTF-16 code units and would read 800,000 here; the
+    // bound is code points.
+    expect(
+      codePointLength((await documentRowOf(userId, created.id))?.body ?? ""),
+    ).toBe(400_000);
+    expect(
+      codePointLength(
+        (await revisionRowsOf(userId, created.id))[0]?.body ?? "",
+      ),
+    ).toBe(400_000);
+    // `𠮷` does not expand under NFKC, so the projection row happens to fit
+    // at this length. That is a property of this input, not a guarantee
+    // about `search_entries`: its body is stored normalised, and a code
+    // point that expands under NFKC puts that row past the row cap while
+    // the two above stay inside it (Issue #107).
+    expect(codePointLength(await searchEntryBodyOf(userId, created.id))).toBe(
+      400_000,
     );
   });
 
@@ -336,8 +368,8 @@ describe("createDocument", () => {
   // either.
   it.each([
     [
-      "a 1,000,001-character body",
-      { title: "覚書", body: "あ".repeat(1_000_001) },
+      "a 400,001-character body",
+      { title: "覚書", body: "あ".repeat(400_001) },
       KnowledgeErrorCode.DocumentBodyTooLong,
     ],
     [

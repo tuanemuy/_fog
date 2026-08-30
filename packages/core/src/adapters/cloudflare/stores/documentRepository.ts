@@ -110,11 +110,16 @@ function isRevisionNumberCollision(error: unknown): boolean {
  * **Limit: every document comes back whole, `body` included.** The port
  * returns `ActiveDocument`, and a document is not a document without its
  * body, so a topic listing that only prints titles still reads and
- * re-validates up to a megabyte per row. `listByIdsIncludingTrashed` is on
- * the same terms, which puts the cost on every timeline page that draws a
- * source trail out of nothing but titles. Narrowing it would mean a
- * projection type of its own and a port contract to carry it; issue #98
- * tracks that.
+ * re-validates as much as 1.6 MB per row — 400,000 code points at the
+ * worst case of four bytes each. `listByIdsIncludingTrashed` is on the
+ * same terms, which puts the cost on every timeline page that draws a
+ * source trail out of nothing but titles, and so is
+ * `findByIdIncludingTrashed`, which a hard delete out of the trash calls
+ * to re-read its target for an OCC token (the path
+ * `spec/usecases/trash.md` lays out; those usecases are not implemented
+ * yet, so there is no caller to find in this repository). Narrowing it
+ * would mean a projection type of its own and a port contract to carry it;
+ * issue #98 tracks that.
  *
  * The `userId` comes from `_meta.self_locator` and never from a column, as
  * everywhere else in this object.

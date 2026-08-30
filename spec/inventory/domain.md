@@ -94,7 +94,7 @@
 | DOM-knowledge-005 | TopicDescription 値オブジェクト | spec/domains/knowledge.md#TopicDescription | trim 後非空・500文字以内。「説明なし」はエンティティ側 null で表す（空文字 VO を作らない） |
 | DOM-knowledge-006 | RevisionNumber 値オブジェクト（knowledge） | spec/domains/knowledge.md#RevisionNumber | 1以上の整数、first()/next() 付き。memo の同名 VO を import せず自前定義（ブランド別物） |
 | DOM-knowledge-007 | DocumentTitle 値オブジェクト | spec/domains/knowledge.md#DocumentTitle | trim 後非空・改行なし・200文字以内 |
-| DOM-knowledge-008 | DocumentBody 値オブジェクト | spec/domains/knowledge.md#DocumentBody | 空文字許容・1,000,000文字以内（DocumentBodyTooLong）。構文解釈しない |
+| DOM-knowledge-008 | DocumentBody 値オブジェクト | spec/domains/knowledge.md#DocumentBody | 空文字許容・400,000文字以内（DocumentBodyTooLong）。構文解釈しない |
 | DOM-knowledge-009 | ChangeReason 値オブジェクト | spec/domains/knowledge.md#ChangeReason | trim 後非空・改行なし・200文字以内。既定値補完（「手動編集」等）は application 層の責務でドメインは常に非空要求 |
 | DOM-knowledge-010 | DocumentPatch 値オブジェクト | spec/domains/knowledge.md#DocumentPatch | hunks 1件以上・oldText 非空を検証。apply は各 hunk を順に「完全一致でちょうど1箇所」置換し、0箇所は PatchTargetNotFound / 2箇所以上は PatchTargetAmbiguous、失敗時は部分適用しない。結果は DocumentBody.create を通す |
 | DOM-knowledge-011 | Topic エンティティ（集約ルート） | spec/domains/knowledge.md#Topic | active / archived / trashed（trashedAt + purgeAfter + wasArchived）の直和型。create / rename / changeDescription / archive / unarchive / softDelete（`purgeAfter` を受ける）/ restore（wasArchived に従い復帰し `purgeAfter` を落とす）を純関数で提供し、不正遷移は引数型で排除。softDelete / restore は TopicTrashService 経由でのみ使う。**projection のファンアウトは配下ドキュメントだけで閉じない** — softDelete は配下ドキュメントのエントリを同一トランザクションで除去したうえで**その各ドキュメントの出典メモのエントリも作り直し**、restore は復元した配下ドキュメントのエントリと**その各ドキュメントの出典メモのエントリ**を同じトランザクションで作り直す（`Document.softDelete` / `Document.restore` と同じファンアウト。作り直さないと出典メモ側にゴミ箱内ドキュメントの ID が残る）。トピック自体のエントリは無い |

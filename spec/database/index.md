@@ -19,7 +19,8 @@ fog の永続化スキーマ。**Cloudflare Workers + ユーザー単位 SQLite-
 - **テナント分離の保証は列条件ではなく到達可能性による**（domains/index.md「テナント分離」）。同じ User Data DO の中に他ユーザーの行は原理的に存在せず、他ユーザーの DO stub を得る経路も存在しない。**したがってどのテーブルも `user_id` 列を持たず、複合インデックスの先頭に `user_id` を置くこともしない**（唯一 `credential_mappings.user_id` だけは例外だが、それは分離のための述語ではなくクレデンシャルから `userId` への**写像そのもの**である）
   - **`outbox_events` も `user_id` 列を持たない。ただし配送メッセージは宛先 DO の routing key を運ぶ** — DO の識別子が DO の外へ出る唯一の点である。Queue メッセージが運ぶ routing key は、**発行元 DO 自身の locator** である（Identity Directory では `_meta.self_locator` と同じ `dir:g{世代}:b{番号}` の bucket 名。多数の利用者で共有される粒度なので個人を指さない）。**クレデンシャル単位の内部キー（canonical の全長 HMAC）は載せない** — 窓で切れない仮名になり、`aggregate_id`（窓キー）を外した理由（DLQ 上での宛先相関）をそのまま無効化する（async/index.md「payload と `terminal_reason` の衛生規則」）
 - 自分の `userId` は `_meta.self_locator` に1行だけ持つ。用途はエクスポートのヘッダ・移送と検証・DO 名が使えない経路のフォールバックに限り、**行データの絞り込みには使わない**
-- 1 DO あたりのストレージ上限は 10 GB で、**本体と FTS5 インデックスの合計**で見る（requirements 5.3）。**`outbox_events` と `reset_request_windows` も同じ 10 GB に算入する**（前者は保持期間ぶんの `published` 行と `quarantined` 行を、後者は掃除されるまでの窓行を抱える）。**ただし「保持期間ぶんの `published` 行」は上限ではない** — prune はジョブランナーの起動末尾でしか走らないので、**終端行しか残っていない DO は定義上 `deleteAlarm()` 済みで起床せず、保持期間を過ぎた `published` 行が次の投入まで残る**（実効的な露出窓の上限は async/index.md「呼び出しガード」が持つ）。**`quarantined` の行は prune の対象外であり、自動では減らない** — 減らす手段は operator 経路の再駆動と明示削除だけである（`outbox_events` の節 / 「operator 専用 maintenance 経路」）。**`jobs` の `poison` 行も同じ扱いで算入する**（prune の対象は `done` だけである。`jobs` の prune の項 / [recovery/index.md](../recovery/index.md)）。逼迫時は書き込みだけが失敗し読みと削除は通るので、導線は「ゴミ箱を空にする / エクスポートして削除する」が生きる
+- 1 DO あたりのストレージ上限は 10 GB で、**本体と FTS5 インデックスの合計**で見る（requirements 5.3）。**`outbox_events` と `reset_request_windows` も同じ 10 GB に算入する**（前者は保持期間ぶんの `published` 行と `quarantined` 行を、後者は掃除されるまでの窓行を抱える）。**ただし「保持期間ぶんの `published` 行」は上限ではない** — prune はジョブランナーの起動末尾でしか走らないので、**終端行しか残っていない DO は定義上 `deleteAlarm()` 済みで起床せず、保持期間を過ぎた `published` 行が次の投入まで残る**（実効的な露出窓の上限は async/index.md「呼び出しガード」が持つ）。**`quarantined` の行は prune の対象外であり、自動では減らない** — 減らす手段は operator 経路の再駆動と明示削除だけである（`outbox_events` の節 / 「operator 専用 maintenance 経路」）。**`jobs` の `poison` 行も同じ扱いで算入する**（prune の対象は `done` だけである。`jobs` の prune の項 / [recovery/index.md](../recovery/index.md)）。逼迫時は書き込みだけが失敗し読みと削除は通るので、導線は「ゴミ箱を空にする / エクスポートして削除する」が生きる。**ただしこれは保存済みの行が現行の不変条件を満たすことを前提にする** — 値オブジェクトの上限を下げた後に残った超過行は読みでも削除でも `SystemError(DataIntegrityError)` になり（削除は消去の直前に対象を取り直すため）、この2つの導線が**両方とも**塞がる（`### documents`「本文上限のバイト予算」／[ADR-007](../adr/007-rehydration-revalidates-stored-rows.md)）
+- **単位の読み方**: 本ファイルを通じて「2 MB/行」は **2,000,000 バイト**、「100 KB/文」は **100,000 バイト**（いずれも decimal）として読む。Cloudflare の公開ドキュメントも CLAUDE.md「Storage limits」も単位を明示しないので、逆算が上限超過の入力を「安全」と宣言しない側へ倒す。**この解釈は本ファイル内の他の 2 MB 記述にも及ぶ**（`outbox_events.payload` / `jobs.payload`）。**実測では、この 2 MB/行は開発ランタイム（Miniflare 上の DO SQLite）では強制されない** — 2,000,000 バイトの行も 2,097,152 バイトの行も書き込めてしまい、実際に落ちるのは SQLite 自身のレコード長上限（`SQLITE_TOOBIG`）で、閾値は行あたり約 2,200,000 バイトである。したがって実測は decimal / binary のどちらも裏づけず、安全側の decimal 解釈を採る。**行サイズの一次的な保証は逆算の側にあり、テストは網ではない**
 
 ## 共通方針
 
@@ -283,7 +284,7 @@ knowledge の `Document`（集約ルート）。直和（`active | trashed`）+ 
 | `id` | TEXT | PK |
 | `topic_id` | TEXT | NOT NULL。**FK は張らない**（後述） |
 | `title` | TEXT | NOT NULL。非空・改行なし・200 文字以下は VO で検証 |
-| `body` | TEXT | NOT NULL。空文字可・1,000,000 文字以下は VO で検証 |
+| `body` | TEXT | NOT NULL。空文字可・**400,000 文字以下**は VO で検証（下の「本文上限のバイト予算」） |
 | `latest_revision_number` | INTEGER | NOT NULL, CHECK (`latest_revision_number >= 1`)。ドメインの `latestRevision`。OCC の `version` とは独立 |
 | `status` | TEXT | NOT NULL, CHECK (`status IN ('active','trashed')`) |
 | `trashed_at` | INTEGER | nullable |
@@ -319,6 +320,33 @@ CHECK (trashed_with IS NULL OR trashed_with = topic_id)
 
 - `TrashedTopicItem.setDocumentIds` の射影は `docs_topic_trashed_idx` を使い `WHERE topic_id = ? AND trashed_with = topic_id` で得る
 
+#### 本文上限のバイト予算
+
+`DocumentBody` の 400,000 コードポイントという上限は、1 行の予算（「物理境界」の単位の読み方により 2,000,000 バイト）から逆算した値である。**逆算を拘束するのは本文以外が最も重い `document_revisions` の行**であり、`documents` の行ではない。
+
+| 行 | 本文以外の最大バイト数 | 内訳 |
+|---|---|---|
+| `documents` | 約 979 | `title` 200 文字 × 4 = 800 + ID 群（`id` / `topic_id` / `trashed_with`）+ INTEGER 列 7 本 + 行エンコードのヘッダ |
+| `document_revisions` | 約 2,149 | `title` 800 + `change_reason` 200 文字 × 4 = 800 + `actor_client_name` 100 文字 × 4 = 400 + ID 群（`id` / `document_id` / `actor_connection_id`）+ INTEGER 列 + ヘッダ |
+
+```
+2,000,000 − 2,149 = 1,997,851
+1,997,851 ÷ 4（最悪ケース: 1 コードポイント 4 バイト）= 499,462 コードポイント（算術上の天井）
+採用値 400,000 → 最悪 400,000 × 4 + 2,149 = 1,602,149 バイト = 予算の 80.1%
+```
+
+天井をそのまま採らないのは、逆算に使った数字（2 MB の解釈・列構成から数えたヘッダ推定）のどれかが数 % 外れただけで保証が破れるためである。残す約 20%（約 398,000 バイト）の予備の用途は3つあり、**この3つは同じ 398 KB を食い合う。同時に3つぶんの余裕があるのではなく、他が消費していない場合にだけそれぞれの上界が成り立つ**。
+
+1. 「2 MB」の単位解釈（「物理境界」）と、列構成からは数え切れない SQLite の行エンコードの内部オーバーヘッド
+2. `search_entries` の NFKC 膨張（下の限界の1文）— **1 と 3 がゼロのときに限り** 約 1.24 倍まで吸収する
+3. `documents` / `document_revisions` への将来の列追加
+
+したがって「予備があるから列を足してよい」と「予備があるから NFKC 膨張は大丈夫」を同時に主張することはできない。
+
+**限界**: この上限が行サイズについて保証するのは `documents` と `document_revisions` の行である。`search_entries.body` は NFKC 正規化後の値を持ち、1 コードポイントが最大 18 コードポイントへ展開する入力ではこの逆算が成り立たない。**この行を押さえる手当ては検索 projection 側の切り詰めであり、別途決定する。**
+
+**前提**: この値を**下げる**変更は保存済みの行に対して破壊的である（読み取りも削除も `DocumentBody.create` を通る）。400,000 への引き下げは「それを超える行を持つ Durable Object が存在しない」という前提の上に立っており、**前提が破れたことの signal と直し方は [ADR-007](../adr/007-rehydration-revalidates-stored-rows.md) が持つ**。
+
 ### document_revisions
 
 knowledge の `DocumentRevision`。不変・追記のみ。こちらは独立 ID（`DocumentRevisionId`）を持つ。
@@ -329,7 +357,7 @@ knowledge の `DocumentRevision`。不変・追記のみ。こちらは独立 ID
 | `document_id` | TEXT | NOT NULL, FK → `documents.id` ON DELETE CASCADE |
 | `revision_number` | INTEGER | NOT NULL, CHECK (`revision_number >= 1`) |
 | `title` | TEXT | NOT NULL。当時のタイトル全文 |
-| `body` | TEXT | NOT NULL。当時の本文の全文スナップショット |
+| `body` | TEXT | NOT NULL。当時の本文の全文スナップショット。**`documents.body` と同じ 400,000 文字上限が効く**（`### documents`「本文上限のバイト予算」。逆算を拘束するのはこの行である） |
 | `actor_type` | TEXT | NOT NULL, CHECK (`actor_type IN ('user','ai_client')`) |
 | `actor_connection_id` | TEXT | nullable。Actor の CHECK は memo_revisions と同一 |
 | `actor_client_name` | TEXT | nullable。同上（表示用スナップショット） |
@@ -384,7 +412,7 @@ knowledge の `SourceLink`。ドキュメント → 出典メモの純粋な関�
 | `type` | TEXT | NOT NULL, CHECK (`type IN ('memo','document')`) |
 | `topic_id` | TEXT | nullable。`type = 'document'` のときのみ非 NULL（所属トピック） |
 | `title` | TEXT | NOT NULL。ドキュメントのタイトル。メモは空文字（タイトルを持たない）。**NFKC 正規化 + trim 済みの値**を入れる |
-| `body` | TEXT | NOT NULL。本文。**NFKC 正規化 + trim 済みの値**を入れる |
+| `body` | TEXT | NOT NULL。本文。**NFKC 正規化 + trim 済みの値**を入れる。**この列は正規化後の値を持つため、`### documents`「本文上限のバイト予算」が与える行サイズの保証の外である** |
 | `timestamp` | INTEGER | NOT NULL。メモは `posted_at`、ドキュメントは `updated_at`。安定順位の第1キー |
 | `source_ids` | TEXT | NOT NULL。出典リンクの相手側 ID の集合（JSON 配列）。**active な相手のみを入れる**（ゴミ箱内・ハードデリート済みの ID を露出させない。domains/search.md） |
 

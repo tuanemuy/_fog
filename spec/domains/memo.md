@@ -220,7 +220,7 @@ export type MemoRevision = Readonly<{
 - フィールド: `string`（ブランド付き）。プレーンテキスト。Markdown 軽装飾は表示上の解釈であり、ドメインは構造を解釈しない
 - バリデーション:
   - **非空**: trim した長さが 0 なら `BusinessRuleError(MemoErrorCode.EmptyBody)`（保存する値は入力そのまま。trim は空判定のみに使う）
-  - **上限長**: **10,000 文字**（Unicode コードポイント数）を超えたら `BusinessRuleError(MemoErrorCode.BodyTooLong)`。メモは「アトム」であり長大な文書はドキュメントの領分、という位置づけを上限で表現する
+  - **上限長**: **10,000 文字**（Unicode コードポイント数）を超えたら `BusinessRuleError(MemoErrorCode.BodyTooLong)`。メモは「アトム」であり長大な文書はドキュメントの領分、という位置づけを上限で表現する。この値の由来は製品上の位置づけであって行サイズではないが、DO SQLite の 1 行 2 MB に対して余裕があることは [database/index.md](../database/index.md)「### documents / 本文上限のバイト予算」で確認済みである
 - 等価性: 文字列値の完全一致（`MemoBody.equals(a, b)`）。edit / rollback の「同一なら積まない」判定に用いる
 
 ### RevisionNumber

@@ -2,6 +2,7 @@ import { IdentityErrorCode } from "@repo/core/domain/identity/errorCode";
 import { KnowledgeErrorCode } from "@repo/core/domain/knowledge/errorCode";
 import {
   ChangeReason,
+  DOCUMENT_BODY_MAX_CODE_POINTS,
   DocumentBody,
   DocumentTitle,
   TopicDescription,
@@ -22,6 +23,13 @@ import {
   type SerializedError,
   serializeError,
 } from "../errorResponse";
+
+// Built from the domain's constant rather than typed out, because
+// `errorDisplay.ts` states the same number as a literal: the two only stay
+// equal by hand, and this is where that drift turns red.
+const BODY_TOO_LONG_MESSAGE = `本文は${DOCUMENT_BODY_MAX_CODE_POINTS.toLocaleString(
+  "ja-JP",
+)}文字以内で入力してください`;
 
 // `renderErrorMessage` is what the route error boundary shows when no
 // form owns the failure, and it is the only place `FIELD_LABELS` is
@@ -246,9 +254,9 @@ describe("renderErrorMessage", () => {
       {
         kind: "business",
         code: KnowledgeErrorCode.DocumentBodyTooLong,
-        message: "Document body exceeds maximum length (1000000)",
+        message: "Document body exceeds maximum length (400000)",
       },
-      "本文は1,000,000文字以内で入力してください",
+      BODY_TOO_LONG_MESSAGE,
     ],
     [
       "a blank change reason",
@@ -473,8 +481,8 @@ describe("displayError", () => {
     ],
     [
       "an over-long document body",
-      () => DocumentBody.create("あ".repeat(1_000_001)),
-      "本文は1,000,000文字以内で入力してください",
+      () => DocumentBody.create("あ".repeat(400_001)),
+      BODY_TOO_LONG_MESSAGE,
     ],
     [
       "an over-long change reason",

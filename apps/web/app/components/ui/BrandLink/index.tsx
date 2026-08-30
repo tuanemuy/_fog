@@ -1,3 +1,5 @@
+"use client";
+
 import { createLink } from "@tanstack/react-router";
 import type { AnchorHTMLAttributes, Ref } from "react";
 
@@ -21,5 +23,11 @@ function BrandLinkAnchor({
 /**
  * The wordmark's link home. Carries no current-page semantics: the global
  * nav is the one place the current screen is announced.
+ *
+ * **`"use client"` is what `createLink` costs** — `ui/TextLink` carries the
+ * full account. Calling a client-only export while this module is evaluated
+ * makes any server component that imports it throw on import, for every
+ * request rather than only the renders that draw a link, so the directive is
+ * load-bearing even while the sole call site happens to be an island already.
  */
 export const BrandLink = createLink(BrandLinkAnchor);

@@ -55,6 +55,7 @@
     "@cloudflare/vitest-pool-workers": "^0.16.4",
     "@types/node": "^25.7.0",
     "@typescript/native-preview": "7.0.0-dev.20260513.1",
+    "jsdom": "^30.0.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.6"
   }

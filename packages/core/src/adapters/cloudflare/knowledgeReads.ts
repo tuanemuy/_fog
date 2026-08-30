@@ -12,12 +12,8 @@ import type {
   TopicRowView,
 } from "@repo/core/application/knowledge/rpc";
 import type { SourceDocumentRowView } from "@repo/core/application/memo/rpc";
-import type { Versioned } from "@repo/core/domain/common/transactionalRepository";
-import type {
-  ActiveDocument,
-  Document,
-  LiveTopic,
-} from "@repo/core/domain/knowledge/entity";
+import type { Document, LiveTopic } from "@repo/core/domain/knowledge/entity";
+import type { ActiveDocumentSummary } from "@repo/core/domain/knowledge/ports/documentRepository";
 import type {
   DocumentId,
   TopicId,
@@ -51,10 +47,28 @@ import { documentNotFound, memoNotFound, topicNotFound } from "./notFound";
  * Everything here runs **inside** `transactionSync`, so every function is
  * synchronous and returns the RPC's own primitive shapes.
  */
-export type KnowledgeReadContext = Pick<
-  UserDataUnitOfWorkContext,
-  "topicRepository" | "documentRepository" | "memoRepository"
->;
+export type KnowledgeReadContext = Readonly<{
+  topicRepository: Pick<
+    UserDataUnitOfWorkContext["topicRepository"],
+    "findById" | "listByUser"
+  >;
+  documentRepository: Pick<
+    UserDataUnitOfWorkContext["documentRepository"],
+    | "findById"
+    | "findByIdIncludingTrashed"
+    | "listActiveSummariesByTopic"
+    | "listActiveSummariesByTopics"
+    | "listSummariesByIdsIncludingTrashed"
+    | "listSourceLinksByDocument"
+    | "listSourceLinksByDocuments"
+    | "listSourceLinksByMemo"
+    | "listSourceLinksByMemos"
+  >;
+  memoRepository: Pick<
+    UserDataUnitOfWorkContext["memoRepository"],
+    "findByIdIncludingTrashed" | "listByIdsIncludingTrashed"
+  >;
+}>;
 
 export function toTopicRowView(topic: LiveTopic): TopicRowView {
   return {
@@ -69,12 +83,12 @@ export function toTopicRowView(topic: LiveTopic): TopicRowView {
 }
 
 function toTopicDocumentRowView(
-  document: Versioned<ActiveDocument>,
+  document: ActiveDocumentSummary,
 ): TopicDocumentRowView {
   return {
-    id: document.entity.id,
-    title: document.entity.title,
-    updatedAt: document.entity.updatedAt.getTime(),
+    id: document.id,
+    title: document.title,
+    updatedAt: document.updatedAt.getTime(),
   };
 }
 
@@ -106,15 +120,15 @@ export function readTopicList(
   options: Readonly<{ includeArchived: boolean }>,
 ): ListTopicsRpcView {
   const topics = ctx.topicRepository.listByUser(options);
-  const documents = ctx.documentRepository.listActiveByTopics(
+  const documents = ctx.documentRepository.listActiveSummariesByTopics(
     topics.map((topic) => topic.id),
   );
 
   const byTopic = new Map<string, TopicDocumentRowView[]>();
   for (const document of documents) {
-    const bucket = byTopic.get(document.entity.topicId);
+    const bucket = byTopic.get(document.topicId);
     if (bucket === undefined) {
-      byTopic.set(document.entity.topicId, [toTopicDocumentRowView(document)]);
+      byTopic.set(document.topicId, [toTopicDocumentRowView(document)]);
       continue;
     }
     bucket.push(toTopicDocumentRowView(document));
@@ -149,9 +163,9 @@ export function readTopicDetail(
   const found = ctx.topicRepository.findById(topicId);
   if (found === null) throw topicNotFound();
 
-  const documents = ctx.documentRepository.listActiveByTopic(topicId);
+  const documents = ctx.documentRepository.listActiveSummariesByTopic(topicId);
   const links = ctx.documentRepository.listSourceLinksByDocuments(
-    documents.map((document) => document.entity.id),
+    documents.map((document) => document.id),
   );
   const memos = ctx.memoRepository.listByIdsIncludingTrashed(
     links.map((link) => link.memoId),
@@ -269,7 +283,7 @@ export function readDocumentsReferencingMemo(
   if (found === null) throw memoNotFound();
 
   const links = ctx.documentRepository.listSourceLinksByMemo(memoId);
-  const documents = ctx.documentRepository.listByIdsIncludingTrashed(
+  const documents = ctx.documentRepository.listSummariesByIdsIncludingTrashed(
     links.map((link) => link.documentId),
   );
   const byId = new Map(
@@ -290,8 +304,8 @@ export function readDocumentsReferencingMemo(
   }
   // Determinism is the whole requirement, unlike the reverse read: there
   // is no timeline here for the order to mirror, and
-  // `listByIdsIncludingTrashed` declares its own order to be outside its
-  // contract. The id settles it — UUIDv7, so it reads as creation order,
+  // `listSummariesByIdsIncludingTrashed` declares its own order to be
+  // outside its contract. The id settles it — UUIDv7, so it reads as creation order,
   // which is an implementation detail and not a promise to the screen.
   return {
     documents: referencing.sort((a, b) =>
@@ -309,10 +323,10 @@ export function readDocumentsReferencingMemo(
  * the N+1 this shape exists to rule out, and a timeline page carries up to
  * a hundred rows.
  *
- * That is a count of statements and not of bytes: the second read pulls
- * whole document rows, `body` and all, to keep three fields of each — so
- * what it moves does grow with the page. Issue #98 tracks the projection
- * that would end it.
+ * That is a count of statements and not of bytes, but the second read is a
+ * projection: it moves a fixed set of narrow columns per row and never the
+ * body, so what it carries grows with the length of the page and not with
+ * the size of the documents on it.
  *
  * It is built here rather than by the screen because a hard-deleted
  * document has no link left and must not appear at all, while a
@@ -329,7 +343,7 @@ export function readSourceDocumentsByMemo(
   const links = ctx.documentRepository.listSourceLinksByMemos(memoIds);
   if (links.length === 0) return byMemo;
 
-  const documents = ctx.documentRepository.listByIdsIncludingTrashed(
+  const documents = ctx.documentRepository.listSummariesByIdsIncludingTrashed(
     links.map((link) => link.documentId),
   );
   const byId = new Map(

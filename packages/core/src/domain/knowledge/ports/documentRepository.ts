@@ -9,6 +9,33 @@ import type {
 import type { DocumentId, TopicId } from "../valueObject";
 
 /**
+ * The fields a document list draws. Neither the body nor the OCC token is
+ * among them.
+ *
+ * The convention these projections follow — a `Pick<>` of the entity, kept
+ * next to the port that reads it, named `<Entity>Summary`, without
+ * `Versioned<>` — is written once in `spec/domains/index.md`
+ * (「読み取り射影（サマリ）」).
+ */
+type DocumentSummaryFields =
+  | "id"
+  | "topicId"
+  | "title"
+  | "updatedAt"
+  | "status";
+
+/**
+ * A summary of an active document. `status` stays in the projection so the
+ * literal `"active"` keeps discriminating it: drop it and a
+ * {@link DocumentSummary}, which may be trashed, becomes structurally
+ * assignable here.
+ */
+export type ActiveDocumentSummary = Pick<ActiveDocument, DocumentSummaryFields>;
+
+/** A summary of a document in any state. */
+export type DocumentSummary = Pick<Document, DocumentSummaryFields>;
+
+/**
  * Persistence and reads over the `Document` aggregate, its revisions and
  * its source links.
  *
@@ -27,7 +54,11 @@ import type { DocumentId, TopicId } from "../valueObject";
  * `deleteSourceLinksByMemo`, the trash reads `listTrashedByTopic` /
  * `listTrashedByUser`, the history reads `listRevisions` / `findRevision`
  * and `recalculatePurgeAfter` declared in `spec/domains/knowledge.md`
- * arrive with the slices that own them.
+ * arrive with the slices that own them. {@link
+ * DocumentRepository.listActiveByTopic} is the one exception in the other
+ * direction: it currently has no caller in implementation code, and is
+ * held here ahead of `trashTopic` (#7), which needs the whole entity with
+ * an OCC token to settle the set it deletes.
  *
  * Errors:
  * - a driver failure → `SystemError(DatabaseError)`
@@ -77,23 +108,40 @@ export interface DocumentRepository {
    * what a hard-deleted document looks like: its links went with it, so
    * nothing is owed a placeholder. The human UI's read path, on the same
    * terms as {@link findByIdIncludingTrashed}.
+   *
+   * Summaries: the body is never read, and without a `Versioned<>` wrapper
+   * a row read here cannot be handed to {@link save}.
    */
-  listByIdsIncludingTrashed(ids: readonly DocumentId[]): readonly Document[];
+  listSummariesByIdsIncludingTrashed(
+    ids: readonly DocumentId[],
+  ): readonly DocumentSummary[];
 
   /**
-   * The active documents under one topic. A topic that is not there — or
-   * holds nothing active — answers `[]`, never an error.
+   * The active documents under one topic, whole and with their OCC tokens
+   * — the read a set delete settles its targets with. A topic that is not
+   * there — or holds nothing active — answers `[]`, never an error.
    */
   listActiveByTopic(topicId: TopicId): readonly Versioned<ActiveDocument>[];
+
+  /**
+   * The active documents under one topic, as summaries — what the topic
+   * detail screen draws. Same ordering and same empty-topic answer as
+   * {@link listActiveByTopic}; the body and the OCC token are the
+   * difference, and dropping the latter is what keeps this read from
+   * reaching {@link save}.
+   */
+  listActiveSummariesByTopic(
+    topicId: TopicId,
+  ): readonly ActiveDocumentSummary[];
 
   /**
    * The same read for several topics at once, so a topic list costs one
    * query rather than one per topic. Grouping the result by `topicId` is
    * the caller's.
    */
-  listActiveByTopics(
+  listActiveSummariesByTopics(
     topicIds: readonly TopicId[],
-  ): readonly Versioned<ActiveDocument>[];
+  ): readonly ActiveDocumentSummary[];
 
   /** The source links of one document — the「元になったメモ」area's ids. */
   listSourceLinksByDocument(documentId: DocumentId): readonly SourceLink[];

@@ -10,7 +10,7 @@
 
 - **公開面**: 各ユースケースに「人間 UI ★（AI トークンのスコープに存在しない）/ AI API（MCP・REST）/ 両方」を明記する。★ 付きの排除は二層で保証する（domains/identity.md「TokenScope」）: `actor` を入力に持つ ★ ユースケース（editDocument / rollbackDocument）は `actor` の型を `UserActor` に限定して型エラーで排除し、`actor` を持たない ★ ユースケース（getTopic / listDocumentRevisions / diffDocumentRevisions 等）は AI 側 presentation（MCP / REST）に配線しないこと（配線分離）＋ AI トークンの認可ミドルウェアの許可ユースケース列挙に含めないことで排除する
 - **テナント分離**: `userId` は**対象のユーザー単位 Durable Object を選ぶのに使い、その先のリポジトリ / ポートには渡さない**。対象 ID の所有権は到達可能性により構造的に保証され、他ユーザーの ID は「存在しない」（null / 空）となり NotFound で扱われるため、ユースケースごとの所有権チェックは記載しない（domains/index.md「テナント分離」）
-- **NotFound 変換**: `findById` 系の `null` を `NotFoundError` に変換するのはユースケースの責務。AI 向けユースケースは `findById` / `listActiveByIds` 系（active / Live のみ返す）だけを使い、ゴミ箱内は構造的に「存在しない」扱いになる（S-AI-04）。`findByIdIncludingTrashed` / `listByIdsIncludingTrashed` を使えるのは人間 UI・trash 系ユースケースのみ
+- **NotFound 変換**: `findById` 系の `null` を `NotFoundError` に変換するのはユースケースの責務。AI 向けユースケースは `findById` / `listActiveByIds` 系（active / Live のみ返す）だけを使い、ゴミ箱内は構造的に「存在しない」扱いになる（S-AI-04）。`findByIdIncludingTrashed` / `listByIdsIncludingTrashed`（およびその射影読み `listSummariesByIdsIncludingTrashed`）を使えるのは人間 UI・trash 系ユースケースのみ
 - **OCC**: 書き込みは UoW 内で `findById` 系が返した `ExpectedVersion` トークンを添えて `save` する。0 行更新は `ConflictError("OPTIMISTIC_LOCK_FAILURE")`。汎用リトライは設けない
 - **時刻・ID**: `now` は `container.clock.now()`、新規 ID は `container.idGenerator.next()` をユースケース冒頭で解決してドメインへ渡す
 - **書き込みは同期コールバックで行う**: 永続化は `UnitOfWorkProvider.run` に渡す**同期**のコールバックの中で完結する（`await` を挟めない）。**(1) 業務データの書き込み、(2) FTS5 projection の更新、(3) `enqueueEvent` によるイベント行の追加、の3つを同じ `transactionSync` の中で一度に確定できる**（rollback すると3つとも巻き戻る）。検索インデックスの更新は同じコールバックの中の projection 更新として行う（domains/search.md「インデックスの維持」）。**knowledge のユースケースはイベントを1つも発行しない** — イベントを発行するユースケースの全数は [async/index.md](../async/index.md) が持つ
@@ -173,7 +173,7 @@ presentation ごとの `includeArchived` の指定:
 ### 処理フロー
 
 1. `TopicRepository.listByUser({ includeArchived })` でトピック一覧を取得する（安定順序）
-2. トピック ID 群を `DocumentRepository.listActiveByTopics(topicIds)` に渡し、配下 active ドキュメントを 1 クエリで一括取得する（N+1 にしない）
+2. トピック ID 群を `DocumentRepository.listActiveSummariesByTopics(topicIds)` に渡し、配下 active ドキュメントの射影を 1 クエリで一括取得する（N+1 にしない）
 3. ドキュメントを `topicId` でグルーピングし、ビューに射影して返す。0 件は空配列（エラーにしない）
 
 ### エラーケース
@@ -220,7 +220,7 @@ presentation ごとの `includeArchived` の指定:
 
 1. `TopicId.create(input.topicId)` で検索キーを構築する
 2. `TopicRepository.findById(topicId)`（Live のみ。ゴミ箱内トピックの詳細は trash ドメインの責務）。`null` なら `NotFoundError`
-3. `DocumentRepository.listActiveByTopic(topicId)` で配下 active ドキュメントを取得する
+3. `DocumentRepository.listActiveSummariesByTopic(topicId)` で配下 active ドキュメントの射影を取得する
 4. 配下ドキュメント ID 群を `DocumentRepository.listSourceLinksByDocuments(documentIds)` に渡し、出典リンクを 1 クエリで一括逆引きする（N+1 にしない）
 5. リンクの `memoId` を重複除去し、`MemoRepository.listByIdsIncludingTrashed(memoIds)` で本文・投稿日時・削除状態を取得する。ハードデリート済みメモは結果に含まれない = 表示されない（ADR-003）
 6. ビューに射影して返す（配下ドキュメント 0 件・関連メモ 0 件は空配列）
@@ -780,7 +780,7 @@ AI からの編集（MCP `edit_document`。S-AI-04）。入力は判別可能ユ
 1. `MemoId.create(input.memoId)` で検索キーを構築する
 2. `MemoRepository.findByIdIncludingTrashed(memoId)` で存在確認する（人間 UI の読み取り経路）。`null` なら `NotFoundError`
 3. `DocumentRepository.listSourceLinksByMemo(memoId)` で参照元リンク（ID の組）を取得する
-4. リンクの `documentId` 群を `DocumentRepository.listByIdsIncludingTrashed(documentIds)` に渡し、タイトル・削除状態を 1 クエリで取得する（S-TL-07 の表示が 1 クエリで成立する）。結果に含まれない ID（ハードデリート済み）は一覧に載せない（ADR-003）
+4. リンクの `documentId` 群を `DocumentRepository.listSummariesByIdsIncludingTrashed(documentIds)` に渡し、タイトル・削除状態を 1 クエリで取得する（S-TL-07 の表示が 1 クエリで成立する）。結果に含まれない ID（ハードデリート済み）は一覧に載せない（ADR-003）
 5. ビューに射影して返す（参照元 0 件は空配列）
 
 ### エラーケース

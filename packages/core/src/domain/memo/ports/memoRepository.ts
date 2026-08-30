@@ -37,6 +37,20 @@ export type TimelineAround = Readonly<{
 }>;
 
 /**
+ * The fields a revision history draws — who and when, never the body.
+ * `memoId` is absent because it is the argument the read is made with.
+ *
+ * The convention these projections follow — a `Pick<>` of the entity, kept
+ * next to the port that reads it, named `<Entity>Summary`, without
+ * `Versioned<>` — is written once in `spec/domains/index.md`
+ * (「読み取り射影（サマリ）」).
+ */
+export type MemoRevisionSummary = Pick<
+  MemoRevision,
+  "revisionNumber" | "actor" | "createdAt"
+>;
+
+/**
  * Persistence and reads for the `Memo` aggregate (the memo and its
  * revisions).
  *
@@ -159,16 +173,21 @@ export interface MemoRepository {
   ): TimelineAround;
 
   /**
-   * Every revision of one memo, `revisionNumber` ascending.
+   * Every revision of one memo, `revisionNumber` ascending, as summaries:
+   * the body is never read, and without a `Versioned<>` wrapper a row read
+   * here cannot be handed to a write.
    *
    * **A memo that is not there answers `[]`, not an error**: existence is
    * the caller's question and it has already asked it — history is read
    * for a memo the caller looked up, and folding the two answers together
    * here would give it two ways to learn the same thing.
    */
-  listRevisions(memoId: MemoId): readonly MemoRevision[];
+  listRevisionSummaries(memoId: MemoId): readonly MemoRevisionSummary[];
 
-  /** One revision — for a diff, or as the target of a rollback. */
+  /**
+   * One revision — for a diff, or as the target of a rollback. Both need
+   * the body, so this read is not a projection.
+   */
   findRevision(
     memoId: MemoId,
     revisionNumber: RevisionNumber,

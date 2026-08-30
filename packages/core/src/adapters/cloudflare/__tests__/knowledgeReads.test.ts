@@ -13,8 +13,6 @@ import type {
   TrashedDocument,
 } from "@repo/core/domain/knowledge/entity";
 import { Topic } from "@repo/core/domain/knowledge/entity";
-import type { DocumentRepository } from "@repo/core/domain/knowledge/ports/documentRepository";
-import type { TopicRepository } from "@repo/core/domain/knowledge/ports/topicRepository";
 import {
   DocumentBody,
   DocumentId,
@@ -22,8 +20,7 @@ import {
   RevisionNumber,
   TopicId,
 } from "@repo/core/domain/knowledge/valueObject";
-import type { ActiveMemo, Memo } from "@repo/core/domain/memo/entity";
-import type { MemoRepository } from "@repo/core/domain/memo/ports/memoRepository";
+import type { Memo } from "@repo/core/domain/memo/entity";
 import {
   MemoBody,
   MemoId,
@@ -44,10 +41,11 @@ import {
  * times it asks**.
  *
  * That is the only thing that can see the property under test. Turning
- * `listActiveByTopics` back into a loop over `listActiveByTopic`, or
- * reading the memos of each document separately, returns exactly the same
- * documents and memos — every assertion about the *result* stays green.
- * The call counts below are what go red.
+ * `listActiveSummariesByTopics` back into a loop over
+ * `listActiveSummariesByTopic`, or reading the memos of each document
+ * separately, returns exactly the same documents and memos — every
+ * assertion about the *result* stays green. The call counts below are what
+ * go red.
  *
  * The context is faked rather than run against a Durable Object because the
  * property belongs to the composition and not to the storage; the storage
@@ -62,10 +60,6 @@ type Calls = Record<string, number>;
 
 function record(calls: Calls, name: string): void {
   calls[name] = (calls[name] ?? 0) + 1;
-}
-
-function trip(name: string): never {
-  throw new Error(`the topic reads must not call ${name}`);
 }
 
 function liveTopic(id: string, name: string): LiveTopic {
@@ -142,9 +136,14 @@ type Stored = Readonly<{
 
 /**
  * A context that answers from the arrays it is handed and counts every
- * call. Written as total implementations of the three ports so that a
- * method added to any of them turns this file red rather than leaving a
- * silently unguarded entry.
+ * call.
+ *
+ * It implements exactly the methods {@link KnowledgeReadContext} exposes —
+ * which is fewer than the three ports declare, on purpose: the reads must
+ * not be able to reach a whole-entity list read. A method added to a port
+ * therefore does **not** turn this file red. What goes red when the
+ * exposure changes is the `Pick` list in `knowledgeReads.ts` and the
+ * `@ts-expect-error` below it.
  */
 function stubContext(stored: Partial<Stored>): {
   ctx: KnowledgeReadContext;
@@ -160,9 +159,7 @@ function stubContext(stored: Partial<Stored>): {
   ];
   const calls: Calls = {};
 
-  const topicRepository: TopicRepository = {
-    insert: () => trip("topicRepository.insert"),
-    save: () => trip("topicRepository.save"),
+  const topicRepository: KnowledgeReadContext["topicRepository"] = {
     findById: (id) => {
       record(calls, "findById");
       const found = topics.find((topic) => topic.id === id);
@@ -180,22 +177,19 @@ function stubContext(stored: Partial<Stored>): {
     },
   };
 
-  const documentRepository: DocumentRepository = {
-    insert: () => trip("documentRepository.insert"),
-    insertRevision: () => trip("documentRepository.insertRevision"),
-    insertSourceLinks: () => trip("documentRepository.insertSourceLinks"),
-    listActiveByTopic: (topicId) => {
-      record(calls, "listActiveByTopic");
-      return documents.filter(
-        (document) => document.entity.topicId === topicId,
-      );
+  const documentRepository: KnowledgeReadContext["documentRepository"] = {
+    listActiveSummariesByTopic: (topicId) => {
+      record(calls, "listActiveSummariesByTopic");
+      return documents
+        .filter((document) => document.entity.topicId === topicId)
+        .map((document) => document.entity);
     },
-    listActiveByTopics: (topicIds) => {
-      record(calls, "listActiveByTopics");
+    listActiveSummariesByTopics: (topicIds) => {
+      record(calls, "listActiveSummariesByTopics");
       const wanted = new Set<string>(topicIds);
-      return documents.filter((document) =>
-        wanted.has(document.entity.topicId),
-      );
+      return documents
+        .filter((document) => wanted.has(document.entity.topicId))
+        .map((document) => document.entity);
     },
     findById: (id) => {
       record(calls, "documentFindById");
@@ -212,7 +206,7 @@ function stubContext(stored: Partial<Stored>): {
               found.version as number as ExpectedVersion<Document>,
           };
     },
-    listByIdsIncludingTrashed: (ids) => {
+    listSummariesByIdsIncludingTrashed: (ids) => {
       record(calls, "listDocumentsByIdsIncludingTrashed");
       const wanted = new Set<string>(ids);
       return storedDocuments.filter((document) => wanted.has(document.id));
@@ -237,11 +231,7 @@ function stubContext(stored: Partial<Stored>): {
     },
   };
 
-  const memoRepository: MemoRepository = {
-    insert: () => trip("memoRepository.insert"),
-    insertRevision: () => trip("memoRepository.insertRevision"),
-    save: () => trip("memoRepository.save"),
-    findById: () => trip("memoRepository.findById"),
+  const memoRepository: KnowledgeReadContext["memoRepository"] = {
     findByIdIncludingTrashed: (id) => {
       record(calls, "memoFindByIdIncludingTrashed");
       const found = memos.find((item) => item.id === id);
@@ -252,25 +242,10 @@ function stubContext(stored: Partial<Stored>): {
             expectedVersion: found.version as number as ExpectedVersion<Memo>,
           };
     },
-    findTimelinePage: () => trip("memoRepository.findTimelinePage"),
-    findTimelineAround: () => trip("memoRepository.findTimelineAround"),
-    listRevisions: () => trip("memoRepository.listRevisions"),
-    findRevision: () => trip("memoRepository.findRevision"),
     listByIdsIncludingTrashed: (ids) => {
       record(calls, "listByIdsIncludingTrashed");
       const wanted = new Set<string>(ids);
       return memos.filter((item) => wanted.has(item.id));
-    },
-    listActiveByIds: (ids) => {
-      record(calls, "listActiveByIds");
-      const wanted = new Set<string>(ids);
-      return memos
-        .filter((item) => wanted.has(item.id) && item.status === "active")
-        .map((item) => ({
-          entity: item as ActiveMemo,
-          expectedVersion:
-            item.version as number as ExpectedVersion<ActiveMemo>,
-        }));
     },
   };
 
@@ -279,6 +254,23 @@ function stubContext(stored: Partial<Stored>): {
     calls,
   };
 }
+
+describe("what the read composition can reach", () => {
+  // The directive below is the whole assertion. Nothing else here would
+  // fail if `KnowledgeReadContext` started exposing the whole-entity list
+  // read again: the fakes would still satisfy it and every count would
+  // still be 1. Add `listActiveByTopic` to the `Pick` in
+  // `knowledgeReads.ts` and the directive suppresses nothing, which is
+  // TS2578 and a failing type check. Written against the context a read
+  // actually takes, so a deliberate cast still gets through — this is the
+  // type boundary only.
+  it("cannot reach the whole-entity list read", () => {
+    const reach = (ctx: KnowledgeReadContext) =>
+      // @ts-expect-error the read composition must not reach a whole-entity list read
+      ctx.documentRepository.listActiveByTopic;
+    void reach;
+  });
+});
 
 describe("readTopicList", () => {
   it("groups the documents under the topic each belongs to", () => {
@@ -326,8 +318,8 @@ describe("readTopicList", () => {
     const view = readTopicList(ctx, { includeArchived: true });
     expect(view.topics).toHaveLength(10);
     expect(calls.listByUser).toBe(1);
-    expect(calls.listActiveByTopics).toBe(1);
-    expect(calls.listActiveByTopic).toBeUndefined();
+    expect(calls.listActiveSummariesByTopics).toBe(1);
+    expect(calls.listActiveSummariesByTopic).toBeUndefined();
   });
 });
 
@@ -454,7 +446,7 @@ describe("readTopicDetail", () => {
     const view = readTopicDetail(ctx, TopicId.create("topic-1"));
     expect(view.relatedMemos).toHaveLength(10);
     expect(calls.findById).toBe(1);
-    expect(calls.listActiveByTopic).toBe(1);
+    expect(calls.listActiveSummariesByTopic).toBe(1);
     expect(calls.listSourceLinksByDocuments).toBe(1);
     expect(calls.listByIdsIncludingTrashed).toBe(1);
   });

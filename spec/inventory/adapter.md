@@ -1,6 +1,6 @@
 # Inventory — adapter
 
-生成元: spec/database/ + spec/domains/（ポート定義）+ spec/rotation/（鍵ローテーションの maintenance 経路）+ spec/recovery/（cross-DO saga の終端と自動回収）（最終同期: 2026-08-16）
+生成元: spec/database/ + spec/domains/（ポート定義）+ spec/rotation/（鍵ローテーションの maintenance 経路）+ spec/recovery/（cross-DO saga の終端と自動回収）（最終同期: 2026-08-30）
 
 ## スキーマ / マイグレーション（テーブルごと）
 
@@ -93,7 +93,7 @@
 | ADP-memo-008 | MemoRepository.listActiveByIds | spec/domains/memo.md#memorepository | ID 群を active のみ `Versioned` 付き一括取得。trashed・不在は区別せず結果から除外 |
 | ADP-memo-009 | MemoRepository.findTimelinePage | spec/domains/memo.md#memorepository | `memos_timeline_idx` の (posted_at, id) 行値比較による双方向カーソルページング。items は常に postedAt 降順、keyword は範囲内 LIKE、デコード不能カーソルは `ValidationError` |
 | ADP-memo-010 | MemoRepository.findTimelineAround | spec/domains/memo.md#memorepository | 日付 / メモアンカーの位置を含む前後ページと olderCursor/newerCursor を返す。0 件・アンカー不在は空結果 |
-| ADP-memo-011 | MemoRepository.listRevisions | spec/domains/memo.md#memorepository | 全リビジョンを revisionNumber 昇順で返す。メモ不存在は空配列 |
+| ADP-memo-011 | MemoRepository.listRevisionSummaries | spec/domains/memo.md#memorepository | 全リビジョンの射影（revision_number / actor_* / created_at のみ。`body` を SELECT しない）を revisionNumber 昇順で返す。メモ不存在は空配列 |
 | ADP-memo-012 | MemoRepository.findRevision | spec/domains/memo.md#memorepository | 単一リビジョン取得。なければ null |
 | ADP-memo-013 | MemoRepository.listTrashed | spec/domains/memo.md#memorepository | `memos_trash_idx` で trashed メモを trashedAt 降順・`Versioned` 付きで返す（TrashQueryPort アダプターの UNION 枝専用）。**期限切れ列挙メソッドは実装しない** — `memos_purge_idx` を引くのは `TrashQueryPort.listItemsToPurge`（`ADP-trash-005`）であり、それを呼ぶのは自 DO の Alarm ジョブである |
 | ADP-memo-014 | MemoRepository.recalculatePurgeAfter | spec/domains/memo.md#memorepository | 保持日数変更に伴う `purge_after` の一括 UPDATE。述語は**自己消尽する形**（`WHERE status = 'trashed' AND purge_after <> <新しい retentionDays で算出した値>`）で書き、更新した行がその場で述語から外れるようにする。`limit` 件まで更新して `{ updatedCount, hasMore }` を返す。**OCC トークンを取らず `version` も進めない**（派生値の追随）。**永続カーソルを持たない** — 素朴な `WHERE status = 'trashed'` は述語が縮まず中断のたびに先頭へ戻る（spec/database/index.md#user_settings） |
@@ -115,9 +115,9 @@
 | ADP-knowledge-011 | DocumentRepository.delete | spec/domains/knowledge.md#documentrepository | OCC 付きハードデリートで、同一トランザクションで全リビジョンと documentId 側の全出典リンクも明示消去し、**当該エントリを projection から除去する** |
 | ADP-knowledge-012 | DocumentRepository.findById | spec/domains/knowledge.md#documentrepository | PK 引き + `status = 'active'`。trashed は null（`user_id` のスコープ述語は無い） |
 | ADP-knowledge-013 | DocumentRepository.findByIdIncludingTrashed | spec/domains/knowledge.md#documentrepository | PK 引きで全状態の `Versioned<Document>` を返す。不在は null |
-| ADP-knowledge-014 | DocumentRepository.listByIdsIncludingTrashed | spec/domains/knowledge.md#documentrepository | ID 群を trashed 含め一括取得（出典表示用）。不在の ID は結果に含めない |
+| ADP-knowledge-014 | DocumentRepository.listSummariesByIdsIncludingTrashed | spec/domains/knowledge.md#documentrepository | ID 群の射影を trashed 含め一括取得（出典表示用。`body` を SELECT しない）。不在の ID は結果に含めない |
 | ADP-knowledge-015 | DocumentRepository.listActiveByTopic | spec/domains/knowledge.md#documentrepository | トピック配下の active ドキュメントを `Versioned` 付きで返す（`docs_topic_active_idx`）。不在トピックは空配列 |
-| ADP-knowledge-016 | DocumentRepository.listActiveByTopics | spec/domains/knowledge.md#documentrepository | 複数トピック配下の active ドキュメントを 1 クエリで一括取得（N+1 回避） |
+| ADP-knowledge-016 | DocumentRepository.listActiveSummariesByTopics | spec/domains/knowledge.md#documentrepository | 複数トピック配下の active ドキュメントの射影を 1 クエリで一括取得（N+1 回避。`body` を SELECT しない） |
 | ADP-knowledge-017 | DocumentRepository.listTrashedByTopic | spec/domains/knowledge.md#documentrepository | トピック配下のゴミ箱内ドキュメントを `Versioned` 付きで返す（`docs_topic_trashed_idx`。`trashed_with = ?` の絞り込みはこの範囲内で評価。セット復元・トピックハードデリート対象確定用） |
 | ADP-knowledge-018 | DocumentRepository.listTrashedByUser | spec/domains/knowledge.md#documentrepository | ゴミ箱内ドキュメントを `Versioned` 付きで返す（TrashQueryPort アダプターの UNION 枝専用） |
 | ADP-knowledge-019 | DocumentRepository.insertRevision | spec/domains/knowledge.md#documentrepository | document_revisions へ追記のみ。(document_id, revision_number) 一意制約違反は `ConflictError` に翻訳する |
@@ -131,6 +131,7 @@
 | ADP-knowledge-027 | DocumentRepository.deleteSourceLinksByMemo | spec/domains/knowledge.md#documentrepository | memoId 側リンクの冪等消去を `source_links_memo_idx` で行う。**「`userId` スコープは documents 側 JOIN で行う」という旧規則は前提ごと撤回する** — DO の中に1人分の行しか存在しないので `memo_id` だけで引く（spec/database/index.md#source_links） |
 | ADP-knowledge-028 | TopicRepository.recalculatePurgeAfter | spec/domains/knowledge.md#topicrepository | `topics` に対する一括 UPDATE。契約は `ADP-memo-014` と同じ（自己消尽する作業述語・`limit` 件まで・`{ updatedCount, hasMore }`・OCC トークンなし・`version` を進めない・永続カーソルなし） |
 | ADP-knowledge-029 | DocumentRepository.recalculatePurgeAfter | spec/domains/knowledge.md#documentrepository | `documents` に対する一括 UPDATE。契約は `ADP-memo-014` と同じ。セット削除された配下ドキュメント（`trashed_with` が非 NULL）も同じ述語で更新される |
+| ADP-knowledge-030 | DocumentRepository.listActiveSummariesByTopic | spec/domains/knowledge.md#documentrepository | トピック配下の active ドキュメントの射影を返す（`docs_topic_active_idx`。`body` を SELECT しない）。不在トピックは空配列 |
 
 ## search ポート実装
 

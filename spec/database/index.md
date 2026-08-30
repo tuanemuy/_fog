@@ -233,7 +233,7 @@ CHECK (
 ```
 
 - `Actor.userId` はカラムに持たない。再水和時は DO の同一性（`_meta` の自 locator）から補う
-- `listRevisions` / `findRevision` は PK 前方一致（`memo_id`）で引く。追加インデックス不要
+- `listRevisionSummaries` / `findRevision` は PK 前方一致（`memo_id`）で引く。追加インデックス不要
 - ON DELETE CASCADE はハードデリート時の全リビジョン消去（不変条件 7）に対応するが、一次的には `MemoRepository.hardDelete` がリビジョン削除文を同一トランザクションで明示発行する（FK は defense-in-depth。共通方針参照）
 
 ### topics
@@ -311,7 +311,7 @@ CHECK (trashed_with IS NULL OR trashed_with = topic_id)
 
 | 名前 | 定義 | 用途 |
 |---|---|---|
-| `docs_topic_active_idx` | (`topic_id`) WHERE `status = 'active'` | `listActiveByTopic` / `listActiveByTopics`（トピック詳細・一覧・セット削除対象の確定） |
+| `docs_topic_active_idx` | (`topic_id`) WHERE `status = 'active'` | このインデックスを引くのは 3 メソッド: `listActiveSummariesByTopic`（トピック詳細）/ `listActiveSummariesByTopics`（トピック一覧）/ `listActiveByTopic`（セット削除対象の確定。OCC トークン付きの entity を返す） |
 | `docs_topic_trashed_idx` | (`topic_id`) WHERE `status = 'trashed'` | `listTrashedByTopic`（セット復元・トピックハードデリート対象）。`trashed_with = ?` の絞り込みはこの範囲内で評価 |
 | `docs_trash_idx` | (`trashed_at` DESC) WHERE `status = 'trashed'` | `listTrashedByUser`、ゴミ箱 UNION 枝 |
 | `docs_purge_idx` | (`purge_after`) WHERE `status = 'trashed'` | `purge-trash` ジョブ（`memos_purge_idx` と同じ規則） |

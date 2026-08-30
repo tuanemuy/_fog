@@ -1,6 +1,6 @@
 # Inventory — test
 
-生成元: spec/testcases/（最終同期: 2026-08-16）
+生成元: spec/testcases/（最終同期: 2026-08-30）
 
 testcases 側にテストケース ID の記載はないため、全行 `TC-{テストケースファイルの slug}-{連番3桁}` で新規採番した。**slug はファイル名の basename である** — 多くはユースケース名と一致するが、`post_memo` / `recent_memos` / `update_memo` のようにユースケース名ではないものも、`outboxDelivery` のようにどのユースケースにも属さないものもある。連番は**採番時の**テーブルの行順（`spec/testcases/{パス}` 内の上から下）に対応する。定義場所の `#L{n}` は当該テストケース行の行番号（Read の offset で直接開ける）。
 
@@ -409,7 +409,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-listDocumentsReferencingMemo-002 | ソフトデリート済み参照元の表示 | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L8 | deleted:true として一覧に残れば PASS |
 | TC-listDocumentsReferencingMemo-003 | ハードデリート済み参照元の非表示 | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L9 | 一覧に現れなければ PASS（ADR-003） |
 | TC-listDocumentsReferencingMemo-004 | 参照 0 件 | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L10 | documents:[] で返れば PASS |
-| TC-listDocumentsReferencingMemo-005 | 一括取得（N+1 回避） | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L11 | listByIdsIncludingTrashed の 1 クエリで取得されれば PASS |
+| TC-listDocumentsReferencingMemo-005 | 一括取得（N+1 回避） | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L11 | listSummariesByIdsIncludingTrashed の 1 クエリで取得されれば PASS |
 | TC-listDocumentsReferencingMemo-006 | メモ自身がソフトデリート済み | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L12 | findByIdIncludingTrashed で正常に返れば PASS |
 | TC-listDocumentsReferencingMemo-007 | メモ不在 | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L13 | NotFoundError なら PASS |
 | TC-listDocumentsReferencingMemo-008 | 他ユーザー所有 | spec/testcases/knowledge/listDocumentsReferencingMemo.md#L14 | 到達可能性により NotFoundError なら PASS |
@@ -422,7 +422,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-listTopics-005 | トピック 0 件 | spec/testcases/knowledge/listTopics.md#L11 | topics:[] で返れば PASS |
 | TC-listTopics-006 | 配下 0 件のトピック | spec/testcases/knowledge/listTopics.md#L12 | documents が空配列なら PASS |
 | TC-listTopics-007 | 配下の trashed ドキュメント除外 | spec/testcases/knowledge/listTopics.md#L13 | documents に active のみ含まれれば PASS |
-| TC-listTopics-008 | 一括取得（N+1 回避） | spec/testcases/knowledge/listTopics.md#L14 | 配下ドキュメントが listActiveByTopics の 1 クエリで取得されれば PASS |
+| TC-listTopics-008 | 一括取得（N+1 回避） | spec/testcases/knowledge/listTopics.md#L14 | 配下ドキュメントが listActiveSummariesByTopics の 1 クエリで取得されれば PASS |
 | TC-listTopics-009 | テナント分離 | spec/testcases/knowledge/listTopics.md#L15 | 他ユーザーのトピック・ドキュメントが一切含まれなければ PASS |
 | TC-listTopics-010 | AI 経由の一覧 | spec/testcases/knowledge/listTopics.md#L16 | MCP list_topics が人間 UI と同一結果になれば PASS |
 | TC-listTopics-011 | listByUser DB 例外 | spec/testcases/knowledge/listTopics.md#L17 | SystemError(DatabaseError) なら PASS |

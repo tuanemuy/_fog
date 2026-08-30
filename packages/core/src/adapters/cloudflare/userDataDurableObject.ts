@@ -77,7 +77,10 @@ import { Document, Topic } from "@repo/core/domain/knowledge/entity";
 import { DocumentId, TopicId } from "@repo/core/domain/knowledge/valueObject";
 import type { ActiveMemo, MemoRevision } from "@repo/core/domain/memo/entity";
 import { Memo } from "@repo/core/domain/memo/entity";
-import type { TimelineAround } from "@repo/core/domain/memo/ports/memoRepository";
+import type {
+  MemoRevisionSummary,
+  TimelineAround,
+} from "@repo/core/domain/memo/ports/memoRepository";
 import {
   MemoId,
   RevisionNumber,
@@ -478,7 +481,7 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
         return {
           latestRevisionNumber: found.entity.latestRevisionNumber as number,
           revisions: ctx.memoRepository
-            .listRevisions(memoId)
+            .listRevisionSummaries(memoId)
             .map(toRevisionSummaryRowView),
         };
       });
@@ -914,7 +917,7 @@ function toActorRpcView(actor: Actor): ActorRpcView {
 }
 
 function toRevisionSummaryRowView(
-  revision: MemoRevision,
+  revision: MemoRevisionSummary,
 ): RevisionSummaryRowView {
   return {
     revisionNumber: revision.revisionNumber,

@@ -26,6 +26,7 @@ import {
 } from "@repo/core/domain/memo/entity";
 import type {
   MemoRepository,
+  MemoRevisionSummary,
   TimelineAnchor,
   TimelineAround,
   TimelineAroundQuery,
@@ -37,6 +38,7 @@ import type {
   RevisionNumber,
   TimelineCursor,
 } from "@repo/core/domain/memo/valueObject";
+import { RevisionNumber as RevisionNumberFactory } from "@repo/core/domain/memo/valueObject";
 import { isCodedError } from "@repo/core/lib/error";
 import { readSelfLocator } from "../migrationGate";
 import { updateMatchedRow } from "../rowRunner";
@@ -65,15 +67,22 @@ type MemoRow = Readonly<{
 const MEMO_COLUMNS =
   "id, body, latest_revision_number, posted_at, status, trashed_at, purge_after, version, updated_at";
 
-type RevisionRow = Readonly<{
-  memo_id: string;
+/** What rebuilding an `Actor` needs, and nothing else. */
+type RevisionActorRow = Readonly<{
   revision_number: number;
   actor_type: string;
   actor_connection_id: string | null;
   actor_client_name: string | null;
-  body: string;
-  created_at: number;
 }>;
+
+/** The columns a {@link MemoRevisionSummary} is built from — no `body`. */
+type RevisionSummaryRow = RevisionActorRow & Readonly<{ created_at: number }>;
+
+type RevisionRow = RevisionSummaryRow &
+  Readonly<{ memo_id: string; body: string }>;
+
+const REVISION_SUMMARY_COLUMNS =
+  "revision_number, actor_type, actor_connection_id, actor_client_name, created_at";
 
 const REVISION_COLUMNS =
   "memo_id, revision_number, actor_type, actor_connection_id, actor_client_name, body, created_at";
@@ -362,7 +371,7 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
    * `BusinessRuleError` raised over *stored* data would otherwise travel
    * out as though the caller had typed something invalid.
    */
-  function toActor(row: RevisionRow): Actor {
+  function toActor(row: RevisionActorRow, memoId: string): Actor {
     try {
       if (row.actor_type === "user") return ActorFactory.user(ownerId());
       if (row.actor_type !== "ai_client") {
@@ -378,7 +387,7 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
       );
     } catch (error) {
       throw new RehydrationError(
-        `Failed to rehydrate the actor of a memo revision (memoId=${row.memo_id}, revisionNumber=${row.revision_number})`,
+        `Failed to rehydrate the actor of a memo revision (memoId=${memoId}, revisionNumber=${row.revision_number})`,
         error,
       );
     }
@@ -388,10 +397,39 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
     return MemoRevisionEntity.reconstruct({
       memoId: row.memo_id,
       revisionNumber: row.revision_number,
-      actor: toActor(row),
+      actor: toActor(row, row.memo_id),
       body: row.body,
       createdAt: new Date(row.created_at),
     });
+  }
+
+  /**
+   * Rebuilds the columns a summary carries, and only those.
+   *
+   * `MemoRevision.reconstruct` is deliberately not used: it would demand
+   * the body this read never selects. The failure mode is the same — a
+   * stored value the value objects cannot hold becomes a
+   * `RehydrationError`, which {@link mapDbError} files as an integrity
+   * fault. `memoId` comes from the argument the read was made with, which
+   * is why the projection does not carry it.
+   */
+  function toRevisionSummary(
+    row: RevisionSummaryRow,
+    memoId: string,
+  ): MemoRevisionSummary {
+    const actor = toActor(row, memoId);
+    try {
+      return {
+        revisionNumber: RevisionNumberFactory.create(row.revision_number),
+        actor,
+        createdAt: new Date(row.created_at),
+      };
+    } catch (error) {
+      throw new RehydrationError(
+        `Failed to rehydrate a memo revision summary (memoId=${memoId}, revisionNumber=${row.revision_number})`,
+        error,
+      );
+    }
   }
 
   /**
@@ -785,24 +823,16 @@ export function createMemoRepository(sql: SqlStorage): MemoRepository {
         };
       }),
 
-    /**
-     * **Limit: every revision comes back whole, `body` included.** A caller
-     * that only wants "who, and when" — the history list projects the rows
-     * to summaries — still pays one full body read per revision plus the
-     * `MemoBody.create` code-point scan behind each `reconstruct`, and that
-     * cost grows with the length of the history rather than with what is
-     * rendered.
-     */
-    listRevisions: (memoId: MemoId): readonly MemoRevision[] =>
+    listRevisionSummaries: (memoId: MemoId): readonly MemoRevisionSummary[] =>
       mapDbError("Failed to read the memo revisions", () =>
         sql
-          .exec<RevisionRow>(
-            `SELECT ${REVISION_COLUMNS} FROM memo_revisions
+          .exec<RevisionSummaryRow>(
+            `SELECT ${REVISION_SUMMARY_COLUMNS} FROM memo_revisions
              WHERE memo_id = ? ORDER BY revision_number ASC`,
             memoId,
           )
           .toArray()
-          .map(toRevision),
+          .map((row) => toRevisionSummary(row, memoId)),
       ),
 
     findRevision: (

@@ -85,11 +85,17 @@ git status --porcelain
   1. 分割前のスナップショットを取り直す（作業中に控えていなくてもここで再取得できる）:
 
      ```sh
-     git show $(git merge-base main HEAD):vitest.config.ts > /tmp/vitest.config.before.ts
-     pnpm exec vitest list --filesOnly --config /tmp/vitest.config.before.ts \
+     git show $(git merge-base main HEAD):vitest.config.ts > vitest.config.before.ts
+     pnpm exec vitest list --filesOnly --config vitest.config.before.ts \
+       --exclude '**/*.dom.test.{ts,tsx}' \
        | sed -E 's/^\[[^]]+\] //' | sort > /tmp/vitest-files-before.txt
+     rm vitest.config.before.ts && git status --porcelain   # 一時ファイルを残さない
      wc -l < /tmp/vitest-files-before.txt
      ```
+
+     `--exclude` は必須。旧設定の exclude には `*.dom.test.{ts,tsx}` が無く、現在のワーキングツリーには新設の DOM テスト4本が実在するので、付けずに列挙すると「分割前」の集合にその4本が混入して期待結果が3つとも反転する（CLI の `--exclude` は config の exclude に加算される）。一時設定を**リポジトリルートに置く**のも必須で、`/tmp` に置くと列挙結果は同じでも vitest が `UNRESOLVED_IMPORT` 警告を吐く。
+
+     この取り直しは*現在の*ワーキングツリーを旧設定で選び直すものなので、本 PR がテストファイルを**削除**していた場合それは差分に現れない。削除の有無は `git diff --name-status $(git merge-base main HEAD)..HEAD` で別に見る（本 PR に削除は無いことを確認済み）。
   2. 分割後の unit プロジェクトの集合を取り、突合する:
 
      ```sh
@@ -298,7 +304,7 @@ git status --porcelain
   5. `pnpm test:unit --project dom apps/web/app/components/timeline/__tests__/memoEntry.dom.test.tsx`
   6. `git checkout -- apps/web/app/components/timeline/format.ts`
   7. `git status --porcelain apps/web/app/components/document/format.ts apps/web/app/components/timeline/format.ts`
-- **期待結果:** 手順2 と手順5 が**赤**になり、失敗したアサーションが削除済み / 生存の両側に及ぶ。手順7 の出力が**空**（production コードが元に戻っている）。
+- **期待結果:** 手順2 と手順5 がそれぞれ**赤**になり、**少なくとも1本のテストが落ちる**。手順7 の出力が**空**（production コードが元に戻っている）。
 - **確認ポイント:** 反転しても緑のままなら、そのテストは分岐を主張していない。手順3 / 手順6 の revert を忘れないこと — 本 Issue は production コードを変更しない。
 
 ### 2. allow-list の根の外に置いた `*.dom.test.*` はどこでも走らないこと

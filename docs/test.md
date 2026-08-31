@@ -6,7 +6,7 @@ Tests are classified along two axes: **layer × purpose**. By separating a fast 
 
 ### Unit (`pnpm test:unit`)
 
-- **Targets**: domain-layer + application-layer logic (the pure parts).
+- **Targets**: domain-layer + application-layer logic (the pure parts), plus the pure logic behind `apps/web`'s screens — formatters, schemas, list state, and presentation-layer helpers.
 - **Dependencies**: the only fakes kept on hand are the four under `packages/core/src/application/__tests__/fakes/`: `FakeIdGenerator` (a deterministic UUIDv7 stream), `FakeLogger` (a recording Logger), `FakePasswordHasher` (a cheap deterministic digest), and `trippingIdentityGateway` (an `IdentityGateway` whose every entry throws). `Clock` can simply be passed to the usecase as a freestanding `now: Date`, and repository-style fakes are intentionally absent (the judgment being that imitating transaction / OCC with an in-memory fake is no substitute for integration). We don't aim to exhaustively cover application-layer logic with fakes; behavior verification is pushed onto integration tests.
 - **Aim**: invariants of the domain layer (value object / entity / the event-type roster), error-code branching, and the behavior of pure application-layer helpers like the constraint checks in `createDeliveryTuning`.
 - **Speed**: a few to a dozen-or-so milliseconds. `vitest.config.unit.ts` excludes `**/*.integration.test.ts` and `**/*.dom.test.{ts,tsx}`, so nothing here touches a DB or a DOM.
@@ -95,4 +95,4 @@ Coverage numbers are not enforced. Rules of thumb:
 
 - **Domain**: aim for ~100%. Logic is local and easy to fully cover, and a missing test translates directly into a broken invariant.
 - **Application + Adapter (integration)**: per "representative path". Provide at least one for each route, such as OCC success / OCC failure, same-tx placement of the outbox row, per-row isolation in the Outbox relay (one row that cannot be published backs off without touching the others), and the race of a concurrent delete. For usecase orchestration coverage, prioritize confirming it "ran on a real DB" via integration over exhaustive coverage with fakes.
-- **Frontend**: rendering branches are held by the DOM tests (the DOM section above says which ones, and where the cover stops); everything else — form validation as the reader meets it, how the optimistic UI looks — stays manual testing.
+- **Frontend**: rendering branches are held by the DOM tests (the DOM section above is the authority on which ones, and where the cover stops); the pure logic behind the screens — formatters, schemas, list state, presentation-layer helpers — is held by unit tests (the Unit section above); what is left, such as form validation as the reader meets it and how the optimistic UI looks, stays manual testing.

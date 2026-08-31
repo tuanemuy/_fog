@@ -106,8 +106,6 @@ describe("createDocumentSchema", () => {
     );
   });
 
-  // The other side of that ceiling: past it the request is refused here,
-  // with the transport's own wording rather than the domain's.
   it("refuses a body past the ceiling with the transport's message", () => {
     const parsed = createDocumentSchema.safeParse({
       ...valid,

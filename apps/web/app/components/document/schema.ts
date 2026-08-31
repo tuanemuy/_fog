@@ -26,8 +26,7 @@ import { TOPIC_ID_MAX_LENGTH } from "@/components/topics/schema";
  * bound does not by itself decide that the payload a request may carry
  * should shrink in step. `schema.test.ts` pins the current factor and the
  * invariant separately, so moving either one has to be a decision; those
- * pins exist for `DOCUMENT_BODY_MAX_LENGTH` alone, and widening them to the
- * title's ceiling is a separate decision.
+ * pins exist for `DOCUMENT_BODY_MAX_LENGTH` alone.
  */
 export const DOCUMENT_TITLE_MAX_LENGTH = 800;
 

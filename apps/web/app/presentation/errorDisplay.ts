@@ -31,8 +31,7 @@ function renderConflictMessage(code: string | null): string {
 // that one wording does not read differently from the others sitting next
 // to it. What keeps them honest is on the test side: `errorDisplay.test.ts`
 // builds the expected wording from the domain's constant, so the two turn
-// red when they drift. That pin exists for `DocumentBody` alone, and
-// widening it to the rest is a separate decision.
+// red when they drift. That pin exists for `DocumentBody` alone.
 function renderBusinessMessage(code: string | null): string | null {
   switch (code) {
     case IdentityErrorCode.PasswordTooWeak:

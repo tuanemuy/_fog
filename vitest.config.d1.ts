@@ -7,8 +7,9 @@ import { defineConfig } from "vitest/config";
 
 // D1-backed integration project: a real `env.DB` binding over an
 // in-memory SQLite database. Pure unit tests run in the Node pool via
-// `vitest.config.ts`, and the Durable Object suites run in the sibling
-// project `vitest.config.do.ts`.
+// `vitest.config.unit.ts`, the jsdom suites via `vitest.config.dom.ts`,
+// and the Durable Object suites run in the sibling project
+// `vitest.config.do.ts`.
 //
 // `include` is an explicit allow-list of directories, not a bare suffix
 // match: a `*.integration.test.ts` placed outside them is dropped from

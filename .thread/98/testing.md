@@ -367,7 +367,7 @@ pnpm test:integration:cf <path>     # 末尾のパスは vitest のファイル�
   ```bash
   pnpm test:integration:cf packages/core/src/adapters/cloudflare/stores/__tests__/memoRepository.integration.test.ts
   ```
-- **期待結果:** `body = ''` の行に対する「射影読みは成功する」「`findRevision` は `DataIntegrityError` になる」の2本が実行され、緑
+- **期待結果:** `body = ''` の行に対する「射影読みは成功する」「`findRevision` は `DataIntegrityError` になる」の**両方が検証されていて緑**（対比そのものが1つのケースなので、`it` は1本にまとまっていてよい。実際 `memoRepository.integration.test.ts:617` の `it("reads past a body no MemoBody could hold, which findRevision cannot")` が両方を持つ）
 - **確認ポイント:** document 側に対称のテストが**無い**こと（`DocumentBody.create` は空文字を許すので、安価に用意できる不正値が存在しない。document 側で「読んだ列は検証する」を固定するのは `title = ''` のテスト）
 
 ---

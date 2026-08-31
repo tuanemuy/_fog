@@ -140,12 +140,12 @@ git status --porcelain
 - **手順:**
   1. `git diff $(git merge-base main HEAD) -- package.json apps/web/package.json`
   2. `pnpm list -r --depth 0 | grep -E 'jsdom|@testing-library'`
-  3. `git grep -n 'setupFiles\|plugins' -- 'vitest.config*.ts' ; echo "exit=$?"`
+  3. `git grep -n 'setupFiles\|plugins' -- vitest.config.ts vitest.config.unit.ts vitest.config.dom.ts ; echo "exit=$?"`
   4. `pnpm install --frozen-lockfile`
 - **期待結果:**
   - 手順1: 追加行は3つだけ — ルート `devDependencies` に `jsdom`、`apps/web` の `devDependencies` に `@testing-library/react`（`^16.1.0` 以上）と `@testing-library/dom`（`^10.0.0`）。`@testing-library/jest-dom` / `@testing-library/user-event` の追加が無く、`@vitejs/plugin-react` の位置づけも変わっていない（`apps/web` の既存 devDependency のまま）。
   - 手順2: 解決後の実バージョンが `@testing-library/react` は 16.1.0 以上の 16.x、`@testing-library/dom` は 10.x、`jsdom` はルート側に1件。
-  - 手順3: 一致行なし（`exit=1`）— どの vitest 設定にも `setupFiles` も `plugins` も無い。
+  - 手順3: 一致行なし（`exit=1`）— unit / dom / ルートのどの設定にも `setupFiles` も `plugins` も無い。`vitest.config.d1.ts` / `vitest.config.do.ts` の既存の `setupFiles` / `plugins` は本 Issue の対象外で、据え置きが正しい（AC-3 が言っているのは「DOM プロジェクトに足していない」であり、grep をこの3ファイルに絞るのはそのため）。
   - 手順4: `Lockfile is up to date` 相当で成功終了（`ERR_PNPM_OUTDATED_LOCKFILE` が出ない）。
 - **確認ポイント:** `@testing-library/react` が 16.0.x に落ちていないこと（16.0.1 の `peerDependencies.react` は `^18.0.0` のみで、本リポジトリの react 19.2 系と peer 不一致になる）。手順4 は CI が `--frozen-lockfile` を使うので必須。
 

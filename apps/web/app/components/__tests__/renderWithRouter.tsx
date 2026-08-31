@@ -3,6 +3,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  rootRouteId,
   RouterProvider,
 } from "@tanstack/react-router";
 import { render } from "@testing-library/react";
@@ -19,15 +20,22 @@ import type { ReactNode } from "react";
  * route's `component`.
  *
  * **The stub routes have to track the `to` values of whatever is under
- * test.** They are what `Link` resolves against; a `to` with no route
- * behind it does not build the href the test expects and the test goes
- * red.
+ * test.** `Link` itself interpolates `to` / `params` without consulting the
+ * route tree, so the tree is made load-bearing here instead: after the
+ * render every internal `href` on the page is fed back through
+ * `router.matchRoutes`, and an href that lands on nothing but the root
+ * route throws. Add a component whose `to` has no stub behind it and the
+ * test goes red naming the href.
  *
- * **Limit: the stubs are paths and nothing else.** They reproduce neither
- * the `/` route's `validateSearch` (`timelineSearchSchema.parse`) nor any
- * search serialization production configures, so a test asserting an href
- * is reading the URL *this harness* built. Change how production
- * serializes search and these tests stay green.
+ * **Limit: what that check verifies is that the href built from `to` /
+ * `params` hits a path in this route tree — nothing more.** The stubs
+ * reproduce neither the `/` route's `validateSearch`
+ * (`timelineSearchSchema.parse`) nor any search serialization production
+ * configures, and the check reads only the pathname, so an asserted href's
+ * search string is still the one *this harness* built. Change how
+ * production serializes search and these tests stay green. Anchors that do
+ * not start with `/` (external links, in-page fragments) are not checked
+ * at all.
  */
 export async function renderWithRouter(ui: ReactNode) {
   const rootRoute = createRootRoute({ component: () => ui });
@@ -51,5 +59,25 @@ export async function renderWithRouter(ui: ReactNode) {
   // Without this the first commit renders nothing: the router resolves its
   // initial match asynchronously.
   await router.load();
-  return render(<RouterProvider router={router} />);
+  const result = render(<RouterProvider router={router} />);
+  assertHrefsHitTheRouteTree(result.container, router);
+  return result;
+}
+
+function assertHrefsHitTheRouteTree(
+  container: HTMLElement,
+  router: { matchRoutes: (pathname: string) => Array<{ routeId: string }> },
+) {
+  for (const anchor of container.querySelectorAll("a[href]")) {
+    const href = anchor.getAttribute("href") ?? "";
+    if (!href.startsWith("/")) continue;
+    const pathname = new URL(href, "http://harness.invalid").pathname;
+    const matched = router.matchRoutes(pathname);
+    const last = matched.at(-1);
+    if (last === undefined || last.routeId === rootRouteId) {
+      throw new Error(
+        `renderWithRouter: the href ${href} matches no route in the harness's stub tree. Add the route it needs to renderWithRouter, or fix the \`to\` that built it.`,
+      );
+    }
+  }
 }

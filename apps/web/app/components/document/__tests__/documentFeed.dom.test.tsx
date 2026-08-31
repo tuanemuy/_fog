@@ -78,7 +78,7 @@ function sourceMemos(): { sourceMemos: readonly SourceMemoView[] } {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 
 describe("DocumentFeed", () => {

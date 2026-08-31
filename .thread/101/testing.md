@@ -197,7 +197,7 @@ console.log({
   2. `MemoBody` の参照1文（値は変えない）を見る
 
      ```bash
-     git grep -n 'spec/database/index.md#documents' -- spec/domains/memo.md
+     git grep -n 'database/index.md.*本文上限のバイト予算' -- spec/domains/memo.md
      git grep -n '40,000\|40_000' -- spec/domains/memo.md
      ```
   3. アダプター JSDoc の新しい目安を見る
@@ -208,7 +208,7 @@ console.log({
      ```
 - **期待結果:**
   - 手順1 の出力に、少なくとも次の全ファイルが1件以上現れる — `spec/domains/knowledge.md`（AC-3）/ `spec/database/index.md`（`documents` と `document_revisions` の `body` 列 + 予算の節）/ `spec/usecases/knowledge.md`（入力表と `listDocumentRevisions`）/ `spec/testcases/knowledge/createDocument.md` / `spec/testcases/knowledge/editDocument.md` / `spec/testcases/knowledge/editDocumentByAi.md`（AC-6）/ `spec/inventory/domain.md` / `spec/inventory/test.md`（3行）/ `spec/manual-tests/document.md`（テストデータ生成コマンドと TC-39）/ `packages/core/src/domain/knowledge/valueObject.ts` / `apps/web/app/presentation/errorDisplay.ts` / `apps/web/app/components/documentEdit/DocumentEditorBoard/action.ts`（AC-15）
-  - 手順2: 1本目が1件ヒット、**2本目はヒットなし**（バイト計算を再掲していない）
+  - 手順2: 1本目が1件ヒット（`MemoBody` の上限長の1文が `database/index.md`「本文上限のバイト予算」の逆算を参照している。参照はリンク表記なので、表記の揺れに強いようファイル名と節名の組で見る）、**2本目はヒットなし**（バイト計算を再掲していない）
   - 手順3: 1本目が1件以上ヒット、2本目のヒット行に「`spec/usecases/trash.md` が定める経路。ユースケースは未実装」の趣旨が含まれる
 - **確認ポイント:** `spec/inventory/test.md` は L276 / L277 / L331 の**3行すべて**。1行でも旧数字のまま残ると、次のスライスが誤った基準で PASS 判定する。`spec/manual-tests/document.md` は L34 のテストデータ生成コマンドと TC-39 の見出し・目的・前提・手順の**両方**
 
@@ -260,12 +260,12 @@ console.log({
   3. `spec/database/index.md` 側の前提1文を見る
 
      ```bash
-     git grep -n 'spec/adr/007' -- spec/database/index.md
+     git grep -n 'ADR-007\|adr/007' -- spec/database/index.md
      ```
 - **期待結果:**
   - 手順1: **ヒットなし**
   - 手順2: `spec/database/index.md#documents`（(a)）/ `search_entries`（(b)）/ `reconstruct` または削除経路への言及（(c)）/ `DataIntegrityError` と `spec/adr/007`（(d)）がすべて1件以上ヒットする
-  - 手順3: `### documents` の予算の節に1件ヒットする（前提が破れたときの直し方の正本として `spec/adr/007` を指している）
+  - 手順3: 2件ヒットし、うち1件が `### documents` の予算の節の**前提**の文である（前提が破れたときの signal と直し方の正本として ADR-007 を指している）。もう1件は「物理境界」の 10 GB の文（超過行が読みも削除も塞ぐ旨）。参照はリンク表記（`[ADR-007](../adr/007-....md)`）なので、表記の揺れに強いよう ADR 番号で見る
 - **確認ポイント:** (d) の正本が `.thread/101/adr.md` ではなく `spec/adr/007` であること。`.thread/` は凍結時に消える足場で、恒久ドキュメントの参照先にできない（確認項目 9 の grep が同じことを別角度から見る）
 
 ### 9. `spec/adr/007` が存在し、索引から辿れ、`.thread/101` を指す記述がない

@@ -39,11 +39,6 @@ export type TimelineAround = Readonly<{
 /**
  * The fields a revision history draws — who and when, never the body.
  * `memoId` is absent because it is the argument the read is made with.
- *
- * The convention these projections follow — a `Pick<>` of the entity, kept
- * next to the port that reads it, named `<Entity>Summary`, without
- * `Versioned<>` — is written once in `spec/domains/index.md`
- * (「読み取り射影（サマリ）」).
  */
 export type MemoRevisionSummary = Pick<
   MemoRevision,
@@ -76,8 +71,8 @@ export type MemoRevisionSummary = Pick<
  *   without a cursor → `ValidationError`
  *
  * **Limit: this is the slice's share of the port.** `hardDelete`, the
- * trash reads and `recalculatePurgeAfter` declared in
- * `spec/domains/memo.md` arrive with the slices that own them.
+ * trash reads and `recalculatePurgeAfter` arrive with the slices that own
+ * them.
  */
 export interface MemoRepository {
   /** First-time persistence (version 0). No OCC token, and none needed. */
@@ -136,7 +131,7 @@ export interface MemoRepository {
    * **Deliberately not {@link listByIdsIncludingTrashed}.** An id that is
    * absent, in the trash or another user's is one answer here — it is
    * simply not in the result — which is what keeps an AI caller from
-   * learning that a trashed memo exists (S-AI-03). That makes this the one
+   * learning that a trashed memo exists. That makes this the one
    * of the two reads an AI-facing usecase may use.
    *
    * The order is not part of the contract; the caller holds the ids it

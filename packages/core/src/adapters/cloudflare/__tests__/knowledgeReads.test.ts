@@ -302,8 +302,8 @@ describe("readTopicList", () => {
     ]);
   });
 
-  // TC-listTopics-008. Ten topics, one document read — a loop would make
-  // it ten and change nothing about the result.
+  // Ten topics, one document read — a loop would make it ten and change
+  // nothing about the result.
   it("reads the documents once however many topics there are", () => {
     const topics = Array.from({ length: 10 }, (_, index) =>
       liveTopic(`topic-${index}`, `名前 ${index}`),
@@ -342,7 +342,6 @@ describe("readTopicDetail", () => {
     expect(view.relatedMemos).toEqual([]);
   });
 
-  // TC-getTopic-005. Two documents citing one memo is one entry, not two.
   it("shows a memo two documents share exactly once", () => {
     const { ctx } = stubContext({
       topics: [liveTopic("topic-1", "あ")],
@@ -359,8 +358,8 @@ describe("readTopicDetail", () => {
     ).toHaveLength(1);
   });
 
-  // TC-getTopic-006 / 007. A soft-deleted memo keeps its place and says
-  // so; a hard-deleted one has no row and never appears.
+  // A soft-deleted memo keeps its place and says so; a hard-deleted one
+  // has no row and never appears.
   it("marks a trashed memo and drops one that is not there", () => {
     const { ctx } = stubContext({
       topics: [liveTopic("topic-1", "あ")],
@@ -427,7 +426,6 @@ describe("readTopicDetail", () => {
     ).toEqual(["memo-a", "memo-b"]);
   });
 
-  // TC-getTopic-008. Ten documents, one link read and one memo read.
   it("reads the links and the memos once however many documents there are", () => {
     const documents = Array.from({ length: 10 }, (_, index) =>
       activeDocument(`doc-${index}`, "topic-1"),
@@ -482,8 +480,8 @@ describe("readTopicDetail", () => {
 });
 
 describe("readDocumentSourceMemos", () => {
-  // TC-listDocumentSourceMemos-007. Five sources, one memo read — a loop
-  // returns the same memos and would pass every assertion but this one.
+  // Five sources, one memo read — a loop returns the same memos and would
+  // pass every assertion but this one.
   it("reads the memos once however many sources there are", () => {
     const memoIds = Array.from({ length: 5 }, (_, index) => `memo-${index}`);
     const { ctx, calls } = stubContext({
@@ -498,8 +496,8 @@ describe("readDocumentSourceMemos", () => {
     expect(calls.listSourceLinksByDocument).toBe(1);
   });
 
-  // TC-listDocumentSourceMemos-003 / 004. A soft-deleted memo keeps its
-  // place and says so; a hard-deleted one has no row and never appears.
+  // A soft-deleted memo keeps its place and says so; a hard-deleted one
+  // has no row and never appears.
   it("marks a trashed source and drops one that is not there", () => {
     const { ctx } = stubContext({
       documents: [activeDocument("doc-1", "topic-1")],
@@ -563,9 +561,8 @@ describe("readDocumentSourceMemos", () => {
     ).toEqual(["memo-a", "memo-b"]);
   });
 
-  // TC-listDocumentSourceMemos-008. The document's own state is read
-  // including the trash, so a document in the bin still answers with its
-  // sources instead of reading as absent.
+  // The document's own state is read including the trash, so a document in
+  // the bin still answers with its sources instead of reading as absent.
   it("answers for a document that is in the trash", () => {
     const { ctx } = stubContext({
       trashed: [trashedDocument("doc-1", "topic-1")],
@@ -593,7 +590,6 @@ describe("readDocumentSourceMemos", () => {
 });
 
 describe("readDocumentsReferencingMemo", () => {
-  // TC-listDocumentsReferencingMemo-005.
   it("reads the documents once however many references there are", () => {
     const documentIds = Array.from({ length: 5 }, (_, index) => `doc-${index}`);
     const { ctx, calls } = stubContext({
@@ -608,7 +604,6 @@ describe("readDocumentsReferencingMemo", () => {
     expect(calls.listSourceLinksByMemo).toBe(1);
   });
 
-  // TC-listDocumentsReferencingMemo-002 / 003.
   it("marks a trashed reference and drops one that is not there", () => {
     const { ctx } = stubContext({
       documents: [activeDocument("doc-1", "topic-1")],
@@ -651,8 +646,7 @@ describe("readDocumentsReferencingMemo", () => {
     ).toEqual(["doc-a", "doc-b"]);
   });
 
-  // TC-listDocumentsReferencingMemo-006. The memo's own state is read
-  // including the trash.
+  // The memo's own state is read including the trash.
   it("answers for a memo that is in the trash", () => {
     const { ctx } = stubContext({
       documents: [activeDocument("doc-1", "topic-1")],
@@ -680,8 +674,8 @@ describe("readDocumentsReferencingMemo", () => {
 });
 
 describe("readSourceDocumentsByMemo", () => {
-  // PAGE-timeline-009. A page of ten memos costs two reads, not twenty:
-  // the reverse lookup and the documents behind it.
+  // A page of ten memos costs two reads, not twenty: the reverse lookup
+  // and the documents behind it.
   it("resolves a whole page in two reads", () => {
     const memoIds = Array.from({ length: 10 }, (_, index) => `memo-${index}`);
     const { ctx, calls } = stubContext({
@@ -699,8 +693,8 @@ describe("readSourceDocumentsByMemo", () => {
     expect(calls.listSourceLinksByMemo).toBeUndefined();
   });
 
-  // S-TL-07: a soft-deleted document stays in the trail and says so, a
-  // hard-deleted one leaves no trace at all.
+  // A soft-deleted document stays in the trail and says so; a hard-deleted
+  // one leaves no trace at all.
   it("keeps a trashed document and drops one that is not there", () => {
     const { ctx } = stubContext({
       documents: [activeDocument("doc-1", "topic-1")],

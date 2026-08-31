@@ -11,11 +11,6 @@ import type { DocumentId, TopicId } from "../valueObject";
 /**
  * The fields a document list draws. Neither the body nor the OCC token is
  * among them.
- *
- * The convention these projections follow — a `Pick<>` of the entity, kept
- * next to the port that reads it, named `<Entity>Summary`, without
- * `Versioned<>` — is written once in `spec/domains/index.md`
- * (「読み取り射影（サマリ）」).
  */
 type DocumentSummaryFields =
   | "id"
@@ -45,20 +40,18 @@ export type DocumentSummary = Pick<Document, DocumentSummaryFields>;
  * have an index entry, so `insert` and `insertSourceLinks` update
  * `search_entries` / `search_fts` inside the same transaction as the rows
  * they write — the memo side's entries included, because creating a
- * document changes which documents a memo is a source of
- * (`spec/domains/search.md`「インデックスの維持」). There is no port for
- * that projection and there deliberately is none: one could be called from
- * outside the transaction that owns it.
+ * document changes which documents a memo is a source of. There is no port
+ * for that projection and there deliberately is none: one could be called
+ * from outside the transaction that owns it.
  *
  * **Limit: this is the slice's share of the port.** `save`, `delete`,
  * `deleteSourceLinksByMemo`, the trash reads `listTrashedByTopic` /
  * `listTrashedByUser`, the history reads `listRevisions` / `findRevision`
- * and `recalculatePurgeAfter` declared in `spec/domains/knowledge.md`
- * arrive with the slices that own them. {@link
+ * and `recalculatePurgeAfter` arrive with the slices that own them. {@link
  * DocumentRepository.listActiveByTopic} is the one exception in the other
  * direction: it currently has no caller in implementation code, and is
- * held here ahead of `trashTopic` (#7), which needs the whole entity with
- * an OCC token to settle the set it deletes.
+ * held here ahead of `trashTopic`, which needs the whole entity with an OCC
+ * token to settle the set it deletes.
  *
  * Errors:
  * - a driver failure → `SystemError(DatabaseError)`
@@ -137,7 +130,7 @@ export interface DocumentRepository {
    *
    * **Limit: that ordering is this read's alone.** {@link
    * listActiveByTopic} declares none, and declaring one belongs to
-   * `trashTopic` (#7) along with the read itself.
+   * `trashTopic` along with the read itself.
    */
   listActiveSummariesByTopic(
     topicId: TopicId,

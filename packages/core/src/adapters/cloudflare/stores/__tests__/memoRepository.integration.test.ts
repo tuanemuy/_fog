@@ -245,7 +245,7 @@ async function withCountedReads(
 /**
  * The bulk read behind「削除済みのメモ」— the display side of a source
  * link, where a trashed memo keeps its place and a hard-deleted one has
- * none (ADR-003).
+ * none.
  */
 describe("MemoRepository.listByIdsIncludingTrashed", () => {
   it("returns both the active and the trashed memos it was asked for", async () => {
@@ -266,8 +266,7 @@ describe("MemoRepository.listByIdsIncludingTrashed", () => {
     });
   });
 
-  // TC-getTopic-007. A hard-deleted memo has no row and no link; nothing
-  // stands in for it.
+  // A hard-deleted memo has no row and no link; nothing stands in for it.
   it("leaves out an id that is not there", async () => {
     await withMemo(async (seam) => {
       const memos = await seam.runUnitOfWork((ctx) =>
@@ -301,8 +300,8 @@ describe("MemoRepository.listByIdsIncludingTrashed", () => {
     });
   });
 
-  // CLAUDE.md「Storage limits」: 100 bind parameters per statement, so a
-  // list past that is chunked rather than refused.
+  // SQLite takes 100 bind parameters per statement, so a list past that is
+  // chunked rather than refused.
   it("reads past the 100-parameter ceiling in one statement per chunk", async () => {
     await withCountedReads(async ({ repository, storage, statements }) => {
       const ids = Array.from({ length: 150 }, (_, index) =>
@@ -353,10 +352,10 @@ describe("MemoRepository.listByIdsIncludingTrashed", () => {
  * whole write over it.
  */
 describe("MemoRepository.listActiveByIds", () => {
-  // The OCC token is half of what `spec/domains/memo.md` asks this read to
-  // return, and its only caller compares the ids it asked for against the
-  // ones that came back, without ever opening the token — so this is the
-  // only place a token taken off the wrong column would be seen.
+  // The OCC token is half of what this read is contracted to return, and
+  // its only caller compares the ids it asked for against the ones that
+  // came back, without ever opening the token — so this is the only place a
+  // token taken off the wrong column would be seen.
   it("answers the active memos with each row's own version", async () => {
     await withMemo(async (seam, storage) => {
       insertMemoRow(storage, "memo-edited", "active", 7);
@@ -390,10 +389,10 @@ describe("MemoRepository.listActiveByIds", () => {
     });
   });
 
-  // CLAUDE.md「Storage limits」: 100 bind parameters per statement. The
-  // port sets no ceiling of its own — `SOURCE_MEMO_IDS_MAX` is the web
-  // form's rule and not this one — so a longer list is chunked rather than
-  // refused, and the two dropped ids must be dropped across the split.
+  // SQLite takes 100 bind parameters per statement. The port sets no
+  // ceiling of its own — `SOURCE_MEMO_IDS_MAX` is the web form's rule and
+  // not this one — so a longer list is chunked rather than refused, and the
+  // two dropped ids must be dropped across the split.
   it("reads past the 100-parameter ceiling in one statement per chunk", async () => {
     await withCountedReads(async ({ repository, storage, statements }) => {
       const cited = Array.from({ length: 101 }, (_, index) =>
@@ -424,8 +423,7 @@ describe("MemoRepository.listActiveByIds", () => {
  * one `transactionSync`, so nothing can interleave between them. What the
  * guard is for is the case a caller *keeps* a token across transactions,
  * and only a direct call can hold one long enough to be stale — which is
- * why the contract is pinned here and not in the usecase suites
- * (TC-editMemo-018 / TC-rollbackMemo-014).
+ * why the contract is pinned here and not in the usecase suites.
  */
 describe("MemoRepository.save", () => {
   it("refuses a stale token without writing (OPTIMISTIC_LOCK_FAILURE)", async () => {
@@ -560,8 +558,8 @@ describe("MemoRepository revision reads", () => {
     });
   });
 
-  // The body still comes back where it is needed, which is the read this
-  // one was split away from.
+  // Dropping the body from the summary read does not take it away from
+  // `findRevision`.
   it("answers the body from findRevision", async () => {
     await withMemo(async (seam, storage) => {
       insertAiRevision(storage, 2, "AI が書いた本文", "Claude Code");
@@ -610,8 +608,8 @@ describe("MemoRepository revision reads", () => {
     });
   });
 
-  // AC-8. `memo_revisions.body` carries no CHECK and `MemoBody` refuses a
-  // blank one, so this row is the difference between the two reads made
+  // `memo_revisions.body` carries no CHECK and `MemoBody` refuses a blank
+  // one, so this row is the difference between the two reads made
   // observable: the projection never looks at the column, `findRevision`
   // rebuilds the whole revision from it.
   it("reads past a body no MemoBody could hold, which findRevision cannot", async () => {
@@ -635,8 +633,8 @@ describe("MemoRepository revision reads", () => {
     });
   });
 
-  // AC-6. The columns are the point and no assertion about the summaries
-  // can see them: selecting `body` alongside them answers the same rows.
+  // The columns are the point and no assertion about the summaries can see
+  // them: selecting `body` alongside them answers the same rows.
   it("never names `body` in the statement it issues", async () => {
     await withCountedReads(async ({ repository, storage, statements }) => {
       insertMemoRow(storage, MEMO_ID);

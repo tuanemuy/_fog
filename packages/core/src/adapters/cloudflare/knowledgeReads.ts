@@ -25,10 +25,9 @@ import { documentNotFound, memoNotFound, topicNotFound } from "./notFound";
 
 /**
  * The reads the knowledge screens are composed of, as pure functions over
- * the unit-of-work context: the topic list and one topic (P-06 / P-07), one
- * document and the memos behind it (P-08), the documents one memo is a
- * source of, and the「→ ドキュメントX」trail a whole timeline page carries
- * (P-04).
+ * the unit-of-work context: the topic list and one topic, one document and
+ * the memos behind it, the documents one memo is a source of, and the
+ *「→ ドキュメントX」trail a whole timeline page carries.
  *
  * **They are separate from the Durable Object's entry points on purpose.**
  * What has to hold here is that the cost does not grow with the number of
@@ -153,8 +152,8 @@ export function readTopicList(
  * and show one entry.
  *
  * A memo that is not in the result is one that was hard-deleted: its links
- * went with it, so there is nothing to show and no placeholder is owed
- * (ADR-003). A soft-deleted one is present, carrying `deleted: true`.
+ * went with it, so there is nothing to show and no placeholder is owed. A
+ * soft-deleted one is present, carrying `deleted: true`.
  */
 export function readTopicDetail(
   ctx: KnowledgeReadContext,
@@ -236,7 +235,7 @@ function toSourceMemoRowView(memo: Memo, linkedAt: Date): SourceMemoRowView {
  * indistinguishable from a document that is not there.
  *
  * A memo the bulk read does not return was hard-deleted — its link went
- * with it (ADR-003) — so it is dropped rather than shown as a gap.
+ * with it — so it is dropped rather than shown as a gap.
  */
 export function readDocumentSourceMemos(
   ctx: KnowledgeReadContext,

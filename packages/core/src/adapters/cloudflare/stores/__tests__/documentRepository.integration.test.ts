@@ -137,8 +137,8 @@ describe("DocumentRepository.listActiveByTopic", () => {
     });
   });
 
-  // TC-listTopics-007 / TC-getTopic-009. A document in the trash is not
-  // under its topic any more as far as these screens are concerned.
+  // A document in the trash is not under its topic any more as far as
+  // these screens are concerned.
   it("drops the trashed ones", async () => {
     await withUserData(({ storage, repository }) => {
       insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
@@ -191,8 +191,8 @@ describe("DocumentRepository.listActiveSummariesByTopic", () => {
     });
   });
 
-  // TC-getTopic-009: a document in the trash is not under its topic any
-  // more as far as this screen is concerned.
+  // A document in the trash is not under its topic any more as far as this
+  // screen is concerned.
   it("drops the trashed ones", async () => {
     await withUserData(({ storage, repository }) => {
       insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
@@ -244,9 +244,9 @@ describe("DocumentRepository.listActiveSummariesByTopic", () => {
     });
   });
 
-  // AC-5. The columns are the point of the projection and no assertion
-  // about the rows can see them: selecting `body` alongside them would
-  // return exactly the same summaries.
+  // The columns are the point of the projection and no assertion about the
+  // rows can see them: selecting `body` alongside them would return exactly
+  // the same summaries.
   it("never names `body` in the statement it issues", async () => {
     await withUserData(({ storage, repository, statements }) => {
       insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
@@ -260,9 +260,9 @@ describe("DocumentRepository.listActiveSummariesByTopic", () => {
 });
 
 describe("DocumentRepository.listActiveSummariesByTopics", () => {
-  // TC-listTopics-008. Ten topics, one statement — the detection point is
-  // the count, not the rows: a loop over `listActiveSummariesByTopic`
-  // returns the same documents and would pass every other assertion here.
+  // Ten topics, one statement — the detection point is the count, not the
+  // rows: a loop over `listActiveSummariesByTopic` returns the same
+  // documents and would pass every other assertion here.
   it("reads the documents of many topics in one statement", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const topicIds = Array.from({ length: 10 }, (_, index) =>
@@ -282,9 +282,9 @@ describe("DocumentRepository.listActiveSummariesByTopics", () => {
     });
   });
 
-  // CLAUDE.md「Storage limits」: 100 bind parameters per statement. The
-  // chunking is what keeps a large read from failing outright, and the
-  // count grows with `ids / 100` rather than with `ids`.
+  // SQLite takes 100 bind parameters per statement. The chunking is what
+  // keeps a large read from failing outright, and the count grows with
+  // `ids / 100` rather than with `ids`.
   it("splits past the 100-parameter ceiling and still reads everything", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const topicIds = Array.from({ length: 150 }, (_, index) =>
@@ -334,7 +334,6 @@ describe("DocumentRepository.listActiveSummariesByTopics", () => {
 });
 
 describe("DocumentRepository.listSourceLinksByDocuments", () => {
-  // TC-getTopic-008. Ten documents, one statement.
   it("reads the links of many documents in one statement", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const documentIds = Array.from({ length: 10 }, (_, index) =>
@@ -619,9 +618,9 @@ describe("DocumentRepository.insert", () => {
     });
   });
 
-  // AC-7. Written in the same transaction as the row, so a document that
-  // exists is a document that can be found — the failure mode this guards
-  // is silent: no exception, just an index that never matches.
+  // Written in the same transaction as the row, so a document that exists
+  // is a document that can be found — the failure mode this guards is
+  // silent: no exception, just an index that never matches.
   it("makes the document findable by a word of its body and title", async () => {
     await withUserData(({ storage, repository }) => {
       repository.insert(newDocument().document);
@@ -691,8 +690,8 @@ describe("DocumentRepository.insertRevision", () => {
 });
 
 describe("DocumentRepository.insertSourceLinks", () => {
-  // AC-7 / TC-createDocument-001: both sides of the link are re-projected
-  // in the transaction that writes it.
+  // Both sides of the link are re-projected in the transaction that writes
+  // it.
   it("puts the memo ids on the document's entry and the document id on each memo's", async () => {
     await withUserData(({ storage, repository }) => {
       seedIndexedMemo(storage, "memo-1");
@@ -759,8 +758,8 @@ describe("DocumentRepository.insertSourceLinks", () => {
     });
   });
 
-  // CLAUDE.md「Storage limits」: three bound values per row against the
-  // 100-parameter ceiling, so 33 rows is the largest run that fits.
+  // Three bound values per row against SQLite's 100-parameter ceiling, so
+  // 33 rows is the largest run that fits.
   it("splits past the bind ceiling and still writes every link", async () => {
     await withUserData(({ storage, repository }) => {
       const memoIds = Array.from({ length: 70 }, (_, index) => `memo-${index}`);
@@ -867,7 +866,6 @@ describe("DocumentRepository.listSummariesByIdsIncludingTrashed", () => {
     });
   });
 
-  // AC-5, on the read a timeline page draws its source trail from.
   it("never names `body` in the statement it issues", async () => {
     await withUserData(({ storage, repository, statements }) => {
       insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
@@ -925,7 +923,6 @@ describe("DocumentRepository memo-side link reads", () => {
     });
   });
 
-  // PAGE-timeline-009: a page of memos costs one statement, not one each.
   it("reads a whole page of memos in one statement", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const memoIds = Array.from({ length: 10 }, (_, index) => `memo-${index}`);

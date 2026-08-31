@@ -81,8 +81,8 @@ type SourceLinkRow = Readonly<{
 /**
  * How many links one `INSERT` carries.
  *
- * Three bound values per row against the 100-parameter ceiling
- * (CLAUDE.md「Storage limits」), so 33 rows is the largest run that fits.
+ * Three bound values per row against SQLite's 100-parameter ceiling, so 33
+ * rows is the largest run that fits.
  */
 const LINKS_PER_STATEMENT = 33;
 
@@ -195,8 +195,8 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
    * integrity fault.
    *
    * **Limit: only the columns read are checked.** The `version`,
-   * `latest_revision_number` and trash columns are no longer re-validated
-   * on this path; of those, only `version` lacks an equivalent `CHECK` in
+   * `latest_revision_number` and trash columns are not re-validated on
+   * this path; of those, only `version` lacks an equivalent `CHECK` in
    * the schema, so only it is left to `findById` / `findByIdIncludingTrashed`
    * alone. The `_meta.self_locator` presence check `ownerId()` performs
    * drops off this path as well — a summary carries no `userId` — so

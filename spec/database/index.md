@@ -20,7 +20,7 @@ fog の永続化スキーマ。**Cloudflare Workers + ユーザー単位 SQLite-
   - **`outbox_events` も `user_id` 列を持たない。ただし配送メッセージは宛先 DO の routing key を運ぶ** — DO の識別子が DO の外へ出る唯一の点である。Queue メッセージが運ぶ routing key は、**発行元 DO 自身の locator** である（Identity Directory では `_meta.self_locator` と同じ `dir:g{世代}:b{番号}` の bucket 名。多数の利用者で共有される粒度なので個人を指さない）。**クレデンシャル単位の内部キー（canonical の全長 HMAC）は載せない** — 窓で切れない仮名になり、`aggregate_id`（窓キー）を外した理由（DLQ 上での宛先相関）をそのまま無効化する（async/index.md「payload と `terminal_reason` の衛生規則」）
 - 自分の `userId` は `_meta.self_locator` に1行だけ持つ。用途はエクスポートのヘッダ・移送と検証・DO 名が使えない経路のフォールバックに限り、**行データの絞り込みには使わない**
 - 1 DO あたりのストレージ上限は 10 GB で、**本体と FTS5 インデックスの合計**で見る（requirements 5.3）。**`outbox_events` と `reset_request_windows` も同じ 10 GB に算入する**（前者は保持期間ぶんの `published` 行と `quarantined` 行を、後者は掃除されるまでの窓行を抱える）。**ただし「保持期間ぶんの `published` 行」は上限ではない** — prune はジョブランナーの起動末尾でしか走らないので、**終端行しか残っていない DO は定義上 `deleteAlarm()` 済みで起床せず、保持期間を過ぎた `published` 行が次の投入まで残る**（実効的な露出窓の上限は async/index.md「呼び出しガード」が持つ）。**`quarantined` の行は prune の対象外であり、自動では減らない** — 減らす手段は operator 経路の再駆動と明示削除だけである（`outbox_events` の節 / 「operator 専用 maintenance 経路」）。**`jobs` の `poison` 行も同じ扱いで算入する**（prune の対象は `done` だけである。`jobs` の prune の項 / [recovery/index.md](../recovery/index.md)）。逼迫時は書き込みだけが失敗し読みと削除は通るので、導線は「ゴミ箱を空にする / エクスポートして削除する」が生きる。**ただしこれは保存済みの行が現行の不変条件を満たすことを前提にする** — 値オブジェクトの上限を下げた後に残った超過行は読みでも削除でも `SystemError(DataIntegrityError)` になり（削除は消去の直前に対象を取り直すため）、この2つの導線が**両方とも**塞がる（`### documents`「本文上限のバイト予算」／[ADR-007](../adr/007-rehydration-revalidates-stored-rows.md)）
-- **単位の読み方**: 本ファイルを通じて「2 MB/行」は **2,000,000 バイト**、「100 KB/文」は **100,000 バイト**（いずれも decimal）として読む。Cloudflare の公開ドキュメントも CLAUDE.md「Storage limits」も単位を明示しないので、逆算が上限超過の入力を「安全」と宣言しない側へ倒す。**この解釈は本ファイル内の他の 2 MB 記述にも及ぶ**（`outbox_events.payload` / `jobs.payload`）。**実測では、この 2 MB/行は開発ランタイム（Miniflare 上の DO SQLite）では強制されない** — 2,000,000 バイトの行も 2,097,152 バイトの行も書き込めてしまい、実際に落ちるのは SQLite 自身のレコード長上限（`SQLITE_TOOBIG`）で、閾値は行あたり約 2,200,000 バイトである。したがって実測は decimal / binary のどちらも裏づけず、安全側の decimal 解釈を採る。**行サイズの一次的な保証は逆算の側にあり、テストは網ではない**。**「100 KB/文」が掛かるのは文のテキスト長であって bind 値の長さではない** — 本文のような大きな値は bind パラメータとして渡すので、行の中身がこの上限を超えていても当たらず、拘束するのは 2 MB/行 の側だけである（`### documents`「本文上限のバイト予算」の逆算が 2 MB/行 だけを使うのはこのため）
+- **単位の読み方**: 本ファイルを通じて「2 MB/行」は **2,000,000 バイト**、「100 KB/文」は **100,000 バイト**（いずれも decimal）として読む。Cloudflare の公開ドキュメントも CLAUDE.md「Storage limits」も単位を明示しないので、逆算が上限超過の入力を「安全」と宣言しない側へ倒す。**この解釈は本ファイル内の他の 2 MB 記述にも及ぶ**（`outbox_events.payload` / `jobs.payload`）。**実測では、この 2 MB/行は開発ランタイム（Miniflare 上の DO SQLite）では強制されない** — 2,000,000 バイトの行も 2,097,152 バイトの行も書き込めてしまい、実際に落ちるのは SQLite 自身のレコード長上限（`SQLITE_TOOBIG`）で、閾値は行あたり約 2,200,000 バイトである。したがって実測は decimal / binary のどちらも裏づけず、安全側の decimal 解釈を採る。**行サイズの一次的な保証は逆算の側にあり、テストは網ではない**。
 
 ## 共通方針
 
@@ -324,6 +324,8 @@ CHECK (trashed_with IS NULL OR trashed_with = topic_id)
 
 `DocumentBody` の 400,000 コードポイントという上限は、1 行の予算（「物理境界」の単位の読み方により 2,000,000 バイト）から逆算した値である。**逆算を拘束するのは本文以外が最も重い `document_revisions` の行**であり、`documents` の行ではない。
 
+**この逆算が拘束条件に採るのは 2 MB/行 だけであり、「100 KB/文」は使わない。** 本文は bind パラメータとして渡され、SQL 文のテキストには現れないためである。上限ちょうどの本文を最悪ケースの符号化（4 バイト/コードポイント）で書き込む経路は [testcases/knowledge/createDocument.md](../testcases/knowledge/createDocument.md) の境界値ケースが実 DO SQLite に対する統合テストとして押さえており、この大きさの bind 値が 1 文で通ることはそこで観測できる（**行サイズの予算に対する網ではない。上の「単位の読み方」のとおり、開発ランタイムは 2 MB/行 を強制しない**）。**この観測を、bind 値が「100 KB/文」に算入されないことの一般規範としては使わない** — 同じ上限を `outbox_events.payload` / `jobs.payload` に課している記述はこの注記の射程外であり、bind 値と文のテキスト長のどちらに「100 KB/文」が掛かるかは別途決定する。
+
 | 行 | 本文以外の最大バイト数 | 内訳 |
 |---|---|---|
 | `documents` | 約 979 | `title` 200 文字 × 4 = 800 + ID 群 3 本（`id` / `topic_id` / `trashed_with`）× 36 = 108 + INTEGER 列 6 本（`latest_revision_number` / `trashed_at` / `purge_after` / `version` / `created_at` / `updated_at`）× 8 = 48 + `status` 最大 7（`'trashed'`）+ 行エンコードのヘッダ 16 |
@@ -347,7 +349,7 @@ CHECK (trashed_with IS NULL OR trashed_with = topic_id)
 
 **限界**: この上限が行サイズについて保証するのは `documents` と `document_revisions` の行である。`search_entries.body` は NFKC 正規化後の値を持ち、1 コードポイントが最大 18 コードポイントへ展開する入力ではこの逆算が成り立たない。**この行を押さえる手当ては検索 projection 側の切り詰めであり、別途決定する。**
 
-**前提**: この値を**下げる**変更は保存済みの行に対して破壊的である（読み取りも削除も `DocumentBody.create` を通る）。400,000 への引き下げは「それを超える行を持つ Durable Object が存在しない」という前提の上に立っており、**前提が破れたことの signal と直し方は [ADR-007](../adr/007-rehydration-revalidates-stored-rows.md) が持つ**。
+**前提**: この値を**下げる**変更は保存済みの行に対して破壊的である（読み取りも削除も `DocumentBody.create` を通る）。400,000 への引き下げは「それを超える行を持つ Durable Object が存在しない」という前提の上に立つ。**その根拠は、上限を超える行を書けた配備の形跡がリポジトリの中に無いことである** — Pulumi のスタック設定はコミットされる運用でありながら 4 本とも `accountId` が `REPLACE_WITH_CF_ACCOUNT_ID` のまま（`zoneName` を持つものは `example.com` のまま）で、どのスタックも実アカウントに構成されていない。ローカル開発の DO データ（`.wrangler/state`）は破棄可能なので残らない。**この根拠は「リポジトリの中に形跡が無い」までしか言えないという限界を持つ** — 描画済みの wrangler config も Pulumi の state もリポジトリの外にあるので（前者はルートの `.gitignore` が無視し、配備済みでも同じく「無い」）、配備の不存在は証明できない。**前提が破れたことの signal と直し方は [ADR-007](../adr/007-rehydration-revalidates-stored-rows.md) が持つ**。
 
 ### document_revisions
 

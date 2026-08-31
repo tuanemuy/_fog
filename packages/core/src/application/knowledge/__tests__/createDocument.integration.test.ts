@@ -297,10 +297,16 @@ describe("createDocument", () => {
   });
 
   // TC-createDocument-008. The character is U+20BB7, four bytes in UTF-8 —
-  // the worst case the maximum was worked back from — so this pins the net
-  // under that arithmetic: a body written at the ceiling in the heaviest
-  // encoding still fits the row. The three rows the one transaction writes
-  // are all checked, because the body is copied into every one of them.
+  // the worst case the maximum was worked back from. What this confirms is
+  // that the domain accepts a body at the ceiling in that encoding and that
+  // the writes into `documents`, `document_revisions` and `search_entries`
+  // complete in the one transaction, the ~1.6 MB body reaching SQLite as a
+  // single bind value in a single statement. **It is not a net under the
+  // byte arithmetic**: the development runtime does not enforce the
+  // documented 2 MB per row — `SQLITE_TOOBIG` appears only at ≈2.2 MB — so
+  // no assertion here can fail on a row-size overrun. The three rows the
+  // one transaction writes are all checked, because the body is copied into
+  // every one of them.
   it("accepts a body of exactly 400,000 four-byte code points", async () => {
     const { container, userId, topicId } = await withTopic();
     const body = "𠮷".repeat(400_000);

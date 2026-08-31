@@ -29,8 +29,9 @@ const CHANGE_REASON_MAX_LENGTH = 200;
  * **Exported so tests can pin the numbers that shadow it, not so the value
  * can be reused as a `.max()`.** Restating a business rule at a transport
  * boundary is what the two-point validation rule forbids; enforcing this
- * one is `DocumentBody.create`'s job alone. Nothing in production imports
- * it.
+ * one is `DocumentBody.create`'s job alone, so production code must not
+ * import it. **Limit: nothing enforces that rule beyond review** — no test
+ * and no lint scans for the import.
  */
 export const DOCUMENT_BODY_MAX_CODE_POINTS = 400_000;
 

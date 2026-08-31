@@ -125,10 +125,16 @@ export interface DocumentRepository {
 
   /**
    * The active documents under one topic, as summaries — what the topic
-   * detail screen draws. Same ordering and same empty-topic answer as
-   * {@link listActiveByTopic}; the body and the OCC token are the
-   * difference, and dropping the latter is what keeps this read from
+   * detail screen draws. **Ordered by `updatedAt` descending, ties broken
+   * on `id` ascending** — the screen renders that order — and a topic that
+   * is not there, or holds nothing active, answers `[]`, never an error.
+   * The body and the OCC token are what separate this from {@link
+   * listActiveByTopic}, and dropping the token is what keeps this read from
    * reaching {@link save}.
+   *
+   * **Limit: that ordering is this read's alone.** {@link
+   * listActiveByTopic} declares none, and declaring one belongs to
+   * `trashTopic` (#7) along with the read itself.
    */
   listActiveSummariesByTopic(
     topicId: TopicId,
@@ -138,6 +144,9 @@ export interface DocumentRepository {
    * The same read for several topics at once, so a topic list costs one
    * query rather than one per topic. Grouping the result by `topicId` is
    * the caller's.
+   *
+   * **Limit: no ordering is declared here** — the ids are read in chunks
+   * against the bind ceiling, so only what a chunk returns is sorted.
    */
   listActiveSummariesByTopics(
     topicIds: readonly TopicId[],

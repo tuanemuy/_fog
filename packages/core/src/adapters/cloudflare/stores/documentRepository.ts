@@ -129,8 +129,10 @@ function isRevisionNumberCollision(error: unknown): boolean {
  *
  * **Limit: one list read still comes back whole, `body` included.**
  * `listActiveByTopic` returns `ActiveDocument` with its OCC token because
- * a set delete writes what it read; every other list read here answers a
- * summary and never selects `body`.
+ * a set delete writes what it read; every other list read *of documents*
+ * here answers a summary and never selects `body`. The `source_links`
+ * reads answer `SourceLink`, which is not a document projection and never
+ * touched `documents` to begin with.
  *
  * The `userId` comes from `_meta.self_locator` and never from a column, as
  * everywhere else in this object.

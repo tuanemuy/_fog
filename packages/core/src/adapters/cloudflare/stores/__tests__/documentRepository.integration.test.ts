@@ -436,6 +436,29 @@ describe("DocumentRepository error translation", () => {
       expect(raised.code).toBe("DATA_INTEGRITY_ERROR");
     });
   });
+
+  // The same verdict on the projection read, which reaches it by a
+  // different route: `toDocumentSummary` rebuilds the columns itself
+  // instead of going through `Document.reconstruct`, so without its own
+  // wrapping `DocumentTitle.create`'s `BusinessRuleError` would pass
+  // `mapDbError`'s `isCodedError` check untouched and the kind would
+  // quietly change from an integrity fault to an invariant violation.
+  it("translates an unrebuildable row read as a summary into SystemError(DataIntegrityError)", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      storage.sql.exec("UPDATE documents SET title = '' WHERE id = 'doc-1'");
+
+      let raised: unknown = null;
+      try {
+        repository.listActiveSummariesByTopic(TopicId.create("topic-1"));
+      } catch (error) {
+        raised = error;
+      }
+      expect(isSystemError(raised)).toBe(true);
+      if (!isSystemError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("DATA_INTEGRITY_ERROR");
+    });
+  });
 });
 
 // The bulk reads say which index they resolve from, and the rows cannot

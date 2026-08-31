@@ -305,8 +305,9 @@ export function readDocumentsReferencingMemo(
   // Determinism is the whole requirement, unlike the reverse read: there
   // is no timeline here for the order to mirror, and
   // `listSummariesByIdsIncludingTrashed` declares its own order to be
-  // outside its contract. The id settles it — UUIDv7, so it reads as creation order,
-  // which is an implementation detail and not a promise to the screen.
+  // outside its contract. The id settles it — UUIDv7, so it reads as
+  // creation order, which is an implementation detail and not a promise
+  // to the screen.
   return {
     documents: referencing.sort((a, b) =>
       compareIds(a.documentId, b.documentId),

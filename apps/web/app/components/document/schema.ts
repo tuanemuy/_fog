@@ -9,20 +9,28 @@ import { TOPIC_ID_MAX_LENGTH } from "@/components/topics/schema";
  * Transport-boundary schemas for the document screens — shape and DoS only.
  *
  * The meaningful rules about a title or a body (trimmed non-empty, no line
- * break, at most 200 / 1,000,000 code points) belong to `DocumentTitle` and
+ * break, at most 200 / 400,000 code points) belong to `DocumentTitle` and
  * `DocumentBody` and must surface as a `BusinessRuleError`; restating them
  * here would report a 201-character title as a transport failure and give
  * the same input two different answers the moment the two copies drifted.
  * The ceilings below only keep a multi-megabyte payload away from the
  * Durable Object.
  *
- * They are set past twice the domain's bound because `.max()` counts UTF-16
- * code units, where one non-BMP code point costs two: only a ceiling above
- * that lets an over-long emoji title reach `DocumentTitle` and fail there.
+ * **The invariant is that each one is set at or above twice `bound + 1`**,
+ * because `.max()` counts UTF-16 code units, where one non-BMP code point
+ * costs two: the smallest input the domain refuses is `bound + 1` code
+ * points, and only a ceiling that clears `(bound + 1) * 2` lets an
+ * over-long emoji title reach `DocumentTitle` and fail there. The factor of
+ * four both currently sit at is slack piled on top of that invariant, not
+ * the rule — these are DoS budgets, decided here, and lowering the domain's
+ * bound does not by itself decide that the payload a request may carry
+ * should shrink in step. `schema.test.ts` pins the current factor and the
+ * invariant separately, so moving either one has to be a decision; those
+ * pins exist for `DOCUMENT_BODY_MAX_LENGTH` alone.
  */
 export const DOCUMENT_TITLE_MAX_LENGTH = 800;
 
-export const DOCUMENT_BODY_MAX_LENGTH = 4_000_000;
+export const DOCUMENT_BODY_MAX_LENGTH = 1_600_000;
 
 /**
  * The `documentId` ceiling, shared with every boundary that carries one —

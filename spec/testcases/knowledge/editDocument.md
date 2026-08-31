@@ -15,7 +15,7 @@
 | active ドキュメントが存在する | `title` を改行入り / 201 文字で保存する | `BusinessRuleError`（`DocumentTitleMultiline` / `DocumentTitleTooLong`） | |
 | active ドキュメントが存在する | `title` をちょうど 200 文字で保存する | 正常に保存される（境界値） | |
 | 本文非空の active ドキュメントが存在する | `body: ""`（空文字）で保存する | 正常に保存される（空本文は正当な状態。境界値） | |
-| active ドキュメントが存在する | `body` をちょうど 1,000,000 文字 / 1,000,001 文字で保存する | 前者は正常、後者は `BusinessRuleError(DocumentBodyTooLong)`（境界値） | |
+| active ドキュメントが存在する | `body` をちょうど 400,000 文字 / 400,001 文字で保存する | 前者は正常、後者は `BusinessRuleError(DocumentBodyTooLong)`（境界値） | |
 | active ドキュメントが存在する | `changeReason` を改行入り / 201 文字で指定して保存する | `BusinessRuleError`（`ChangeReasonMultiline` / `ChangeReasonTooLong`） | |
 | ドキュメントが存在しない ID | 保存する | `NotFoundError` | |
 | ドキュメントがゴミ箱内 | 保存する | `findById` が active のみ返すため `NotFoundError`（不変条件 6） | |

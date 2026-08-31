@@ -16,8 +16,24 @@ import { KnowledgeErrorCode } from "./errorCode";
 const TOPIC_NAME_MAX_LENGTH = 100;
 const TOPIC_DESCRIPTION_MAX_LENGTH = 500;
 const DOCUMENT_TITLE_MAX_LENGTH = 200;
-const DOCUMENT_BODY_MAX_LENGTH = 1_000_000;
 const CHANGE_REASON_MAX_LENGTH = 200;
+
+/**
+ * The one definition of how long a {@link DocumentBody} may be.
+ *
+ * Named for its unit rather than after the `*_MAX_LENGTH` constants beside
+ * it, because the count is code points and not UTF-16 code units, and
+ * because `apps/web` has a `DOCUMENT_BODY_MAX_LENGTH` of its own — a
+ * transport DoS ceiling, a different decision about a different budget.
+ *
+ * **Exported so tests can pin the numbers that shadow it, not so the value
+ * can be reused as a `.max()`.** Restating a business rule at a transport
+ * boundary is what the two-point validation rule forbids; enforcing this
+ * one is `DocumentBody.create`'s job alone, so production code must not
+ * import it. **Limit: nothing enforces that rule beyond review** — no test
+ * and no lint scans for the import.
+ */
+export const DOCUMENT_BODY_MAX_CODE_POINTS = 400_000;
 
 declare const topicIdBrand: unique symbol;
 declare const documentIdBrand: unique symbol;
@@ -208,22 +224,40 @@ export const DocumentTitle = {
  * yet written is a legitimate state. The value is stored verbatim, since
  * leading and trailing whitespace can be part of the markup.
  *
- * **Limit: the maximum counts code points, and passing it does not mean the
- * body can be stored.** The Durable Object's 2 MB row cap is measured in
- * bytes, so a multi-byte body reaches the platform's limit first — around
- * 700,000 code points of three-byte text — and surfaces as
- * `SystemError(DatabaseError)` from the write rather than as a
- * `BusinessRuleError` from here. Issue #101 tracks restating the maximum in
- * bytes.
+ * The maximum counts code points and is worked back from the Durable
+ * Object's 2 MB row cap at the worst case of four bytes per code point;
+ * `spec/database/index.md#documents`「本文上限のバイト予算」 carries the
+ * arithmetic and the reserve it leaves.
+ *
+ * **Limit: the rows it guarantees are `documents` and `document_revisions`,
+ * not the search projection.** `search_entries.body` holds the body after
+ * NFKC normalisation, which expands one code point into as many as
+ * eighteen, so that row can still reach the platform's limit and surface as
+ * `SystemError(DatabaseError)` from the write. Issue #107 tracks bounding
+ * it, by truncating the normalised body on the projection side.
+ *
+ * **Lowering this value is destructive to rows already stored.** The
+ * maximum runs on reads too — `Document.reconstruct` rebuilds the body
+ * through {@link DocumentBody.create} — and on deletes, since a hard delete
+ * re-reads its target for an OCC token first. A row past the new maximum
+ * can therefore neither be read nor thrown away.
+ *
+ * **Signal that this value's premise has broken**: a
+ * `SystemError(DataIntegrityError)` attributable to body length, raised
+ * from a read or a delete. It means rows past the maximum exist after all,
+ * and what that calls for is relaxing the re-validation on rehydration —
+ * not re-tuning the number.
+ * `spec/adr/007-rehydration-revalidates-stored-rows.md` is the authority on
+ * that.
  */
 export type DocumentBody = string & { readonly [documentBodyBrand]: true };
 
 export const DocumentBody = {
   create: (raw: string): DocumentBody => {
-    if (codePointLength(raw) > DOCUMENT_BODY_MAX_LENGTH) {
+    if (codePointLength(raw) > DOCUMENT_BODY_MAX_CODE_POINTS) {
       throw new BusinessRuleError(
         KnowledgeErrorCode.DocumentBodyTooLong,
-        `Document body exceeds maximum length (${DOCUMENT_BODY_MAX_LENGTH})`,
+        `Document body exceeds maximum length (${DOCUMENT_BODY_MAX_CODE_POINTS})`,
       );
     }
     return raw as DocumentBody;

@@ -20,8 +20,8 @@
 | 本文 `"AAA BBB"` の active ドキュメント（エッジケース: 部分適用なし） | hunks 2 件のうち 1 件目は一致、2 件目の `oldText` が不一致のパッチで編集する | パッチ全体が失敗し `BusinessRuleError(PatchTargetNotFound)`。1 件目の置換も反映されず、本文・リビジョンとも一切変更されない | |
 | active ドキュメントが存在する | `patches: []`（空配列）で編集する | `BusinessRuleError(EmptyPatch)`（境界値: hunks は 1 件以上） | |
 | active ドキュメントが存在する | `patches: [{ oldText: "", newText: "X" }]` で編集する | `BusinessRuleError(EmptyPatchOldText)`（空文字はマッチ位置を特定できない） | |
-| 本文が上限近くの active ドキュメントが存在する | 適用結果が 1,000,001 文字になるパッチで編集する | 適用結果の `DocumentBody.create` で `BusinessRuleError(DocumentBodyTooLong)`（境界値） | |
-| active ドキュメントが存在する | `mode: "replaceAll"`, `body` を 1,000,001 文字で編集する | `BusinessRuleError(DocumentBodyTooLong)` | |
+| 本文が上限近くの active ドキュメントが存在する | 適用結果が 400,001 文字になるパッチで編集する | 適用結果の `DocumentBody.create` で `BusinessRuleError(DocumentBodyTooLong)`（境界値） | |
+| active ドキュメントが存在する | `mode: "replaceAll"`, `body` を 400,001 文字で編集する | `BusinessRuleError(DocumentBodyTooLong)` | |
 | active ドキュメントが存在する | `changeReason` を改行入り / 201 文字で編集する | `BusinessRuleError`（`ChangeReasonMultiline` / `ChangeReasonTooLong`） | |
 | active ドキュメントが存在する | `changeReason` をちょうど 200 文字で編集する | 正常に編集される（境界値） | |
 | ドキュメントが存在しない ID | 編集する | `NotFoundError` | |

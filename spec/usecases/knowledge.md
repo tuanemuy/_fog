@@ -294,7 +294,7 @@ presentation ごとの `includeArchived` の指定:
 | `actor` | `Actor` | 必須 | presentation 層が解決（人間ユーザー / AI クライアント） |
 | `topicId` | `string` | 必須 | `TopicId.create` で検証 |
 | `title` | `string` | 必須 | `DocumentTitle` の規則（trim 後非空、改行なし、200 文字以内）はドメインで検証 |
-| `body` | `string` | 必須 | `DocumentBody` の規則（空文字可、1,000,000 文字以内）はドメインで検証 |
+| `body` | `string` | 必須 | `DocumentBody` の規則（空文字可、400,000 文字以内）はドメインで検証 |
 | `sourceMemoIds` | `readonly string[]` | 必須（空配列可） | 各要素は `MemoId.create` で検証 |
 | `changeReason` | `string` | 任意 | 省略・空なら application 層が既定値「作成」を補完する（人間 UI / AI 共通。「なぜ」が空のリビジョンを存在させない）。指定時は `ChangeReason` の規則 |
 
@@ -590,7 +590,7 @@ AI からの編集（MCP `edit_document`。S-AI-04）。入力は判別可能ユ
 
 ### 概要
 
-ドキュメントのリビジョン履歴一覧（誰が・いつ・なぜ。S-DT-06）。AI クライアントの編集はクライアント名と変更理由で確認できる。**一覧はメタデータのみで全文スナップショットを含めない**（`DocumentBody` は最大 1,000,000 文字であり、リビジョン数 × 全文の一覧応答は現実的でない）。全文が要るのは差分表示（`diffDocumentRevisions`）とロールバック確認であり、それぞれのユースケースで取得する。memo 側の `listMemoRevisions` / `diffMemoRevisions` と同じ分割・同じ責務配置。
+ドキュメントのリビジョン履歴一覧（誰が・いつ・なぜ。S-DT-06）。AI クライアントの編集はクライアント名と変更理由で確認できる。**一覧はメタデータのみで全文スナップショットを含めない**（`DocumentBody` は最大 400,000 文字であり、リビジョン数 × 全文の一覧応答は現実的でない）。全文が要るのは差分表示（`diffDocumentRevisions`）とロールバック確認であり、それぞれのユースケースで取得する。memo 側の `listMemoRevisions` / `diffMemoRevisions` と同じ分割・同じ責務配置。
 
 公開面: 人間 UI ★（履歴閲覧は AI トークンのスコープに存在しない）。
 

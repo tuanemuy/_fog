@@ -11,8 +11,8 @@
 | `active` トピックとメモが存在する | `sourceMemoIds` に同一メモ ID を重複して渡す | 重複除去され SourceLink は 1 件のみ。出力 `sourceMemoIds` も重複除去後 | |
 | `archived` トピックが存在する | 当該トピック配下に作成する | `findById` は Live（archived 含む）を返すため正常に作成される（アーカイブは削除ではない） | |
 | `active` トピックが存在する | `body: ""`（空文字）で作成する | 空本文で正常に作成される（書きかけは正当な状態。境界値） | |
-| `active` トピックが存在する | `body` をちょうど 1,000,000 文字で作成する | 正常に作成される（境界値: 最大長ちょうどは許容） | |
-| `active` トピックが存在する | `body` を 1,000,001 文字で作成する | `BusinessRuleError(DocumentBodyTooLong)`。ドキュメントは作成されない | |
+| `active` トピックが存在する | `body` をちょうど 400,000 文字で作成する | 正常に作成される（境界値: 最大長ちょうどは許容） | |
+| `active` トピックが存在する | `body` を 400,001 文字で作成する | `BusinessRuleError(DocumentBodyTooLong)`。ドキュメントは作成されない | |
 | `active` トピックが存在する | `title` を空文字 / 空白のみ / 改行入り / 201 文字で作成する | それぞれ `BusinessRuleError`（`EmptyDocumentTitle` / `EmptyDocumentTitle` / `DocumentTitleMultiline` / `DocumentTitleTooLong`） | |
 | `active` トピックが存在する | `title` をちょうど 200 文字で作成する | 正常に作成される（境界値） | |
 | `active` トピックが存在する | `changeReason` を改行入り / 201 文字で指定して作成する | `BusinessRuleError`（`ChangeReasonMultiline` / `ChangeReasonTooLong`） | |

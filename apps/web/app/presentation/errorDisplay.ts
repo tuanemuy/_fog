@@ -26,6 +26,12 @@ function renderConflictMessage(code: string | null): string {
 // wrote in English. Codes we have a user-facing wording for are translated
 // here; everything else keeps falling through to that message, so adding a
 // new error does not silently produce a blank UI.
+//
+// Every bound quoted below is a literal, including the document body's, so
+// that one wording does not read differently from the others sitting next
+// to it. What keeps them honest is on the test side: `errorDisplay.test.ts`
+// builds the expected wording from the domain's constant, so the two turn
+// red when they drift. That pin exists for `DocumentBody` alone.
 function renderBusinessMessage(code: string | null): string | null {
   switch (code) {
     case IdentityErrorCode.PasswordTooWeak:
@@ -53,7 +59,7 @@ function renderBusinessMessage(code: string | null): string | null {
     case KnowledgeErrorCode.DocumentTitleTooLong:
       return "タイトルは200文字以内で入力してください";
     case KnowledgeErrorCode.DocumentBodyTooLong:
-      return "本文は1,000,000文字以内で入力してください";
+      return "本文は400,000文字以内で入力してください";
     // **The three change-reason codes reach no screen yet.** A change reason
     // is posted only by the editor's edit mode, which the slice that owns
     // editing brings; the wording waits here so that slice adds a field

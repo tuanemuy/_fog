@@ -24,7 +24,7 @@ import { validateInput } from "@/presentation/validator";
  * records.
  *
  * **Only the new id crosses back.** The usecase's view carries the body it
- * was just sent — up to 1,000,000 code points — and the caller navigates by
+ * was just sent — up to 400,000 code points — and the caller navigates by
  * id alone, so the projection happens here rather than in the usecase, whose
  * DTO the AI surface shares.
  */

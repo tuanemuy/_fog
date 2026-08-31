@@ -387,6 +387,14 @@ export const KnowledgeErrorCode = {
 - 目的: Topic 集約の永続化と読み取り
 
 ```ts
+/**
+ * トピック名の解決が描く分の Topic（読み取り射影。規約は domains/index.md「読み取り射影（サマリ）」）。
+ * description も OCC トークンも持たないので、書き込みには接続できない。
+ * `status` は直和の判別列として残す（落とすと trashed を含む広い射影が構造的に代入できてしまう）。
+ */
+type TopicSummaryFields = "id" | "name" | "status";
+export type LiveTopicSummary = Pick<LiveTopic, TopicSummaryFields>;
+
 export interface TopicRepository {
   // --- 書き込み（TransactionalRepository と同じ OCC 規約） ---
   insert(topic: ActiveTopic): void;
@@ -410,12 +418,14 @@ export interface TopicRepository {
   listTrashedByUser(): readonly Versioned<TrashedTopic>[];
 
   /**
-   * 指定 ID 群のトピックを一括取得する（表示用の名前解決）。
-   * 検索結果（人間 UI）の「所属トピック名」表示が結果件数分の N+1 照会にならず 1 クエリで成立する
-   * （search ユースケースが結果整形時に利用する。usecases/search.md）。
-   * 存在しない（ハードデリート済み）ID は結果に含めない。
+   * 指定 ID 群のトピックをサマリで一括取得する（表示用の名前解決。読み取り射影の規約は
+   * domains/index.md「読み取り射影（サマリ）」）。
+   * 検索結果（人間 UI）の「所属トピック名」表示と getTopicName（P-08 / P-09）が、
+   * 結果件数分の N+1 照会にならず 1 クエリで成立する。
+   * ゴミ箱内・存在しない（ハードデリート済み）ID は結果に含めない。
+   * description も OCC トークンも読まないので、書き込みには接続できない。
    */
-  listByIds(ids: readonly TopicId[]): readonly Versioned<Topic>[];
+  listSummariesByIds(ids: readonly TopicId[]): readonly LiveTopicSummary[];
 
   // --- 保持日数変更に伴う purgeAfter の一括再計算（trash.md「保持期限」） ---
   recalculatePurgeAfter(
@@ -427,6 +437,8 @@ export interface TopicRepository {
 
 - `findById` は **ゴミ箱外（`LiveTopic`）のみ**返す。trashed は `null`（memo と同じ規約。AI からゴミ箱が「存在しない」扱いになる土台。S-AI-04）。trashed も必要な読み取り（復元・ハードデリート・ゴミ箱表示等）は `findByIdIncludingTrashed` を使う（人間 UI の読み取り経路と trash 系ユースケースで使用可。AI 向けユースケースでは使用しない）。`delete` はハードデリート（アダプターが同一トランザクションで行を消す）
 - 保持期限切れ項目の**列挙**は本ポートに置かない。各項目の `purgeAfter` を索引で引くのは trash の `TrashQueryPort.listItemsToPurge` であり、それを呼ぶのは自分の Durable Object の Alarm ジョブである（trash.md「保持期限」）
+- `listSummariesByIds` は**射影読み**なので `Versioned<...>` を持たない（domains/index.md「読み取り射影（サマリ）」4 点目）。ここで読んだ行は `save` に渡せない
+- `listSummariesByIds` の**並び順は契約に含めない**。呼び出し元は要求した ID を手元に持っており、欠落は `id` で突き合わせる（`DocumentRepository.listSummariesByIdsIncludingTrashed` と同じ整理）
 - `recalculatePurgeAfter` は保持日数変更に伴う一括更新の書き込み口である。ゴミ箱内のトピックのうち `purgeAfter` が `retentionDays` から算出される値と一致しない行を `limit` 件まで更新し、残件の有無を返す。**OCC トークンを取らず `version` も進めない**（派生値の追随であって業務上の変更ではない）。進捗はカーソルではなく作業述語が表す
 - エラーケース: 共通のみ
 
@@ -566,6 +578,7 @@ knowledge ドメインの application 層:
 - `diffDocumentRevisions` ★ — 二点のリビジョンの全文 + メタデータを返す（差分の計算・整形は presentation の責務。memo の `diffMemoRevisions` と同じ分割）
 - `listDocumentSourceMemos` ★ — ドキュメントの「元になったメモ」一覧（IncludingTrashed 読み取りで「削除済み」表示を組み立てる人間 UI 向けの読み取り）
 - `listDocumentsReferencingMemo` ★ — メモの「→ ドキュメントX」導線（同上。人間 UI 向けの読み取り）
+- `getTopicName` ★ — トピック名 1 個の解決（P-08 のドキュメント画面ヘッダ・P-09 の新規作成画面の戻りリンク。`TopicRepository.listSummariesByIds` の射影読み 1 本で、description も配下ドキュメントも読まない。★ なのは AI 公開動詞を増やさないためであり、トピック名を秘匿するためではない — AI は `list_topics` で同じ名前を既に取れる）
 
 AI に公開する knowledge のユースケースは `createTopic` / `updateTopic` / `trashTopic` / `listTopics` / `createDocument` / `editDocumentByAi` / `trashDocument` / `getDocument` の 8 つのみであり、requirements 4.5 の AI 公開動詞（`create_topic` / `update_topic` / `delete` / `list_topics` / `create_document` / `edit_document` / `get`）と 1:1 に対応する（`delete` はトピック / ドキュメントの各ソフトデリートに対応）。上記以外（★ 付き）は AI 側 presentation に配線しない。
 

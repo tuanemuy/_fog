@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getDocument: vi.fn(),
   listDocumentSourceMemos: vi.fn(),
-  getTopic: vi.fn(),
+  getTopicName: vi.fn(),
 }));
 
 vi.mock("@repo/core/application/di/containerStore", () => ({
@@ -50,8 +50,8 @@ vi.mock("@repo/core/application/knowledge/listDocumentSourceMemos", () => ({
   listDocumentSourceMemos: mocks.listDocumentSourceMemos,
 }));
 
-vi.mock("@repo/core/application/knowledge/getTopic", () => ({
-  getTopic: mocks.getTopic,
+vi.mock("@repo/core/application/knowledge/getTopicName", () => ({
+  getTopicName: mocks.getTopicName,
 }));
 
 const USER_ID = "01890000-0000-7000-8000-0000000000u1";
@@ -59,13 +59,15 @@ const DOCUMENT_ID = "01890000-0000-7000-8000-0000000000d1";
 const TOPIC_ID = "01890000-0000-7000-8000-0000000000t1";
 const AT = new Date("2026-07-20T03:30:00.000Z");
 const TITLE = "読めたドキュメント";
+const BODY = "本文";
+const TOPIC_NAME = "所属していたトピック";
 
 function documentView(): DocumentView {
   return {
     id: DOCUMENT_ID,
     topicId: TOPIC_ID,
     title: TITLE,
-    body: "本文",
+    body: BODY,
     latestRevision: 1,
     version: 1,
     createdAt: AT,
@@ -104,10 +106,9 @@ describe("DocumentFeed", () => {
   it("draws the document when the reads succeed", async () => {
     mocks.getDocument.mockResolvedValue(documentView());
     mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
-    mocks.getTopic.mockResolvedValue({
-      topic: { id: TOPIC_ID, name: "トピック" },
-      documents: [],
-      relatedMemos: [],
+    mocks.getTopicName.mockResolvedValue({
+      topicId: TOPIC_ID,
+      name: TOPIC_NAME,
     });
 
     await renderWithRouter(await DocumentFeed({ documentId: DOCUMENT_ID }));
@@ -123,6 +124,53 @@ describe("DocumentFeed", () => {
         input: { userId: USER_ID, documentId: DOCUMENT_ID },
       }),
     );
+  });
+
+  // The topic is a `<p>`-level link above the title, not a heading: the
+  // `heading` role on this screen belongs to the document title.
+  it("names the topic on the link back into it", async () => {
+    mocks.getDocument.mockResolvedValue(documentView());
+    mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
+    mocks.getTopicName.mockResolvedValue({
+      topicId: TOPIC_ID,
+      name: TOPIC_NAME,
+    });
+
+    await renderWithRouter(await DocumentFeed({ documentId: DOCUMENT_ID }));
+
+    expect(
+      screen.getByRole("link", { name: TOPIC_NAME }).getAttribute("href"),
+    ).toBe(`/topics/${TOPIC_ID}`);
+    expect(mocks.getTopicName).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: { userId: USER_ID, topicId: TOPIC_ID },
+      }),
+    );
+  });
+
+  // The branch the inner `isNotFoundError` catch holds: a document whose
+  // topic was hard-deleted or moved to the trash still reads, and the link
+  // falls back to a generic label rather than the page becoming the
+  // missing-document state.
+  it("falls back to a generic label when the topic name cannot be resolved", async () => {
+    const { NotFoundError } = await import("@repo/core/application/errors");
+    mocks.getDocument.mockResolvedValue(documentView());
+    mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
+    mocks.getTopicName.mockRejectedValue(
+      new NotFoundError("TOPIC_NOT_FOUND", "topic not found"),
+    );
+
+    await renderWithRouter(await DocumentFeed({ documentId: DOCUMENT_ID }));
+
+    expect(
+      screen.getByRole("link", { name: "所属トピック" }).getAttribute("href"),
+    ).toBe(`/topics/${TOPIC_ID}`);
+    expect(screen.queryByRole("link", { name: TOPIC_NAME })).toBe(null);
+    // The document itself is still on the page: the failure to name the
+    // topic must not turn into "the document is not there".
+    expect(screen.getByRole("heading", { name: TITLE })).toBeTruthy();
+    expect(screen.getByText(BODY)).toBeTruthy();
+    expect(screen.queryByText("ドキュメントが見つかりませんでした")).toBe(null);
   });
 
   // The invariant `DocumentFeed`'s JSDoc states: a storage failure must

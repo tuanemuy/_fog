@@ -34,18 +34,23 @@ const loadSourceMemos = cache(
 
 const loadTopicName = cache(
   serverData(
-    () => import("@repo/core/application/knowledge/getTopic"),
-    async ({ container }, { getTopic }, userId: string, topicId: string) => {
+    () => import("@repo/core/application/knowledge/getTopicName"),
+    async (
+      { container },
+      { getTopicName },
+      userId: string,
+      topicId: string,
+    ) => {
       try {
-        const detail = await getTopic({
+        const result = await getTopicName({
           container,
           input: { userId, topicId },
         });
-        return detail.topic.name;
+        return result.name;
       } catch (error) {
         // A document outlives its topic being hard-deleted, and one whose
         // topic is in the trash still reads: neither is a failure of this
-        // page, so the heading falls back to a nameless link.
+        // page, so the link above the title falls back to a generic label.
         if (isNotFoundError(error)) return null;
         throw error;
       }
@@ -71,11 +76,12 @@ const loadTopicName = cache(
  * The two document reads are issued together, because neither depends on
  * the other and the second is the whole of the「元になったメモ」area.
  *
- * **Limit: the topic's name costs a full topic-detail read.** There is no
- * usecase that resolves a topic's name alone, and `getTopic` also reads the
- * topic's documents and the memos behind them — so this page pays for a
- * list it never draws, in exchange for the heading naming the topic rather
- * than pointing at it namelessly.
+ * **Limit: the topic's name is a second round trip, and stays one.**
+ * `getTopicName` (#113) reads one row of three columns, so what the name
+ * costs is no longer a topic-detail read — but the `topicId` it is keyed on
+ * comes out of the document read, so the two cannot be issued together the
+ * way the pair above is. What was won is the size of the second read, not
+ * the number of round trips.
  *
  * This leaf is streamed, so it renders outside `errorResponseMiddleware`
  * and carries its own guard, `requireUserId` included.

@@ -40,6 +40,11 @@ export function createKnowledgeGateway(
         userDataStub(bindings, userId).readTopicDetail(input),
       ),
 
+    readTopicName: (userId, input) =>
+      callDurableObject(() =>
+        userDataStub(bindings, userId).readTopicName(input),
+      ),
+
     createDocument: (input) =>
       callDurableObject(() =>
         userDataStub(bindings, input.userId).createDocument(input),

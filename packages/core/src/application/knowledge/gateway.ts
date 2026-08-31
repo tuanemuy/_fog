@@ -25,6 +25,7 @@ import type {
   CreateTopicRpcInput,
   DocumentRowView,
   GetDocumentRpcInput,
+  GetTopicNameRpcInput,
   GetTopicRpcInput,
   GetTopicRpcView,
   ListDocumentSourceMemosRpcInput,
@@ -33,6 +34,7 @@ import type {
   ListDocumentsReferencingMemoRpcView,
   ListTopicsRpcInput,
   ListTopicsRpcView,
+  TopicNameRowView,
   TopicRowView,
   UpdateTopicRpcInput,
 } from "./rpc";
@@ -53,6 +55,12 @@ export interface KnowledgeGateway {
     userId: string,
     input: GetTopicRpcInput,
   ): Promise<GetTopicRpcView>;
+
+  /** One topic's name alone — nothing under the topic is read. */
+  readTopicName(
+    userId: string,
+    input: GetTopicNameRpcInput,
+  ): Promise<TopicNameRowView>;
 
   /**
    * Writes the document row, its first revision, its source links and the

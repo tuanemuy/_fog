@@ -8,6 +8,7 @@ import type {
   Topic as TopicAggregate,
 } from "@repo/core/domain/knowledge/entity";
 import { Topic } from "@repo/core/domain/knowledge/entity";
+import type { LiveTopicSummary } from "@repo/core/domain/knowledge/ports/topicRepository";
 import { TopicId } from "@repo/core/domain/knowledge/valueObject";
 import { describe, expect, it } from "vitest";
 import {
@@ -318,6 +319,82 @@ describe("TopicRepository.save", () => {
       expect(isSystemError(raised)).toBe(true);
       if (!isSystemError(raised)) throw new Error("unreachable");
       expect(raised.code).toBe("DATA_INTEGRITY_ERROR");
+    });
+  });
+});
+
+describe("TopicRepository.listSummariesByIds", () => {
+  async function seeded(fixture: Fixture): Promise<void> {
+    await fixture.seam.runUnitOfWork((ctx) => {
+      ctx.topicRepository.insert(newTopic(fixture.userId, "topic-a", "あいう"));
+      const done = newTopic(fixture.userId, "topic-b", "いろは");
+      ctx.topicRepository.insert(done);
+      ctx.topicRepository.save(
+        Topic.archive(done, LATER),
+        0 as ExpectedVersion<TopicAggregate>,
+      );
+      ctx.topicRepository.insert(newTopic(fixture.userId, "topic-c", "うえお"));
+    });
+    trash(fixture.storage, "topic-c");
+  }
+
+  const namesOf = (summaries: readonly LiveTopicSummary[]) =>
+    summaries.map((summary) => summary.name).sort();
+
+  it("reads several ids in one call, archived ones included", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      const summaries = await fixture.seam.runUnitOfWork((ctx) =>
+        ctx.topicRepository.listSummariesByIds([
+          TopicId.create("topic-a"),
+          TopicId.create("topic-b"),
+        ]),
+      );
+      expect(namesOf(summaries)).toEqual(["あいう", "いろは"]);
+      expect(summaries.map((summary) => summary.status).sort()).toEqual([
+        "active",
+        "archived",
+      ]);
+    });
+  });
+
+  it("leaves out an id that is not there", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      const summaries = await fixture.seam.runUnitOfWork((ctx) =>
+        ctx.topicRepository.listSummariesByIds([
+          TopicId.create("topic-a"),
+          TopicId.create("no-such-topic"),
+        ]),
+      );
+      expect(summaries.map((summary) => summary.id)).toEqual(["topic-a"]);
+    });
+  });
+
+  // The read is live-only, as `findById` is: a topic in the trash is
+  // absent here rather than returned carrying its status.
+  it("leaves out an id whose topic is in the trash", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      const summaries = await fixture.seam.runUnitOfWork((ctx) =>
+        ctx.topicRepository.listSummariesByIds([
+          TopicId.create("topic-a"),
+          TopicId.create("topic-c"),
+        ]),
+      );
+      expect(namesOf(summaries)).toEqual(["あいう"]);
+    });
+  });
+
+  // `bindChunks` yields no chunk for an empty input, which is how the
+  // query is skipped entirely (`stores/bindChunks.ts`).
+  it("answers with an empty list without reading anything", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      const summaries = await fixture.seam.runUnitOfWork((ctx) =>
+        ctx.topicRepository.listSummariesByIds([]),
+      );
+      expect(summaries).toEqual([]);
     });
   });
 });

@@ -92,6 +92,11 @@ export type GetTopicRpcView = Readonly<{
   relatedMemos: readonly RelatedMemoRowView[];
 }>;
 
+export type GetTopicNameRpcInput = Readonly<{ topicId: string }>;
+
+/** A topic's display name, resolved on its own. No `Date`, so the view is the row. */
+export type TopicNameRowView = Readonly<{ topicId: string; name: string }>;
+
 /**
  * Who a revision records, flattened.
  *

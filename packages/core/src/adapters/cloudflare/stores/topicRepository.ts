@@ -7,15 +7,23 @@ import type {
   ExpectedVersion,
   Versioned,
 } from "@repo/core/domain/common/transactionalRepository";
-import { isRehydrationError } from "@repo/core/domain/error";
+import { isRehydrationError, RehydrationError } from "@repo/core/domain/error";
 import type { UserId } from "@repo/core/domain/identity/valueObject";
 import type { LiveTopic, Topic } from "@repo/core/domain/knowledge/entity";
 import { Topic as TopicEntity } from "@repo/core/domain/knowledge/entity";
-import type { TopicRepository } from "@repo/core/domain/knowledge/ports/topicRepository";
+import type {
+  LiveTopicSummary,
+  TopicRepository,
+} from "@repo/core/domain/knowledge/ports/topicRepository";
 import type { TopicId } from "@repo/core/domain/knowledge/valueObject";
+import {
+  TopicId as TopicIdFactory,
+  TopicName,
+} from "@repo/core/domain/knowledge/valueObject";
 import { isCodedError } from "@repo/core/lib/error";
 import { readSelfLocator } from "../migrationGate";
 import { updateMatchedRow } from "../rowRunner";
+import { bindChunks, placeholders } from "./bindChunks";
 
 type TopicRow = Readonly<{
   id: string;
@@ -32,6 +40,15 @@ type TopicRow = Readonly<{
 
 const TOPIC_COLUMNS =
   "id, name, description, status, trashed_at, purge_after, was_archived, version, created_at, updated_at";
+
+/** The columns a {@link LiveTopicSummary} is built from — no `description`. */
+type TopicSummaryRow = Readonly<{
+  id: string;
+  name: string;
+  status: string;
+}>;
+
+const TOPIC_SUMMARY_COLUMNS = "id, name, status";
 
 /** Out of the trash, spelled the way `topics_live_idx`'s leading column is. */
 const LIVE = "status IN ('active','archived')";
@@ -112,6 +129,57 @@ export function createTopicRepository(sql: SqlStorage): TopicRepository {
       );
     }
     return topic;
+  }
+
+  /**
+   * A projection, so `Topic.reconstruct` is not what rehydrates it: the
+   * columns it would need were never read. Each one that *was* read goes
+   * through its own value object instead, and a failure — an unknown
+   * `status` included — becomes a `RehydrationError` that `mapDbError`
+   * turns into an integrity fault.
+   *
+   * A row that came back through the LIVE predicate and still says
+   * `"trashed"` is a different break: the row is fine and the correspondence
+   * between the `WHERE` clause and the return type is not, so it raises the
+   * integrity fault directly rather than through the rehydration path.
+   *
+   * **Limit: only the columns read are checked.** `description`,
+   * `version`, `created_at`, `updated_at` and the trash columns are not
+   * re-validated here, and the `_meta.self_locator` presence check
+   * `ownerId()` performs drops off this path as well — a summary carries no
+   * `userId`. Noticing any of those is left to `findById` / `listByUser`,
+   * which are the reads that still rehydrate the whole entity.
+   */
+  function toLiveTopicSummary(row: TopicSummaryRow): LiveTopicSummary {
+    let summary: Pick<Topic, "id" | "name" | "status">;
+    try {
+      if (
+        row.status !== "active" &&
+        row.status !== "archived" &&
+        row.status !== "trashed"
+      ) {
+        throw new Error(`Unknown topic status: ${row.status}`);
+      }
+      summary = {
+        id: TopicIdFactory.create(row.id),
+        name: TopicName.create(row.name),
+        status: row.status,
+      };
+    } catch (error) {
+      throw new RehydrationError(
+        `Failed to rehydrate a topic summary (id=${row.id})`,
+        error,
+      );
+    }
+    if (summary.status === "trashed") {
+      throw new SystemError(
+        SystemErrorCode.DataIntegrityError,
+        "A live read returned a topic that is in the trash",
+      );
+    }
+    // Re-stated rather than returned as-is: narrowing reaches the property,
+    // not the object it was read from.
+    return { ...summary, status: summary.status };
   }
 
   return {
@@ -218,5 +286,34 @@ export function createTopicRepository(sql: SqlStorage): TopicRepository {
           .toArray()
           .map(toLiveTopic),
       ),
+
+    /**
+     * Several topic summaries outside the trash, in one statement per chunk
+     * of ids. An id that is not there — absent, hard-deleted or in the
+     * trash — is simply missing from the result, and an empty `ids` issues
+     * no statement at all, which is `bindChunks`'s own contract rather than
+     * a guard here.
+     *
+     * The status terms are literals for the reason `listByUser` gives: a
+     * bound value would prove nothing to the planner about
+     * `topics_live_idx`.
+     */
+    listSummariesByIds: (
+      ids: readonly TopicId[],
+    ): readonly LiveTopicSummary[] =>
+      mapDbError("Failed to read the topics", () => {
+        const summaries: LiveTopicSummary[] = [];
+        for (const chunk of bindChunks(ids)) {
+          const rows = sql
+            .exec<TopicSummaryRow>(
+              `SELECT ${TOPIC_SUMMARY_COLUMNS} FROM topics
+               WHERE id IN (${placeholders(chunk.length)}) AND ${LIVE}`,
+              ...chunk,
+            )
+            .toArray();
+          for (const row of rows) summaries.push(toLiveTopicSummary(row));
+        }
+        return summaries;
+      }),
   };
 }

@@ -9,6 +9,7 @@ import type { CreateDocumentInput } from "../createDocument";
 import type { CreateTopicInput } from "../createTopic";
 import type { GetDocumentInput } from "../getDocument";
 import type { GetTopicInput } from "../getTopic";
+import type { GetTopicNameInput } from "../getTopicName";
 import type { ListDocumentSourceMemosInput } from "../listDocumentSourceMemos";
 import type { ListDocumentsReferencingMemoInput } from "../listDocumentsReferencingMemo";
 import type { ListTopicsInput } from "../listTopics";
@@ -47,6 +48,14 @@ describe("the knowledge usecases' public surface", () => {
   it("gives the human-only reads none either — the exclusion is the wiring", () => {
     const noActor = <T>(_input: "actor" extends keyof T ? never : T) => true;
     expect(noActor<GetTopicInput>({ userId: "u", topicId: "t" })).toBe(true);
+    // `getTopicName` is human-only for a different reason than `getTopic`:
+    // nothing it answers is withheld from an AI caller — `list_topics`
+    // already carries every topic's name — so what the star marks is the
+    // count of published verbs. The exclusion is still the wiring, and
+    // this line holds only that there is no actor to branch on.
+    expect(noActor<GetTopicNameInput>({ userId: "u", topicId: "t" })).toBe(
+      true,
+    );
     // `getDocument` is published to both and still has no actor: nothing
     // in reading a document could branch on who asked (TC-getDocument-008).
     // **Limit: this is the type alone.** No AI-facing presentation wires

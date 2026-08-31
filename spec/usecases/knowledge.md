@@ -34,6 +34,7 @@
 | rollbackDocument | 人間 UI ★ | S-DT-06 |
 | trashDocument | 両方（UI / MCP `delete`） | S-DT-08, S-AI-05 |
 | getDocument | 両方（UI / MCP `get`） | S-DT-05, S-AI-02 |
+| getTopicName | 人間 UI ★ | S-DT-04, S-DT-05 |
 | listDocumentRevisions | 人間 UI ★ | S-DT-06 |
 | diffDocumentRevisions | 人間 UI ★ | S-DT-06 |
 | listDocumentSourceMemos | 人間 UI ★ | S-DT-05, S-DT-07 |
@@ -585,6 +586,50 @@ AI からの編集（MCP `edit_document`。S-AI-04）。入力は判別可能ユ
 | 条件 | エラー |
 |---|---|
 | ドキュメントが不存在・ゴミ箱内・他ユーザー所有 | `NotFoundError` |
+
+## getTopicName ★
+
+### 概要
+
+トピック名 1 個の解決。ドキュメント画面（P-08）のヘッダにある所属トピックへのリンクと、新規ドキュメント作成画面（P-09）の戻りリンクが描く唯一の値である。読みは `TopicRepository.listSummariesByIds` の射影 1 本で、`description` も配下ドキュメントも関連メモも読まない。P-09 では「トピックが実在すること」の確認そのものでもある（不在なら `NotFoundError` が返り、画面が「トピックが見つかりませんでした」になる）。
+
+**★ の理由は AI 公開動詞の本数であって、トピック名の秘匿ではない。** AI は `list_topics`（AI 公開）で全トピックの名前を既に取得できるので、本ユースケースが隠している情報は 1 つも無い。AI 公開は 8 ユースケース固定で requirements 4.5 の 7 動詞と 1:1 に対応しており、9 本目を足すとその対応が壊れる — ★ はそれを避けるための決定である。
+
+**★ を担保するのは AI 向け presentation が本ユースケースを配線しないことであり、`actor` を持たない入力型はそこまでを押さえない。** 入力に `actor` が無いことは「誰が呼んだかで分岐しない」ことしか言っておらず、呼べないことは言っていない（共通事項の二層のうち、配線分離のほうだけが効く）。
+
+公開面: 人間 UI ★。
+
+### 入力DTO
+
+`GetTopicNameInput`
+
+| フィールド | 型 | 必須 | バリデーション |
+|---|---|---|---|
+| `userId` | `string` | 必須 | |
+| `topicId` | `string` | 必須 | `TopicId.create` で検証 |
+
+### 出力DTO
+
+`GetTopicNameOutput`
+
+| フィールド | 型 |
+|---|---|
+| `topicId` | `string` |
+| `name` | `string` |
+
+`description` / `status` / `version` / `createdAt` / `updatedAt` は含めない（射影読みが選択していない）。
+
+### 処理フロー
+
+1. `TopicId.create(input.topicId)` で検索キーを構築する
+2. `TopicRepository.listSummariesByIds([topicId])`（ゴミ箱外のみ）。結果が空なら `NotFoundError`
+3. `{ topicId, name }` を返す
+
+### エラーケース
+
+| 条件 | エラー |
+|---|---|
+| トピックが不存在・ゴミ箱内・他ユーザー所有 | `NotFoundError` |
 
 ## listDocumentRevisions ★
 

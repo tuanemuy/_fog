@@ -109,7 +109,7 @@
 | DOM-knowledge-033 | TopicRepository.findByIdIncludingTrashed | spec/domains/knowledge.md#TopicRepository | 全状態取得。人間 UI・trash 系専用 |
 | DOM-knowledge-034 | TopicRepository.listByUser | spec/domains/knowledge.md#TopicRepository | ゴミ箱外トピック一覧。includeArchived: false で active のみ、安定順序で返す |
 | DOM-knowledge-035 | TopicRepository.listTrashedByUser | spec/domains/knowledge.md#TopicRepository | ゴミ箱内トピック一覧（Versioned 付き）。TrashQueryPort アダプターの内部実装専用 |
-| DOM-knowledge-036 | TopicRepository.listByIds | spec/domains/knowledge.md#TopicRepository | ID 群の一括取得（検索結果のトピック名解決を 1 クエリにする）。不在の ID は結果に含めない |
+| DOM-knowledge-036 | TopicRepository.listSummariesByIds | spec/domains/knowledge.md#TopicRepository | ID 群の一括取得を**読み取り射影**（`LiveTopicSummary` = id / name / status）で行う。`Versioned<...>` を持たないので save に渡せない。ゴミ箱内・不在（ハードデリート済み）の ID は結果に含めない。並び順は契約に含めない。空配列は空配列（クエリを撃たない）。呼び出し元は検索結果のトピック名解決と getTopicName |
 | DOM-knowledge-037 | DocumentRepository.insert | spec/domains/knowledge.md#DocumentRepository | ActiveDocument の初回永続化 |
 | DOM-knowledge-038 | DocumentRepository.save | spec/domains/knowledge.md#DocumentRepository | OCC 更新。0 行更新は ConflictError("OPTIMISTIC_LOCK_FAILURE") |
 | DOM-knowledge-039 | DocumentRepository.delete | spec/domains/knowledge.md#DocumentRepository | ハードデリート。アダプターが同一トランザクションで全リビジョン・全出典リンク（documentId 側）も消去する |

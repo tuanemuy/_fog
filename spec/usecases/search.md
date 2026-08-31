@@ -65,7 +65,7 @@
 1. `input.userId` から対象のユーザー単位 Durable Object を選ぶ（`UserId.create` で検証する。以降の処理はその中で走るので、`userId` を引数として持ち回らない）。指定があれば `TopicId.create(input.topicId)` で ID 値オブジェクトを構築する
 2. `SearchQuery.create({ keyword, topicId, limit, cursor })` で検索クエリ値オブジェクトを構築する。keyword の trim・非空・最大長、`limit` の範囲、`cursor` の**形式**の検証はここ（ドメイン）で行われる。**`cursor` の中身と有効期限はここでは判定しない** — 解釈がポートの実装に閉じており、値オブジェクトの構築は現在時刻を持たないためである（domains/search.md）
 3. `SearchIndexPort.query(searchQuery)` を呼ぶ。ユーザー境界・ゴミ箱除外・アーカイブ込み・トピック絞り込み・安定順位・カーソルの契約はポートの契約（domains/search.md「検索の規則」）が担う。**カーソルの中身と有効期限の判定もここで行われ、失敗は `SearchQuery.create` と同じ `InvalidCursor` になる**（利用者から見た結果は「先頭から検索し直す」で変わらない）
-4. **所属トピック名の解決（結果整形）**: 結果内の `type: "document"` 項目の `topicId` を重複除去し、`TopicRepository.listByIds(topicIds)` で一括解決して（N+1 にしない）、各項目の出力DTOに `topicName` を含める（P-11 / S-SE-01 の「所属トピック」表示用）。AI 向け presentation の出力は従来どおり `topicId` のみで `topicName` は露出しない。名前解決は表示補助（ID → 名前の参照解決）であり、検索結果の要約・言い換え・再構成には当たらない — 「事実データのみ」の原則と矛盾しない
+4. **所属トピック名の解決（結果整形）**: 結果内の `type: "document"` 項目の `topicId` を重複除去し、`TopicRepository.listSummariesByIds(topicIds)` で一括解決して（N+1 にしない）、各項目の出力DTOに `topicName` を含める（P-11 / S-SE-01 の「所属トピック」表示用）。この読みはゴミ箱外のみの射影（`LiveTopicSummary`）を返すが、それでも出力DTOの `topicName: string`（非 null）が欠けることはない — **active なドキュメントの所属トピックは必ず Live である**からである（`trashTopic` が配下 active をセット削除し（不変条件 7）、`createDocument` の作成先は `findById`（Live のみ）で確定し、`restoreDocument` の 3 分岐はいずれも復元先を Live に揃える。domains/knowledge.md / usecases/trash.md）。AI 向け presentation の出力は従来どおり `topicId` のみで `topicName` は露出しない。名前解決は表示補助（ID → 名前の参照解決）であり、検索結果の要約・言い換え・再構成には当たらない — 「事実データのみ」の原則と矛盾しない
 5. 結果を `SearchResultItemDto` へ射影し、ポートが返した `nextCursor` をそのまま添えて返す。上記トピック名の付与以外に、フィールドの追加・削除・加工は行わない
 
 補足:

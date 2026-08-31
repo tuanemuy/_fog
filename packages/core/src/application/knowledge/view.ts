@@ -9,6 +9,7 @@ import type {
   RelatedMemoRowView,
   SourceMemoRowView,
   TopicDocumentRowView,
+  TopicNameRowView,
   TopicRowView,
   TopicWithDocumentsRowView,
 } from "./rpc";
@@ -127,6 +128,20 @@ export function toTopicDetailView(view: GetTopicRpcView): TopicDetailView {
     documents: view.documents.map(toTopicDocumentView),
     relatedMemos: view.relatedMemos.map(toRelatedMemoView),
   };
+}
+
+/**
+ * A topic's display name, on its own.
+ *
+ * **No `version`, no `description`, no `status`.** The read behind it is a
+ * projection that never selected them, so there is nothing here to widen
+ * back into a {@link TopicView}: this shape is what a screen drawing the
+ * name alone is handed.
+ */
+export type TopicNameView = Readonly<{ topicId: string; name: string }>;
+
+export function toTopicNameView(row: TopicNameRowView): TopicNameView {
+  return { topicId: row.topicId, name: row.name };
 }
 
 /**

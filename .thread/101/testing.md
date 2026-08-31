@@ -255,40 +255,40 @@ console.log({
   2. 新しい 4 点を見る
 
      ```bash
-     git grep -n 'spec/database/index.md#documents\|search_entries\|reconstruct\|DataIntegrityError\|spec/adr/007' -- packages/core/src/domain/knowledge/valueObject.ts
+     git grep -n 'spec/database/index.md#documents\|search_entries\|reconstruct\|DataIntegrityError\|spec/domains/index.md' -- packages/core/src/domain/knowledge/valueObject.ts
      ```
   3. `spec/database/index.md` 側の前提1文を見る
 
      ```bash
-     git grep -n 'ADR-007\|adr/007' -- spec/database/index.md
+     git grep -n '再水和の再検証' -- spec/database/index.md
      ```
 - **期待結果:**
   - 手順1: **ヒットなし**
-  - 手順2: `spec/database/index.md#documents`（(a)）/ `search_entries`（(b)）/ `reconstruct` または削除経路への言及（(c)）/ `DataIntegrityError` と `spec/adr/007`（(d)）がすべて1件以上ヒットする
-  - 手順3: 2件ヒットし、うち1件が `### documents` の予算の節の**前提**の文である（前提が破れたときの signal と直し方の正本として ADR-007 を指している）。もう1件は「物理境界」の 10 GB の文（超過行が読みも削除も塞ぐ旨）。参照はリンク表記（`[ADR-007](../adr/007-....md)`）なので、表記の揺れに強いよう ADR 番号で見る
-- **確認ポイント:** (d) の正本が `.thread/101/adr.md` ではなく `spec/adr/007` であること。`.thread/` は凍結時に消える足場で、恒久ドキュメントの参照先にできない（確認項目 9 の grep が同じことを別角度から見る）
+  - 手順2: `spec/database/index.md#documents`（(a)）/ `search_entries`（(b)）/ `reconstruct` または削除経路への言及（(c)）/ `DataIntegrityError` と `spec/domains/index.md`（(d)）がすべて1件以上ヒットする
+  - 手順3: 2件ヒットし、うち1件が `### documents` の予算の節の**前提**の文である（前提が破れたときの signal と直し方の正本として `spec/domains/index.md`「再水和の再検証」を指している）。もう1件は「物理境界」の 10 GB の文（超過行が読みも削除も塞ぐ旨）。参照はリンク表記（`[domains/index.md](../domains/index.md)「再水和の再検証」`）なので、表記の揺れに強いよう節の名前で見る
+- **確認ポイント:** (d) の正本が `.thread/101/adr.md` ではなく `spec/domains/index.md` であること。`.thread/` は凍結時に消える足場で、恒久ドキュメントの参照先にできない（確認項目 9 の grep が同じことを別角度から見る）
 
-### 9. `spec/adr/007` が存在し、索引から辿れ、`.thread/101` を指す記述がない
+### 9. 「再水和の再検証」が `spec/domains/index.md` にあり、`spec/adr/` を増やしておらず、`.thread/101` を指す記述がない
 
 - **対応する受け入れ基準:** AC-17
 - **検証手段:** api
-- **目的:** 「再水和は保存済みの行を再検証するので、不変条件を締める変更は破壊的である」という Issue をまたぐ決定が `spec/adr/` に恒久 ADR として1本あり、`spec/index.md` の一覧から辿れ、Issue 番号を持たないことを確認する
+- **目的:** 「再水和は保存済みの行を再検証するので、不変条件を締める変更は破壊的である」という Issue をまたぐ規則が `spec/domains/index.md`「共通の横断事項」に絶対仕様として1項あり、`spec/adr/` は 001〜006 のまま増えておらず、Issue 番号も経緯も持たないことを確認する（`spec/adr/` を新設しない運用。ADR-013）
 - **手順:**
-  1. ファイルと索引を見る
+  1. 置き場所と、ADR を増やしていないことを見る
 
      ```bash
-     git grep -n 'adr/007' -- spec/index.md
-     git grep -n '^# ADR-007' -- spec/adr/007-rehydration-revalidates-stored-rows.md
+     git grep -n '再水和の再検証' -- spec/domains/index.md
+     ls spec/adr
      ```
-  2. ADR の中身に signal と直し方があることを見る
+  2. その項に signal と直し方があることを見る
 
      ```bash
-     git grep -n 'DataIntegrityError' -- spec/adr/007-rehydration-revalidates-stored-rows.md
+     git grep -n 'DataIntegrityError' -- spec/domains/index.md
      ```
-  3. 脱番号化を見る
+  3. 脱番号化と、経緯を持ち込んでいないことを見る
 
      ```bash
-     git grep -n '#[0-9]' -- spec/adr/007-rehydration-revalidates-stored-rows.md
+     git grep -n '#[0-9]\|検討した代替案\|不採用\|ステータス' -- spec/domains/index.md
      ```
   4. 凍結される足場を正本として指していないことを見る
 
@@ -296,11 +296,11 @@ console.log({
      git grep -n '\.thread/101' -- spec packages apps
      ```
 - **期待結果:**
-  - 手順1: `spec/index.md` の ADR 表に `[007](./adr/007-rehydration-revalidates-stored-rows.md)` の行が1件、ADR 本体の見出しが1件
+  - 手順1: `spec/domains/index.md` の「共通の横断事項」に `**再水和の再検証**` の項が1件。`spec/adr` の一覧は `001`〜`004` / `006` の5本のままで、`007` は存在しない
   - 手順2: 1件以上（検知 signal が書かれている）
-  - 手順3: **ヒットなし**（Issue 番号を持たない。既存の 001〜006 と同じ規則）
+  - 手順3: **ヒットなし**（Issue 番号も ADR 形式の見出し・検討の経緯も持たない）
   - 手順4: **ヒットなし**
-- **確認ポイント:** 一覧に載らない ADR は `spec/` の索引から辿れない — ファイルの存在だけで合格にしない。ADR 本体に逆算表・採用値・「`#101` 時点の未配備」といった点在的な前提が持ち込まれていないこと（それらは `spec/database/index.md` と `.thread/101/adr.md` の分担）
+- **確認ポイント:** 規則は現在形の仕様として書かれていること — 逆算表・採用値・「`#101` 時点の未配備」といった点在的な前提や、検討の経緯がここに持ち込まれていないこと（それらは `spec/database/index.md` と `.thread/101/adr.md` の分担）
 
 ### 10. spike の測定結果が文字で残っている
 

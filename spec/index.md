@@ -41,6 +41,5 @@
 | [003](./adr/003-source-link-after-hard-delete.md) | 出典リンク先のハードデリート後の表示 |
 | [004](./adr/004-domain-boundaries.md) | ドメイン境界の切り方 |
 | [006](./adr/006-memo-fulltext-update.md) | メモは全文置換（パッチ対象外） |
-| [007](./adr/007-rehydration-revalidates-stored-rows.md) | 再水和は保存済みの行を再検証する（不変条件を締める変更は破壊的である） |
 
 ランタイム構成に関する決定は台帳を持たず、結果を現在形で各成果物へ書く。DO 構成と非同期実行の判定規則は [async/index.md](./async/index.md)、物理形は [database/index.md](./database/index.md)、鍵ローテーションの手順は [rotation/index.md](./rotation/index.md)、cross-DO saga の終端と回収は [recovery/index.md](./recovery/index.md) が正本である。`spec/` は Issue 番号を持たない — 追跡の座標は Issue トラッカーと `docs/` が持ち、`spec/` はあるべき姿だけを現在形で述べる。委任先は「運用設計が定める」のように脱番号化した形で書く。

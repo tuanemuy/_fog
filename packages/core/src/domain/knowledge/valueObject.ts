@@ -247,8 +247,7 @@ export const DocumentTitle = {
  * from a read or a delete. It means rows past the maximum exist after all,
  * and what that calls for is relaxing the re-validation on rehydration —
  * not re-tuning the number.
- * `spec/adr/007-rehydration-revalidates-stored-rows.md` is the authority on
- * that.
+ * `spec/domains/index.md`「再水和の再検証」 is the authority on that.
  */
 export type DocumentBody = string & { readonly [documentBodyBrand]: true };
 

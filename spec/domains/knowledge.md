@@ -538,7 +538,7 @@ export interface DocumentRepository {
 - 保持期限切れ項目の**列挙**は本ポートに置かない。各項目の `purgeAfter` を索引で引くのは trash の `TrashQueryPort.listItemsToPurge` であり、それを呼ぶのは自分の Durable Object の Alarm ジョブである（trash.md「保持期限」）
 - `recalculatePurgeAfter` は保持日数変更に伴う一括更新の書き込み口である。契約は `TopicRepository` の同名メソッドと同じ（`purgeAfter` が算出値と一致しないゴミ箱内ドキュメントを `limit` 件まで更新し、残件の有無を返す。OCC トークンを取らず `version` も進めない）
 - 一覧系のうち書き込み（save / delete）に接続するもの（`listActiveByTopic` / `listTrashedByTopic` / `listTrashedByUser`）は `Versioned<...>` で OCC トークンを伴って返す（memo 側の `listTrashed` と同規約。セット削除・セット復元・トピックハードデリートのフローが読み直しなしで書き込める）。対して射影読み（`ActiveDocumentSummary` / `DocumentSummary` を返すもの）は書き込みに接続しないので `Versioned<...>` を持たない（domains/index.md「読み取り射影（サマリ）」4点目）
-- **射影読みの並び順は契約である**: `listActiveSummariesByTopic` は `updatedAt` 降順、同値は `id` 昇順で返す（トピック詳細画面の表示順がこの契約に乗る）。**限界**: 並び順を宣言しているのはこの 1 本だけである — 複数トピックの一括射影読みはバインド上限でチャンク分割するため宣言せず（チャンクが返した範囲しか整列していない）、OCC トークン付きの entity 一覧読み（セット削除の対象取得用）も未宣言のままで、その宣言は #7 の持ち分である
+- **射影読みの並び順は契約である**: `listActiveSummariesByTopic` は `updatedAt` 降順、同値は `id` 昇順で返す（トピック詳細画面の表示順がこの契約に乗る）。**限界**: 並び順を宣言しているのはこの 1 本だけである — 複数トピックの一括射影読みは呼び出し元が `topicId` でグルーピングするため配列全体の並びを契約に含めず（トピック内の並びも宣言しない。契約にするならそれを固定するテストが要る）、ID 群で引く射影読み（`listSummariesByIdsIncludingTrashed`）は呼び出し元が要求した ID を持っているため宣言せず、OCC トークン付きの entity 一覧読み（セット削除の対象取得用）も未宣言のままで、その宣言は #7 の持ち分である
 - 出典メモの表示情報（本文スニペット・投稿日時・削除済みか）は memo ドメインの読み取りポートから取得する。本ポートはリンク（ID の組）だけを返す
 - エラーケース: 共通に加え、`insertRevision` の `(documentId, revisionNumber)` 一意制約違反 → `ConflictError`（同時編集の競合として扱う）
 

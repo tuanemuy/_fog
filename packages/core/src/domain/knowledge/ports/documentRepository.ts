@@ -106,8 +106,11 @@ export interface DocumentRepository {
    *
    * **An id that is not there is simply absent from the result**, which is
    * what a hard-deleted document looks like: its links went with it, so
-   * nothing is owed a placeholder. The human UI's read path, on the same
-   * terms as {@link findByIdIncludingTrashed}.
+   * nothing is owed a placeholder. The order is not part of the contract;
+   * the caller holds the ids it asked for.
+   *
+   * The human UI's read path, on the same terms as
+   * {@link findByIdIncludingTrashed}.
    *
    * Summaries: the body is never read, and without a `Versioned<>` wrapper
    * a row read here cannot be handed to {@link save}.
@@ -145,8 +148,11 @@ export interface DocumentRepository {
    * query rather than one per topic. Grouping the result by `topicId` is
    * the caller's.
    *
-   * **Limit: no ordering is declared here** — the ids are read in chunks
-   * against the bind ceiling, so only what a chunk returns is sorted.
+   * **Limit: no ordering is declared here.** The caller groups the rows by
+   * `topicId`, so the order of the array as a whole is not part of the
+   * contract — and neither is the order within one topic: promising that
+   * would need a test to hold it, and {@link listActiveSummariesByTopic}
+   * is the read that carries an ordering contract today.
    */
   listActiveSummariesByTopics(
     topicIds: readonly TopicId[],

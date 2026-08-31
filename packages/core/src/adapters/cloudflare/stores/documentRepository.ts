@@ -198,7 +198,10 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
    * `latest_revision_number` and trash columns are no longer re-validated
    * on this path; of those, only `version` lacks an equivalent `CHECK` in
    * the schema, so only it is left to `findById` / `findByIdIncludingTrashed`
-   * alone.
+   * alone. The `_meta.self_locator` presence check `ownerId()` performs
+   * drops off this path as well — a summary carries no `userId` — so
+   * noticing a read against a Durable Object that holds no locator is left
+   * to those same two reads.
    */
   function toDocumentSummary(row: DocumentSummaryRow): DocumentSummary {
     try {

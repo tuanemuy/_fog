@@ -20,11 +20,11 @@ import {
  * `AppServerError` (redacting `kind: "system"`) and logs it through
  * `getContainer()`. That is why the fake container carries a `logger`.
  *
- * The three cases call the leaf with the same arguments, which only works
+ * Every case calls the leaf with the same arguments, which only works
  * because `react.cache` is a pass-through outside a render: React's client
  * build has no cache dispatcher, so nothing is memoized between them. If a
- * future React memoizes it, the first case's `NotFoundError` survives into
- * the third and the failure reads as "it did not reject" rather than
+ * future React memoizes it, an earlier case's `NotFoundError` survives into
+ * a later one and the failure reads as "it did not reject" rather than
  * pointing here.
  */
 const mocks = vi.hoisted(() => ({
@@ -148,9 +148,11 @@ describe("DocumentFeed", () => {
     );
   });
 
-  // The branch the inner `isNotFoundError` catch holds: a document whose
-  // topic was hard-deleted or moved to the trash still reads, and the link
-  // falls back to a generic label rather than the page becoming the
+  // The branch the inner `isNotFoundError` catch holds. Invariant 7 keeps
+  // an active document's topic Live, so the only way there is a
+  // `trashTopic` (or a purge) landing between the document read and the
+  // name read; the race costs the label and nothing else, the link falling
+  // back to a generic one rather than the page becoming the
   // missing-document state.
   it("falls back to a generic label when the topic name cannot be resolved", async () => {
     const { NotFoundError } = await import("@repo/core/application/errors");
@@ -171,6 +173,32 @@ describe("DocumentFeed", () => {
     expect(screen.getByRole("heading", { name: TITLE })).toBeTruthy();
     expect(screen.getByText(BODY)).toBeTruthy();
     expect(screen.queryByText("ドキュメントが見つかりませんでした")).toBe(null);
+  });
+
+  // The other edge of the inner catch: it is narrowed to `NotFoundError`,
+  // so a storage failure in the name read is not swallowed as a failure to
+  // name the topic. Widening that catch to `return null;` draws the generic
+  // label instead and turns this red.
+  it("lets a system failure in the topic-name read travel out instead of falling back to a generic label", async () => {
+    const { SystemError, SystemErrorCode } = await import(
+      "@repo/core/application/errors"
+    );
+    mocks.getDocument.mockResolvedValue(documentView());
+    mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
+    mocks.getTopicName.mockRejectedValue(
+      new SystemError(SystemErrorCode.DatabaseError, "no such table: topics"),
+    );
+
+    const thrown = await DocumentFeed({ documentId: DOCUMENT_ID }).then(
+      () => {
+        throw new Error("expected a rejection");
+      },
+      (error: unknown) => error,
+    );
+
+    expect(isAppServerError(thrown)).toBe(true);
+    expect(extractSerializedError(thrown).kind).toBe("system");
+    expect(mocks.logger.error).toHaveBeenCalledTimes(1);
   });
 
   // The invariant `DocumentFeed`'s JSDoc states: a storage failure must

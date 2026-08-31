@@ -387,14 +387,77 @@ describe("TopicRepository.listSummariesByIds", () => {
   });
 
   // `bindChunks` yields no chunk for an empty input, which is how the
-  // query is skipped entirely (`stores/bindChunks.ts`).
+  // query is skipped entirely (`stores/bindChunks.ts`). The port JSDoc
+  // states that as a contract, so the statement count is asserted and not
+  // only the answer: an implementation issuing `id IN ()` would return
+  // `[]` all the same.
   it("answers with an empty list without reading anything", async () => {
     await withUserData(async (fixture) => {
       await seeded(fixture);
-      const summaries = await fixture.seam.runUnitOfWork((ctx) =>
-        ctx.topicRepository.listSummariesByIds([]),
+      const recording = recordingSql(fixture.storage.sql);
+      const summaries = createTopicRepository(recording.sql).listSummariesByIds(
+        [],
       );
       expect(summaries).toEqual([]);
+      expect(recording.issued).toEqual([]);
+    });
+  });
+
+  // Two contracts the returned rows cannot show, both of which live in the
+  // statement: the chunking `bindChunks` imposes (ADP-knowledge-008 — 120
+  // ids come back whole whether they were read in two statements or in
+  // 120) and the projection reading no `description`, which the return
+  // type never names and so never checks.
+  it("splits past the bind ceiling and never names `description`", async () => {
+    await withUserData(async ({ seam, storage, userId }) => {
+      const ids = Array.from({ length: 120 }, (_, index) => `topic-${index}`);
+      await seam.runUnitOfWork((ctx) => {
+        for (const id of ids) {
+          ctx.topicRepository.insert(newTopic(userId, id, `名前 ${id}`));
+        }
+      });
+
+      const recording = recordingSql(storage.sql);
+      const summaries = createTopicRepository(recording.sql).listSummariesByIds(
+        ids.map((id) => TopicId.create(id)),
+      );
+
+      expect(summaries).toHaveLength(120);
+      expect(recording.issued).toHaveLength(2);
+      expect(
+        recording.issued.map((statement) => statement.query).join("\n"),
+      ).not.toContain("description");
+    });
+  });
+
+  // The same verdict `findById` reaches above, by a different route:
+  // `toLiveTopicSummary` rebuilds the columns itself instead of going
+  // through `Topic.reconstruct`, so without its own wrapping
+  // `TopicName.create`'s `BusinessRuleError` would pass `mapDbError`'s
+  // `isCodedError` check untouched and the kind would quietly change from
+  // an integrity fault to an invariant violation.
+  //
+  // Limit: the projection's other direct fault — a row that came back
+  // through the LIVE predicate and still says `"trashed"` — is
+  // unreachable from here, because the `WHERE` clause that would have to
+  // disagree with the return type is the one this store issues. Only a
+  // change to that clause could produce it, and then the test would be
+  // written against the change.
+  it("translates an unrebuildable row read as a summary into SystemError(DataIntegrityError)", async () => {
+    await withUserData(async (fixture) => {
+      await seeded(fixture);
+      fixture.storage.sql.exec(
+        "UPDATE topics SET name = '' WHERE id = 'topic-a'",
+      );
+
+      const raised = await fixture.seam
+        .runUnitOfWork((ctx) =>
+          ctx.topicRepository.listSummariesByIds([TopicId.create("topic-a")]),
+        )
+        .catch((error: unknown) => error);
+      expect(isSystemError(raised)).toBe(true);
+      if (!isSystemError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("DATA_INTEGRITY_ERROR");
     });
   });
 });

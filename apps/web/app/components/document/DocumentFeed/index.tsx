@@ -48,9 +48,13 @@ const loadTopicName = cache(
         });
         return result.name;
       } catch (error) {
-        // A document outlives its topic being hard-deleted, and one whose
-        // topic is in the trash still reads: neither is a failure of this
-        // page, so the link above the title falls back to a generic label.
+        // Invariant 7 keeps an active document's topic Live, so this
+        // branch is only reached when a `trashTopic` (or a purge) lands
+        // between the document read and this one. The narrowing to
+        // `NotFoundError` is what makes that race cost only the label —
+        // the link above the title falls back to a generic one instead of
+        // the page becoming the missing-document state — while a storage
+        // failure is not swallowed as a failure to name the topic.
         if (isNotFoundError(error)) return null;
         throw error;
       }

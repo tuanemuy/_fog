@@ -294,9 +294,14 @@ export function createTopicRepository(sql: SqlStorage): TopicRepository {
      * no statement at all, which is `bindChunks`'s own contract rather than
      * a guard here.
      *
-     * The status terms are literals for the reason `listByUser` gives: a
-     * bound value would prove nothing to the planner about
-     * `topics_live_idx`.
+     * The status terms are literals for a different reason than
+     * `listByUser`'s, and here it is what makes the statement possible
+     * rather than what makes it fast: a full chunk is
+     * `SQL_MAX_BIND_PARAMETERS` ids and `placeholders(chunk.length)`
+     * already spends every one of them, so binding the two statuses would
+     * put the statement two parameters past the limit. This read makes no
+     * claim about `topics_live_idx` — `id IN (...)` resolves on the
+     * primary key and the status terms only filter what it found.
      */
     listSummariesByIds: (
       ids: readonly TopicId[],

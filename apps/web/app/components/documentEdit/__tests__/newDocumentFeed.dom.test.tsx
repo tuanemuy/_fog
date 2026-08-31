@@ -2,6 +2,10 @@ import { screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithRouter } from "@/components/__tests__/renderWithRouter";
 import { NewDocumentFeed } from "@/components/documentEdit/NewDocumentFeed";
+import {
+  extractSerializedError,
+  isAppServerError,
+} from "@/presentation/errorResponse";
 
 /**
  * The two states of the new-document screen (P-09), driven by the one read
@@ -18,6 +22,13 @@ import { NewDocumentFeed } from "@/components/documentEdit/NewDocumentFeed";
  * finds.** The editor's `<form>` carries no accessible name, so it is not
  * exposed as a `form` role at all and `queryByRole("form")` would answer
  * `null` on both sides; the save button is what tells them apart.
+ *
+ * Every case calls the leaf with the same arguments, which only works
+ * because `react.cache` is a pass-through outside a render: React's client
+ * build has no cache dispatcher, so nothing is memoized between them. If a
+ * future React memoizes it, the first case's resolved name survives into a
+ * later one and the failure reads as "it did not draw the missing-topic
+ * state" rather than pointing here.
  */
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -84,5 +95,33 @@ describe("NewDocumentFeed", () => {
     ).toBe("/topics");
     expect(screen.queryByRole("button", { name: "保存" })).toBe(null);
     expect(screen.queryByRole("link", { name: TOPIC_NAME })).toBe(null);
+  });
+
+  // The other edge of the same catch: it is narrowed to `NotFoundError`, so
+  // a storage failure is not drawn as「トピックが見つかりませんでした」. The
+  // leaf rejects instead, which is why there is nothing to query for on the
+  // screen. Widening the catch to `return null;` draws that state and turns
+  // this red.
+  it("lets a system failure travel out instead of drawing the missing-topic state", async () => {
+    const { SystemError, SystemErrorCode } = await import(
+      "@repo/core/application/errors"
+    );
+    mocks.getTopicName.mockRejectedValue(
+      new SystemError(SystemErrorCode.DatabaseError, "no such table: topics"),
+    );
+
+    const thrown = await NewDocumentFeed({ topicId: TOPIC_ID }).then(
+      () => {
+        throw new Error("expected a rejection");
+      },
+      (error: unknown) => error,
+    );
+
+    // `guardStreamedRender` ran for real: the throw came out as an
+    // `AppServerError` redacted to `kind: "system"` and was logged, rather
+    // than reaching the reader as a missing topic.
+    expect(isAppServerError(thrown)).toBe(true);
+    expect(extractSerializedError(thrown).kind).toBe("system");
+    expect(mocks.logger.error).toHaveBeenCalledTimes(1);
   });
 });

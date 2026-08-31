@@ -82,7 +82,6 @@ describe("MemoEntry's source documents", () => {
     ).toBe(true);
   });
 
-  // A memo nothing points at draws nothing rather than an empty row.
   it("draws no trail at all when the memo fed no document", async () => {
     await renderWithRouter(<MemoEntry item={timelineItem([])} />);
 

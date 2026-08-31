@@ -252,11 +252,12 @@ export function DocumentEditorBoard({
   }, NO_ERROR);
 
   // The mock sizes the body to its content; `rows={16}` is only the resting
-  // shape it starts at. A document runs to a million characters, so a fixed
-  // box would put everything past the sixteenth line behind an inner
-  // scrollbar and the writer would never see the whole of what they wrote.
-  // `scrollHeight` is the content height exactly here, the field carrying
-  // neither padding nor border, so re-measuring cannot creep upwards.
+  // shape it starts at. A document runs to hundreds of thousands of
+  // characters, so a fixed box would put everything past the sixteenth line
+  // behind an inner scrollbar and the writer would never see the whole of
+  // what they wrote. `scrollHeight` is the content height exactly here, the
+  // field carrying neither padding nor border, so re-measuring cannot creep
+  // upwards.
   useEffect(() => {
     const node = bodyRef.current;
     if (node === null) return;

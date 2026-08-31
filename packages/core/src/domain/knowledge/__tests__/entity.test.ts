@@ -272,7 +272,7 @@ describe("Document.create", () => {
 
   it.each([
     ["an empty title", { title: "" }],
-    ["an over-long body", { body: "あ".repeat(1_000_001) }],
+    ["an over-long body", { body: "あ".repeat(400_001) }],
     ["an empty change reason", { changeReason: "  " }],
   ])("refuses %s", (_label, overrides) => {
     expect(() => createDocument(overrides)).toThrow();

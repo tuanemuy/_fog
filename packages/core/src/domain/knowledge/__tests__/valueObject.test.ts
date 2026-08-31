@@ -206,9 +206,9 @@ describe("DocumentBody", () => {
   });
 
   // TC-createDocument-008 / 009.
-  it("accepts exactly 1,000,000 code points and refuses 1,000,001", () => {
-    expect(DocumentBody.create("あ".repeat(1_000_000))).toHaveLength(1_000_000);
-    expect(codeOf(() => DocumentBody.create("あ".repeat(1_000_001)))).toBe(
+  it("accepts exactly 400,000 code points and refuses 400,001", () => {
+    expect(DocumentBody.create("あ".repeat(400_000))).toHaveLength(400_000);
+    expect(codeOf(() => DocumentBody.create("あ".repeat(400_001)))).toBe(
       KnowledgeErrorCode.DocumentBodyTooLong,
     );
   });

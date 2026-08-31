@@ -77,7 +77,8 @@
 ### DocumentBody
 
 - フィールド: `string`（Markdown/HTML 互換の構造化テキスト。ドメインは構文解釈をせず全文文字列として扱い、整形表示・差分計算は presentation の責務）
-- バリデーション: 空文字を許容（書きかけのドキュメントは正当な状態）、1,000,000 文字以内
+- バリデーション: 空文字を許容（書きかけのドキュメントは正当な状態）、**400,000 文字以内**（コードポイント数で数える）
+- 補足: この値は DO SQLite の 1 行 2 MB から逆算した上限であり、**算出根拠は [database/index.md](../database/index.md)「### documents / 本文上限のバイト予算」が正本**
 - エラー: `DocumentBodyTooLong`
 
 ### ChangeReason

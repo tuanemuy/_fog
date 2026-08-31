@@ -1,3 +1,4 @@
+import { DOCUMENT_BODY_MAX_CODE_POINTS } from "@repo/core/domain/knowledge/valueObject";
 import { describe, expect, it } from "vitest";
 import {
   createDocumentSchema,
@@ -76,12 +77,9 @@ describe("createDocumentSchema", () => {
     ).toBe(true);
   });
 
-  // The domain's bound, restated because `DocumentBody` keeps it private.
-  const DOMAIN_BODY_MAX_CODE_POINTS = 1_000_000;
-
   it("lets an over-long-by-the-domain body through to the domain", () => {
-    const overLong = "🙂".repeat(DOMAIN_BODY_MAX_CODE_POINTS + 1);
-    expect(overLong.length).toBe((DOMAIN_BODY_MAX_CODE_POINTS + 1) * 2);
+    const overLong = "🙂".repeat(DOCUMENT_BODY_MAX_CODE_POINTS + 1);
+    expect(overLong.length).toBe((DOCUMENT_BODY_MAX_CODE_POINTS + 1) * 2);
     expect(
       createDocumentSchema.safeParse({ ...valid, body: overLong }).success,
     ).toBe(true);
@@ -90,8 +88,31 @@ describe("createDocumentSchema", () => {
   // The case above is the worst one a single ceiling has to clear, so the
   // ceiling is pinned rather than only sampled: at exactly twice the bound
   // that body would fail here instead of reaching `DocumentBody`.
+  //
+  // Keep one side of each comparison below a literal in `schema.ts`:
+  // deriving both sides from the same constant would make them pass by
+  // construction, and moving the domain's bound alone would stay green.
   it("holds the body ceiling at four times the domain's bound", () => {
-    expect(DOCUMENT_BODY_MAX_LENGTH).toBe(DOMAIN_BODY_MAX_CODE_POINTS * 4);
+    expect(DOCUMENT_BODY_MAX_LENGTH).toBe(DOCUMENT_BODY_MAX_CODE_POINTS * 4);
+  });
+
+  // The invariant `schema.ts` states, as opposed to the slack it currently
+  // carries: a decision to spend less slack has to keep this one. The
+  // smallest body the domain refuses is `bound + 1` code points, which is
+  // twice that in code units when none of them is BMP.
+  it("keeps the body ceiling at or above twice the domain's bound plus one", () => {
+    expect(DOCUMENT_BODY_MAX_LENGTH).toBeGreaterThanOrEqual(
+      (DOCUMENT_BODY_MAX_CODE_POINTS + 1) * 2,
+    );
+  });
+
+  it("refuses a body past the ceiling with the transport's message", () => {
+    const parsed = createDocumentSchema.safeParse({
+      ...valid,
+      body: "a".repeat(DOCUMENT_BODY_MAX_LENGTH + 1),
+    });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.message).toBe("本文が長すぎます");
   });
 
   it("refuses more sources than a page of them", () => {

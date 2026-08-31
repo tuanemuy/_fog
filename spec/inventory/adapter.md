@@ -1,6 +1,6 @@
 # Inventory — adapter
 
-生成元: spec/database/ + spec/domains/（ポート定義）+ spec/rotation/（鍵ローテーションの maintenance 経路）+ spec/recovery/（cross-DO saga の終端と自動回収）（最終同期: 2026-08-30）
+生成元: spec/database/ + spec/domains/（ポート定義）+ spec/rotation/（鍵ローテーションの maintenance 経路）+ spec/recovery/（cross-DO saga の終端と自動回収）（最終同期: 2026-09-01）
 
 ## スキーマ / マイグレーション（テーブルごと）
 

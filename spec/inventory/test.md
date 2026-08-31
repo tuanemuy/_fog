@@ -1,6 +1,6 @@
 # Inventory — test
 
-生成元: spec/testcases/（最終同期: 2026-08-30）
+生成元: spec/testcases/（最終同期: 2026-09-01）
 
 testcases 側にテストケース ID の記載はないため、全行 `TC-{テストケースファイルの slug}-{連番3桁}` で新規採番した。**slug はファイル名の basename である** — 多くはユースケース名と一致するが、`post_memo` / `recent_memos` / `update_memo` のようにユースケース名ではないものも、`outboxDelivery` のようにどのユースケースにも属さないものもある。連番は**採番時の**テーブルの行順（`spec/testcases/{パス}` 内の上から下）に対応する。定義場所の `#L{n}` は当該テストケース行の行番号（Read の offset で直接開ける）。
 

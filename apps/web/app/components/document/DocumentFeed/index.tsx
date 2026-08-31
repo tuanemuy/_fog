@@ -80,12 +80,10 @@ const loadTopicName = cache(
  * The two document reads are issued together, because neither depends on
  * the other and the second is the whole of the「元になったメモ」area.
  *
- * **Limit: the topic's name is a second round trip, and stays one.**
- * `getTopicName` (#113) reads one row of three columns, so what the name
- * costs is no longer a topic-detail read — but the `topicId` it is keyed on
- * comes out of the document read, so the two cannot be issued together the
- * way the pair above is. What was won is the size of the second read, not
- * the number of round trips.
+ * **Limit: the topic's name costs a second round trip.** `getTopicName`
+ * (#113) reads one row of three columns, but the `topicId` it is keyed on
+ * comes out of the document read, so it cannot be issued together with the
+ * pair above.
  *
  * This leaf is streamed, so it renders outside `errorResponseMiddleware`
  * and carries its own guard, `requireUserId` included.

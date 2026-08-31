@@ -1,6 +1,6 @@
 # Inventory — domain
 
-生成元: spec/domains/（最終同期: 2026-08-30）
+生成元: spec/domains/（最終同期: 2026-09-01）
 
 ## identity
 

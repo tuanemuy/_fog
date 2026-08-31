@@ -16,15 +16,18 @@ import { TOPIC_ID_MAX_LENGTH } from "@/components/topics/schema";
  * The ceilings below only keep a multi-megabyte payload away from the
  * Durable Object.
  *
- * **The invariant is that each one is set past _twice_ the domain's
- * bound**, because `.max()` counts UTF-16 code units, where one non-BMP
- * code point costs two: only a ceiling above that lets an over-long emoji
- * title reach `DocumentTitle` and fail there. The factor of four both
- * currently sit at is slack piled on top of that invariant, not the rule —
- * these are DoS budgets, decided here, and lowering the domain's bound does
- * not by itself decide that the payload a request may carry should shrink
- * in step. `schema.test.ts` pins the current factor and the invariant
- * separately, so moving either one has to be a decision.
+ * **The invariant is that each one is set at or above twice `bound + 1`**,
+ * because `.max()` counts UTF-16 code units, where one non-BMP code point
+ * costs two: the smallest input the domain refuses is `bound + 1` code
+ * points, and only a ceiling that clears `(bound + 1) * 2` lets an
+ * over-long emoji title reach `DocumentTitle` and fail there. The factor of
+ * four both currently sit at is slack piled on top of that invariant, not
+ * the rule — these are DoS budgets, decided here, and lowering the domain's
+ * bound does not by itself decide that the payload a request may carry
+ * should shrink in step. `schema.test.ts` pins the current factor and the
+ * invariant separately, so moving either one has to be a decision; those
+ * pins exist for `DOCUMENT_BODY_MAX_LENGTH` alone, and widening them to the
+ * title's ceiling is a separate decision.
  */
 export const DOCUMENT_TITLE_MAX_LENGTH = 800;
 

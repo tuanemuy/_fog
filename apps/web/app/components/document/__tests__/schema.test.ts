@@ -89,19 +89,32 @@ describe("createDocumentSchema", () => {
   // ceiling is pinned rather than only sampled: at exactly twice the bound
   // that body would fail here instead of reaching `DocumentBody`.
   //
-  // Only one side of each comparison comes from the domain — `schema.ts`
-  // keeps its ceiling as a literal — so neither of these is a tautology,
-  // and moving the domain's bound alone turns the first one red.
+  // Keep one side of each comparison below a literal in `schema.ts`:
+  // deriving both sides from the same constant would make them pass by
+  // construction, and moving the domain's bound alone would stay green.
   it("holds the body ceiling at four times the domain's bound", () => {
     expect(DOCUMENT_BODY_MAX_LENGTH).toBe(DOCUMENT_BODY_MAX_CODE_POINTS * 4);
   });
 
   // The invariant `schema.ts` states, as opposed to the slack it currently
-  // carries: a decision to spend less slack has to keep this one.
-  it("keeps the body ceiling past twice the domain's bound", () => {
-    expect(DOCUMENT_BODY_MAX_LENGTH).toBeGreaterThan(
-      DOCUMENT_BODY_MAX_CODE_POINTS * 2,
+  // carries: a decision to spend less slack has to keep this one. The
+  // smallest body the domain refuses is `bound + 1` code points, which is
+  // twice that in code units when none of them is BMP.
+  it("keeps the body ceiling at or above twice the domain's bound plus one", () => {
+    expect(DOCUMENT_BODY_MAX_LENGTH).toBeGreaterThanOrEqual(
+      (DOCUMENT_BODY_MAX_CODE_POINTS + 1) * 2,
     );
+  });
+
+  // The other side of that ceiling: past it the request is refused here,
+  // with the transport's own wording rather than the domain's.
+  it("refuses a body past the ceiling with the transport's message", () => {
+    const parsed = createDocumentSchema.safeParse({
+      ...valid,
+      body: "a".repeat(DOCUMENT_BODY_MAX_LENGTH + 1),
+    });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.message).toBe("本文が長すぎます");
   });
 
   it("refuses more sources than a page of them", () => {

@@ -45,8 +45,11 @@ pnpm preview        # vite preview --config vite.config.cloudflare.ts（起動�
 **シードスクリプトはこのリポジトリに存在しない。** ブラウザ項目の前提は UI から作る。
 
 1. `http://localhost:3000/signup` でアカウントを作り、ログインする
-2. `/topics` を開き、「新しいトピック」の名前欄に `上限確認` と入力して作成する
-3. 作成した `上限確認` を開き、「新しいドキュメント」を選ぶ（`/topics/{topicId}/documents/new`）
+2. ログイン後のタイムライン（`/`）で、画面下部の入力欄（`placeholder="メモを入力…"` / `aria-label="メモを入力（Ctrl+Enter / ⌘+Enter で投稿）"`）に `出典用メモ` と入力し、`Ctrl+Enter`（macOS は `⌘+Enter`）を押す（右の投稿ボタン `aria-label="メモを投稿"` でも同じ）。タイムラインの先頭に `出典用メモ` が並ぶことを確認する
+3. `/topics` を開き、「新しいトピック」の名前欄に `上限確認` と入力して作成する
+4. 作成した `上限確認` を開き、「新しいドキュメント」を選ぶ（`/topics/{topicId}/documents/new`）
+
+**手順2 は省略できない。** 確認項目 2 の出典添付がこのメモを使う。出典ピッカーは `searchSourceMemosFn` → `getTimeline` を叩くだけなので（`apps/web/app/components/documentEdit/DocumentEditorBoard/action.ts`）、メモが 0 件のアカウントでは `該当するメモがありません` しか出ず、選べる行が存在しない。`rm -rf apps/web/.wrangler/state` → 新規 signup から始める以上、メモはここで作る以外に生まれない。
 
 **巨大な本文はキーボードでも通常のコピー＆ペーストでも入れられない**（40 万文字のクリップボード経由の貼り付けは OS とブラウザに依存して失敗する）。**DevTools の Console から React の制御下にある `<textarea>` へ直接流し込む。** 以下を「本文注入スニペット」と呼び、各項目で `BODY` の式だけを差し替えて使う。
 
@@ -102,15 +105,17 @@ console.log({
 - **目的:** ドメイン上限の超過が `BusinessRuleError` として画面に出て、その文言が新しい値（400,000）になっていることを確認する。`errorDisplay.ts` はリテラルのままなので、実装漏れがあればここで旧文言が見える
 - **手順:**
   1. 確認項目 1 の続きで、トピック `上限確認` の「新しいドキュメント」を再度開く
-  2. タイトル欄に `上限超過` と入力し、出典メモを1件添付する（「出典」→ メモを1件選ぶ。手順6 の保持確認に使う）
-  3. DevTools Console で本文注入スニペットを `const BODY = "あ".repeat(400001);` に差し替えて実行する
-  4. Console の出力が `{ maxLength: 1600000, codeUnits: 400001, codePoints: 400001 }` であることを確認する
-  5. 「保存」を押す
-  6. 画面をスクロールしてフォーム下部のエラーバナーを読み、タイトル欄・本文欄・出典の状態を確認する
+  2. タイトル欄（`aria-label="タイトル"`）に `上限超過` と入力する
+  3. 「出典を追加」を押す。ピッカーは開いた時点でキーワード空のまま検索が走るので、確認環境「テストデータの用意」の手順2 で投稿した `出典用メモ` が候補行に出る。その行の「追加」を押す（ボタンの表示が `追加済み` に変わる）
+  4. 「閉じる」を押してピッカーをたたみ、「出典」の一覧に `出典用メモ` が1件並んでいることを確認する（手順8 の保持確認に使う）
+  5. DevTools Console で本文注入スニペットを `const BODY = "あ".repeat(400001);` に差し替えて実行する
+  6. Console の出力が `{ maxLength: 1600000, codeUnits: 400001, codePoints: 400001 }` であることを確認する
+  7. 「保存」を押す
+  8. 画面をスクロールしてフォーム下部のエラーバナーを読み、タイトル欄・本文欄・「出典」一覧の状態を確認する
 - **期待結果:**
   - 保存されず `/documents/...` へ遷移しない（URL は `/topics/{topicId}/documents/new` のまま）
   - フォーム下部の `role="alert"` バナーに **`本文は400,000文字以内で入力してください`** が表示され、フォーカスがそのバナーに移る
-  - タイトル `上限超過`・本文（400,001 文字）・添付した出典メモがすべて残っており、そのまま再送できる
+  - タイトル `上限超過`・本文（400,001 文字）・「出典」の `出典用メモ` 1件がすべて残っており、そのまま再送できる
 - **確認ポイント:** 文言が `本文は1,000,000文字以内で入力してください` なら AC-7 の更新漏れ。`本文が長すぎます`（transport 側の zod メッセージ）が出た場合は AC-8 の天井を下げすぎており、ドメイン超過が `BusinessRuleError` に到達しなくなっている — **この2つの取り違えが本項目の主眼である**
 
 ### 3. 新しい `maxLength` の下でも非 BMP のドメイン超過本文がドメインまで届く
@@ -323,8 +328,8 @@ console.log({
 
 - **対応する受け入れ基準:** AC-10
 - **検証手段:** api
-- **目的:** 数字の残存がこの Issue の最大の取りこぼし要因である。台帳・手動テスト・JSDoc にまで散った旧値がすべて消えていることを確認する
-- **手順:** 次の 7 本を順に実行する（`.thread/` は対象パスに含めないことで除外される）
+- **目的:** 数字の残存がこの Issue の最大の取りこぼし要因である。台帳・手動テスト・JSDoc にまで散った旧値がすべて消えていることを確認する。5本目・8本目は**数字を英語で書いた目安**（`megabyte` / `a million characters`）を拾う枠で、数字パターンの grep がどれも当たらない死角を塞ぐ
+- **手順:** 次の 8 本を順に実行する（`.thread/` は対象パスに含めないことで除外される）
 
   ```bash
   git grep -n '\(^\|[^0-9bx_]\)1[,_]\?000[,_]\?00[01]' -- spec packages apps docs
@@ -334,13 +339,17 @@ console.log({
   git grep -n 'megabyte' -- spec packages apps docs
   git grep -n 'Issue #101' -- spec packages apps docs
   git grep -n '#{' -- spec packages apps docs
+  git grep -n 'million' -- spec packages apps docs
   ```
+
+  **`git grep` は追跡ファイルしか見ない。** 未追跡の生成物（`apps/web/worker-configuration.d.ts` など）はどの本の出力にも現れないので、期待出力にも挙げていない。
 - **期待結果:**
   - 1本目: 出力が **`packages/core/src/application/delivery/__tests__/tuning.test.ts:57`（`publishedRetentionMs: 1_000_000`）の1行だけ**。パターンの先頭境界 `[^0-9bx_]` が除外対象 (2)（`loginWithPassword.test.ts` の `NOW_MS = 1_700_000_000_000`）と (3)（`encoding.test.ts` の `0b1000_0000`）を弾くので、この2件は出力に現れない
   - 2本目 / 3本目 / 6本目 / 7本目: **ヒットなし**
   - 4本目: 出力が **`packages/core/src/application/identity/__tests__/loginWithPassword.test.ts:172`（`NOW_MS`）の1行だけ**（`valueObject.ts:214` の `700,000` が消えている）
-  - 5本目: 出力が `multi-megabyte` の定型句（`apps/web/app/components/{document,topics,timeline,auth}/schema.ts` とそのテスト2本）と生成物 `apps/web/worker-configuration.d.ts` **だけ**。`documentRepository.ts` の `up to a megabyte per row` が消えている
-- **確認ポイント:** 1本目のパターンを先頭境界なしの `1[,_]\?000[,_]\?00[01]` で実行する場合は、除外対象が (1)(2)(3) の3件になる。**どちらで実行しても除外リストの内容は同じでなければならない** — 出力に上記以外のファイルが1つでも現れたら、それが取りこぼしである
+  - 5本目: 出力が `multi-megabyte` の定型句 **6 行だけ** — `apps/web/app/components/{auth,document,timeline,topics}/schema.ts` の 4 行と、`auth` / `document` のテスト 2 本（`__tests__/schema.test.ts`）の計 6 行。`documentRepository.ts` の `up to a megabyte per row` が消えている
+  - 8本目: 出力が **`packages/core/src/adapters/webcrypto/__tests__/pbkdf2PasswordHasher.test.ts:225`（PBKDF2 の `ten million iterations`）の1行だけ**。これは反復回数の話で本文長とは無関係な既存の記述である。`apps/web/app/components/documentEdit/DocumentEditorBoard/index.tsx` の `A document runs to a million characters` が消えている
+- **確認ポイント:** 1本目のパターンを先頭境界なしの `1[,_]\?000[,_]\?00[01]` で実行する場合は、除外対象が (1)(2)(3) の3件になる。**どちらで実行しても除外リストの内容は同じでなければならない** — 出力に上記以外のファイルが1つでも現れたら、それが取りこぼしである。行番号は他の単位の差分で前後しうるので、**照合するのはファイルと件数と文言**であって行番号ではない
 
 ### 12. 品質ゲートと自動テスト全体が通る
 

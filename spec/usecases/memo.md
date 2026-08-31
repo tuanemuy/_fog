@@ -97,7 +97,7 @@ TimelineItemView = MemoView + 次のフィールド:
 
 1. `MemoRepository.findTimelinePage({ cursor, direction, limit, keyword })` で 1 ページ分の active メモと `nextCursor` を取得する
 2. ページ内のメモ ID 群で knowledge の `DocumentRepository.listSourceLinksByMemos(memoIds)` を呼び、出典リンクを 1 クエリで一括逆引きする（N+1 にしない）
-3. リンク先ドキュメント ID 群（重複除去）で knowledge の `DocumentRepository.listByIdsIncludingTrashed(documentIds)` を呼び、タイトルと trashed 状態を取得する（「削除済みのドキュメント」表示のため trashed 込み。人間UI専用の読み取り経路）
+3. リンク先ドキュメント ID 群（重複除去）で knowledge の `DocumentRepository.listSummariesByIdsIncludingTrashed(documentIds)` を呼び、タイトルと trashed 状態を射影で取得する（「削除済みのドキュメント」表示のため trashed 込み。人間UI専用の読み取り経路）
 4. メモごとに出典リンクを突き合わせて TimelineItemView に射影して返す
 5. 0 件（keyword 絞り込みで一致なしを含む）は `items: []` を返す（エラーにしない。空状態・「見つからなかった」の表示は presentation の責務）
 
@@ -135,7 +135,7 @@ TimelineItemView = MemoView + 次のフィールド:
 #### 処理フロー
 
 1. `MemoRepository.findTimelineAround({ kind: "date", date }, { limit, keyword })` でアンカー前後のメモと両方向カーソルを取得する。指定日にメモがなければ前後で最も近いメモの位置が返る（S-TL-03 エッジケース。リポジトリ契約）
-2. getTimeline の手順 2〜4 と同様に `listSourceLinksByMemos` → `listByIdsIncludingTrashed` で出典導線を付与する
+2. getTimeline の手順 2〜4 と同様に `listSourceLinksByMemos` → `listSummariesByIdsIncludingTrashed` で出典導線を付与する
 3. メモが 0 件なら `items: []`・両カーソル null を返す
 
 #### エラーケース
@@ -270,7 +270,7 @@ ConflictView（警告表示用）:
 #### 処理フロー
 
 1. `MemoRepository.findByIdIncludingTrashed(memoId)` で存在確認する（人間UIの履歴閲覧はゴミ箱内メモにも許される読み取り経路）。null なら `NotFoundError`
-2. `MemoRepository.listRevisions(memoId)` で全リビジョンを revisionNumber 昇順で取得する（メモが存在すれば必ず 1 件以上）
+2. `MemoRepository.listRevisionSummaries(memoId)` で全リビジョンの射影（誰が・いつ。本文なし）を revisionNumber 昇順で取得する（メモが存在すれば必ず 1 件以上）
 3. actor を ActorView に射影して返す
 
 #### エラーケース

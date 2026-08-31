@@ -1,6 +1,6 @@
 # Inventory — domain
 
-生成元: spec/domains/（最終同期: 2026-08-16）
+生成元: spec/domains/（最終同期: 2026-08-30）
 
 ## identity
 
@@ -78,7 +78,7 @@
 | DOM-memo-020 | MemoRepository.listActiveByIds | spec/domains/memo.md#MemoRepository | ID 群を active のみ一括取得（AI 経路可）。trashed・不在は区別なく結果から除外 |
 | DOM-memo-021 | MemoRepository.findTimelinePage | spec/domains/memo.md#MemoRepository | 双方向カーソルページング（direction: older/newer、items は常に postedAt 降順、keyword 部分一致絞り込み、cursor null は先頭からの older のみ） |
 | DOM-memo-022 | MemoRepository.findTimelineAround | spec/domains/memo.md#MemoRepository | 日付 / メモ ID アンカーで前後を含む初期ページと olderCursor / newerCursor を返す（日付にメモがなければ最近接、対象不在は空結果） |
-| DOM-memo-023 | MemoRepository.listRevisions | spec/domains/memo.md#MemoRepository | 全リビジョンを revisionNumber 昇順で返す。不在は空配列 |
+| DOM-memo-023 | MemoRepository.listRevisionSummaries | spec/domains/memo.md#MemoRepository | 全リビジョンの射影（誰が・いつ。本文なし）を revisionNumber 昇順で返す。不在は空配列 |
 | DOM-memo-024 | MemoRepository.findRevision | spec/domains/memo.md#MemoRepository | 単一リビジョン取得。なければ null |
 | DOM-memo-025 | MemoRepository.listTrashed | spec/domains/memo.md#MemoRepository | trashed メモを trashedAt 降順・Versioned 付きで返す。TrashQueryPort アダプターの内部実装（UNION 枝）専用でユースケースから直接呼ばない。**期限切れ列挙メソッドは置かない**（`purgeAfter` の索引を引くのは `TrashQueryPort.listItemsToPurge` で、それを呼ぶのは自 DO の Alarm ジョブ） |
 | DOM-memo-026 | MemoRepository.recalculatePurgeAfter | spec/domains/memo.md#MemoRepository | 保持日数変更に伴う `purgeAfter` の一括更新。`purgeAfter` が retentionDays からの算出値と一致しない trashed 行を limit 件まで書き換え、`{ updatedCount, hasMore }` を返す。**OCC トークンを取らず version も進めない**（派生値の追随）。**進捗はカーソルではなく作業述語が表す**ので残件を別に永続化しない。active な行には触れない |
@@ -115,9 +115,9 @@
 | DOM-knowledge-039 | DocumentRepository.delete | spec/domains/knowledge.md#DocumentRepository | ハードデリート。アダプターが同一トランザクションで全リビジョン・全出典リンク（documentId 側）も消去する |
 | DOM-knowledge-040 | DocumentRepository.findById | spec/domains/knowledge.md#DocumentRepository | active のみ返す。trashed は null（userId は引数に取らない） |
 | DOM-knowledge-041 | DocumentRepository.findByIdIncludingTrashed | spec/domains/knowledge.md#DocumentRepository | 全状態取得。人間 UI・trash 系専用 |
-| DOM-knowledge-042 | DocumentRepository.listByIdsIncludingTrashed | spec/domains/knowledge.md#DocumentRepository | ID 群を trashed 含め一括取得（出典表示用の 1 クエリ化）。不在の ID は除外 |
+| DOM-knowledge-042 | DocumentRepository.listSummariesByIdsIncludingTrashed | spec/domains/knowledge.md#DocumentRepository | ID 群の射影を trashed 含め一括取得（出典表示用の 1 クエリ化。本文なし）。不在の ID は除外 |
 | DOM-knowledge-043 | DocumentRepository.listActiveByTopic | spec/domains/knowledge.md#DocumentRepository | トピック配下の active 一覧（Versioned 付き）。存在しないトピック ID には空配列 |
-| DOM-knowledge-044 | DocumentRepository.listActiveByTopics | spec/domains/knowledge.md#DocumentRepository | 複数トピック配下の active を一括取得（listTopics の N+1 回避） |
+| DOM-knowledge-044 | DocumentRepository.listActiveSummariesByTopics | spec/domains/knowledge.md#DocumentRepository | 複数トピック配下の active の射影を一括取得（listTopics の N+1 回避。本文も OCC トークンもなし） |
 | DOM-knowledge-045 | DocumentRepository.listTrashedByTopic | spec/domains/knowledge.md#DocumentRepository | トピック配下のゴミ箱内一覧（Versioned 付き。セット復元・ハードデリート対象取得用） |
 | DOM-knowledge-046 | DocumentRepository.listTrashedByUser | spec/domains/knowledge.md#DocumentRepository | ゴミ箱内ドキュメント一覧。TrashQueryPort アダプターの内部実装専用 |
 | DOM-knowledge-047 | DocumentRepository.insertRevision | spec/domains/knowledge.md#DocumentRepository | リビジョン追記（同一 UoW）。(documentId, revisionNumber) 一意制約違反は ConflictError |
@@ -131,6 +131,7 @@
 | DOM-knowledge-055 | DocumentRepository.deleteSourceLinksByMemo | spec/domains/knowledge.md#DocumentRepository | メモのハードデリートに伴うリンク消去（ADR-003、同一 UoW・冪等）。**userId を第一引数に取らず、documents 側 JOIN によるスコープ規則も持たない**（到達可能性で閉じる） |
 | DOM-knowledge-056 | TopicRepository.recalculatePurgeAfter | spec/domains/knowledge.md#TopicRepository | 保持日数変更に伴う `purgeAfter` の一括更新（契約は `MemoRepository` の同名メソッドと同じ。OCC トークンを取らず version も進めず、残件の有無を返す） |
 | DOM-knowledge-057 | DocumentRepository.recalculatePurgeAfter | spec/domains/knowledge.md#DocumentRepository | 同上（ゴミ箱内ドキュメントが対象） |
+| DOM-knowledge-058 | DocumentRepository.listActiveSummariesByTopic | spec/domains/knowledge.md#DocumentRepository | トピック配下の active の射影一覧（トピック詳細用。本文も OCC トークンもなし）。存在しないトピック ID には空配列 |
 
 ## search
 

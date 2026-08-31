@@ -12,7 +12,7 @@
 | 出典メモの一部がソフトデリート済み | トピック詳細を取得する | 当該メモは `deleted: true` の `RelatedMemoView` として返る（「削除済みのメモ」表示・遷移不可の判定用） | |
 | 出典メモの一部がハードデリート済み（リンクは消去済み） | トピック詳細を取得する | 当該メモは `relatedMemos` に一切現れない（ADR-003。痕跡を残さない） | |
 | 配下ドキュメントが複数件（例: 10 件）あり各々に出典リンクがある | トピック詳細を取得する | 出典リンクは `listSourceLinksByDocuments`、メモ本文は `listByIdsIncludingTrashed` の各 1 クエリで一括取得される（N+1 にならない） | |
-| トピック配下にゴミ箱内ドキュメントが存在する | トピック詳細を取得する | `documents` には active のみ含まれる（`listActiveByTopic`） | |
+| トピック配下にゴミ箱内ドキュメントが存在する | トピック詳細を取得する | `documents` には active のみ含まれる（`listActiveSummariesByTopic`） | |
 | トピックが存在しない ID | トピック詳細を取得する | `NotFoundError` | |
 | トピックがゴミ箱内（`trashed`） | トピック詳細を取得する | `NotFoundError`（ゴミ箱内トピックの詳細は trash ドメインの責務） | |
 | 他ユーザー所有のトピック ID | トピック詳細を取得する | 到達可能性により `NotFoundError`（自分の Durable Object の中に他ユーザーの行が存在しない） | |

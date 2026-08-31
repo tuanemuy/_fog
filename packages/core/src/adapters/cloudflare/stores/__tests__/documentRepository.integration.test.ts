@@ -137,8 +137,8 @@ describe("DocumentRepository.listActiveByTopic", () => {
     });
   });
 
-  // TC-listTopics-007 / TC-getTopic-009. A document in the trash is not
-  // under its topic any more as far as these screens are concerned.
+  // A document in the trash is not under its topic any more as far as
+  // these screens are concerned.
   it("drops the trashed ones", async () => {
     await withUserData(({ storage, repository }) => {
       insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
@@ -165,10 +165,104 @@ describe("DocumentRepository.listActiveByTopic", () => {
   });
 });
 
-describe("DocumentRepository.listActiveByTopics", () => {
-  // TC-listTopics-008. Ten topics, one statement — the detection point is
-  // the count, not the rows: a loop over `listActiveByTopic` returns the
-  // same documents and would pass every other assertion here.
+describe("DocumentRepository.listActiveSummariesByTopic", () => {
+  it("answers with the summary's fields and nothing else", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+
+      const summaries = repository.listActiveSummariesByTopic(
+        TopicId.create("topic-1"),
+      );
+      expect(summaries).toHaveLength(1);
+      const summary = summaries[0];
+      if (summary === undefined) throw new Error("expected a summary");
+      expect(Object.keys(summary).sort()).toEqual([
+        "id",
+        "status",
+        "title",
+        "topicId",
+        "updatedAt",
+      ]);
+      expect(summary.id).toBe("doc-1");
+      expect(summary.topicId).toBe("topic-1");
+      expect(summary.title).toBe("題 doc-1");
+      expect(summary.status).toBe("active");
+      expect(summary.updatedAt.getTime()).toBe(NOW.getTime());
+    });
+  });
+
+  // A document in the trash is not under its topic any more as far as this
+  // screen is concerned.
+  it("drops the trashed ones", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      insertDocument(storage, {
+        id: "doc-2",
+        topicId: "topic-1",
+        status: "trashed",
+      });
+
+      expect(
+        repository
+          .listActiveSummariesByTopic(TopicId.create("topic-1"))
+          .map((document) => document.id),
+      ).toEqual(["doc-1"]);
+    });
+  });
+
+  it("orders by updatedAt descending and breaks ties on the id", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, {
+        id: "doc-b",
+        topicId: "topic-1",
+        updatedAt: NOW.getTime(),
+      });
+      insertDocument(storage, {
+        id: "doc-a",
+        topicId: "topic-1",
+        updatedAt: NOW.getTime(),
+      });
+      insertDocument(storage, {
+        id: "doc-c",
+        topicId: "topic-1",
+        updatedAt: NOW.getTime() + 1_000,
+      });
+
+      expect(
+        repository
+          .listActiveSummariesByTopic(TopicId.create("topic-1"))
+          .map((document) => document.id),
+      ).toEqual(["doc-c", "doc-a", "doc-b"]);
+    });
+  });
+
+  it("answers with an empty list for a topic that holds nothing", async () => {
+    await withUserData(({ repository }) => {
+      expect(
+        repository.listActiveSummariesByTopic(TopicId.create("topic-1")),
+      ).toEqual([]);
+    });
+  });
+
+  // The columns are the point of the projection and no assertion about the
+  // rows can see them: selecting `body` alongside them would return exactly
+  // the same summaries.
+  it("never names `body` in the statement it issues", async () => {
+    await withUserData(({ storage, repository, statements }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      statements.length = 0;
+
+      repository.listActiveSummariesByTopic(TopicId.create("topic-1"));
+      expect(statements).toHaveLength(1);
+      expect(statements.join("\n")).not.toContain("body");
+    });
+  });
+});
+
+describe("DocumentRepository.listActiveSummariesByTopics", () => {
+  // Ten topics, one statement — the detection point is the count, not the
+  // rows: a loop over `listActiveSummariesByTopic` returns the same
+  // documents and would pass every other assertion here.
   it("reads the documents of many topics in one statement", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const topicIds = Array.from({ length: 10 }, (_, index) =>
@@ -182,15 +276,15 @@ describe("DocumentRepository.listActiveByTopics", () => {
       }
       statements.length = 0;
 
-      const documents = repository.listActiveByTopics(topicIds);
+      const documents = repository.listActiveSummariesByTopics(topicIds);
       expect(documents).toHaveLength(10);
       expect(against(statements, "documents")).toBe(1);
     });
   });
 
-  // CLAUDE.md「Storage limits」: 100 bind parameters per statement. The
-  // chunking is what keeps a large read from failing outright, and the
-  // count grows with `ids / 100` rather than with `ids`.
+  // SQLite takes 100 bind parameters per statement. The chunking is what
+  // keeps a large read from failing outright, and the count grows with
+  // `ids / 100` rather than with `ids`.
   it("splits past the 100-parameter ceiling and still reads everything", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const topicIds = Array.from({ length: 150 }, (_, index) =>
@@ -204,7 +298,7 @@ describe("DocumentRepository.listActiveByTopics", () => {
       }
       statements.length = 0;
 
-      const documents = repository.listActiveByTopics(topicIds);
+      const documents = repository.listActiveSummariesByTopics(topicIds);
       expect(documents).toHaveLength(150);
       expect(against(statements, "documents")).toBe(2);
     });
@@ -213,7 +307,7 @@ describe("DocumentRepository.listActiveByTopics", () => {
   it("issues no statement at all for an empty list of topics", async () => {
     await withUserData(({ repository, statements }) => {
       statements.length = 0;
-      expect(repository.listActiveByTopics([])).toEqual([]);
+      expect(repository.listActiveSummariesByTopics([])).toEqual([]);
       expect(against(statements, "documents")).toBe(0);
     });
   });
@@ -224,11 +318,11 @@ describe("DocumentRepository.listActiveByTopics", () => {
       insertDocument(storage, { id: "doc-2", topicId: "topic-2" });
 
       const byTopic = repository
-        .listActiveByTopics([
+        .listActiveSummariesByTopics([
           TopicId.create("topic-1"),
           TopicId.create("topic-2"),
         ])
-        .map((document) => [document.entity.id, document.entity.topicId]);
+        .map((document) => [document.id, document.topicId]);
       expect(byTopic).toEqual(
         expect.arrayContaining([
           ["doc-1", "topic-1"],
@@ -240,7 +334,6 @@ describe("DocumentRepository.listActiveByTopics", () => {
 });
 
 describe("DocumentRepository.listSourceLinksByDocuments", () => {
-  // TC-getTopic-008. Ten documents, one statement.
   it("reads the links of many documents in one statement", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const documentIds = Array.from({ length: 10 }, (_, index) =>
@@ -342,6 +435,29 @@ describe("DocumentRepository error translation", () => {
       expect(raised.code).toBe("DATA_INTEGRITY_ERROR");
     });
   });
+
+  // The same verdict on the projection read, which reaches it by a
+  // different route: `toDocumentSummary` rebuilds the columns itself
+  // instead of going through `Document.reconstruct`, so without its own
+  // wrapping `DocumentTitle.create`'s `BusinessRuleError` would pass
+  // `mapDbError`'s `isCodedError` check untouched and the kind would
+  // quietly change from an integrity fault to an invariant violation.
+  it("translates an unrebuildable row read as a summary into SystemError(DataIntegrityError)", async () => {
+    await withUserData(({ storage, repository }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      storage.sql.exec("UPDATE documents SET title = '' WHERE id = 'doc-1'");
+
+      let raised: unknown = null;
+      try {
+        repository.listActiveSummariesByTopic(TopicId.create("topic-1"));
+      } catch (error) {
+        raised = error;
+      }
+      expect(isSystemError(raised)).toBe(true);
+      if (!isSystemError(raised)) throw new Error("unreachable");
+      expect(raised.code).toBe("DATA_INTEGRITY_ERROR");
+    });
+  });
 });
 
 // The bulk reads say which index they resolve from, and the rows cannot
@@ -374,6 +490,24 @@ describe("the bulk reads resolve from their declared index", () => {
       statements.length = 0;
 
       repository.listActiveByTopic(TopicId.create("topic-1"));
+      const statement = statements[0];
+      if (statement === undefined) throw new Error("expected a statement");
+
+      const plan = planOf(storage, statement, ["topic-1"]);
+      expect(plan).toContain("docs_topic_active_idx");
+      expect(plan).toContain("SEARCH");
+    });
+  });
+
+  // The projection has the same predicate and the same `ORDER BY`, so it
+  // resolves from the same index; narrowing the column list is not supposed
+  // to move the plan.
+  it("reads a topic's document summaries through the same index", async () => {
+    await withUserData(({ storage, repository, statements }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      statements.length = 0;
+
+      repository.listActiveSummariesByTopic(TopicId.create("topic-1"));
       const statement = statements[0];
       if (statement === undefined) throw new Error("expected a statement");
 
@@ -484,9 +618,9 @@ describe("DocumentRepository.insert", () => {
     });
   });
 
-  // AC-7. Written in the same transaction as the row, so a document that
-  // exists is a document that can be found — the failure mode this guards
-  // is silent: no exception, just an index that never matches.
+  // Written in the same transaction as the row, so a document that exists
+  // is a document that can be found — the failure mode this guards is
+  // silent: no exception, just an index that never matches.
   it("makes the document findable by a word of its body and title", async () => {
     await withUserData(({ storage, repository }) => {
       repository.insert(newDocument().document);
@@ -556,8 +690,8 @@ describe("DocumentRepository.insertRevision", () => {
 });
 
 describe("DocumentRepository.insertSourceLinks", () => {
-  // AC-7 / TC-createDocument-001: both sides of the link are re-projected
-  // in the transaction that writes it.
+  // Both sides of the link are re-projected in the transaction that writes
+  // it.
   it("puts the memo ids on the document's entry and the document id on each memo's", async () => {
     await withUserData(({ storage, repository }) => {
       seedIndexedMemo(storage, "memo-1");
@@ -624,8 +758,8 @@ describe("DocumentRepository.insertSourceLinks", () => {
     });
   });
 
-  // CLAUDE.md「Storage limits」: three bound values per row against the
-  // 100-parameter ceiling, so 33 rows is the largest run that fits.
+  // Three bound values per row against SQLite's 100-parameter ceiling, so
+  // 33 rows is the largest run that fits.
   it("splits past the bind ceiling and still writes every link", async () => {
     await withUserData(({ storage, repository }) => {
       const memoIds = Array.from({ length: 70 }, (_, index) => `memo-${index}`);
@@ -693,7 +827,7 @@ describe("DocumentRepository single-document reads", () => {
   });
 });
 
-describe("DocumentRepository.listByIdsIncludingTrashed", () => {
+describe("DocumentRepository.listSummariesByIdsIncludingTrashed", () => {
   it("returns both states and drops the ids that are not there", async () => {
     await withUserData(({ storage, repository }) => {
       insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
@@ -703,7 +837,7 @@ describe("DocumentRepository.listByIdsIncludingTrashed", () => {
         status: "trashed",
       });
 
-      const documents = repository.listByIdsIncludingTrashed([
+      const documents = repository.listSummariesByIdsIncludingTrashed([
         DocumentId.create("doc-1"),
         DocumentId.create("doc-2"),
         DocumentId.create("doc-gone"),
@@ -724,11 +858,48 @@ describe("DocumentRepository.listByIdsIncludingTrashed", () => {
       statements.length = 0;
 
       expect(
-        repository.listByIdsIncludingTrashed(
+        repository.listSummariesByIdsIncludingTrashed(
           ids.map((id) => DocumentId.create(id)),
         ),
       ).toHaveLength(120);
       expect(against(statements, "documents")).toBe(2);
+    });
+  });
+
+  it("never names `body` in the statement it issues", async () => {
+    await withUserData(({ storage, repository, statements }) => {
+      insertDocument(storage, { id: "doc-1", topicId: "topic-1" });
+      statements.length = 0;
+
+      repository.listSummariesByIdsIncludingTrashed([
+        DocumentId.create("doc-1"),
+      ]);
+      expect(statements).toHaveLength(1);
+      expect(statements.join("\n")).not.toContain("body");
+    });
+  });
+});
+
+/**
+ * Where the literal set behind `DocumentSummary["status"]` is settled.
+ *
+ * The adapter rebuilds `status` from a string and refuses anything outside
+ * `"active" | "trashed"`, but that guard cannot be exercised from a test:
+ * the `CHECK` on the column refuses to store an unknown value in the first
+ * place, and workerd's `SqlStorage` offers no way past it. What is left to
+ * pin is the other direction — the schema is the authority, so a literal
+ * added there without the projection type following is what this catches.
+ */
+describe("the status literals the projection reads", () => {
+  it("are the ones the schema constrains the column to", async () => {
+    await withUserData(({ storage }) => {
+      const ddl = storage.sql
+        .exec<{ sql: string }>(
+          "SELECT sql FROM sqlite_master WHERE name = 'documents'",
+        )
+        .toArray()[0]?.sql;
+      if (ddl === undefined) throw new Error("expected the documents DDL");
+      expect(ddl).toContain("status IN ('active','trashed')");
     });
   });
 });
@@ -752,7 +923,6 @@ describe("DocumentRepository memo-side link reads", () => {
     });
   });
 
-  // PAGE-timeline-009: a page of memos costs one statement, not one each.
   it("reads a whole page of memos in one statement", async () => {
     await withUserData(({ storage, repository, statements }) => {
       const memoIds = Array.from({ length: 10 }, (_, index) => `memo-${index}`);

@@ -255,6 +255,15 @@ export type MemoRevision = Readonly<{
 - **テナント分離（domains/index.md「テナント分離」）**: `userId` はユーザー単位 Durable Object の選択で消費済みなので、どのメソッドも引数に取らない。DO の中に他ユーザーの行が原理的に存在しないため、他ユーザーの ID を渡しても結果は「存在しない」（null / 空配列）になる。所有権検証は到達可能性により構造的に保証され、ユースケース層の追加検証に依存しない
 
 ```ts
+/**
+ * 履歴一覧が描く分の MemoRevision（読み取り射影。規約は domains/index.md「読み取り射影（サマリ）」）。
+ * 本文を持たず、`memoId` は引数から決まるので含めない。
+ */
+export type MemoRevisionSummary = Pick<
+  MemoRevision,
+  "revisionNumber" | "actor" | "createdAt"
+>;
+
 export interface MemoRepository {
   // --- 書き込み ---
   insert(memo: ActiveMemo): void;
@@ -295,7 +304,7 @@ export interface MemoRepository {
   }>;
 
   // --- リビジョン読み取り ---
-  listRevisions(memoId: MemoId): readonly MemoRevision[];
+  listRevisionSummaries(memoId: MemoId): readonly MemoRevisionSummary[];
   findRevision(memoId: MemoId, revisionNumber: RevisionNumber): MemoRevision | null;
 
   // --- ゴミ箱向け読み取り（trash の TrashQueryPort アダプターの内部実装専用。ユースケースから直接呼ばない） ---
@@ -319,12 +328,12 @@ export interface MemoRepository {
 | hardDelete | メモ本体と**全リビジョン**を同一 UoW で物理削除する | version 不一致 → `ConflictError("OPTIMISTIC_LOCK_FAILURE")`。対象なしは呼び出し前の findByIdIncludingTrashed で検出済みの前提 |
 | findById | **active のみ**返す。trashed は null（AI からゴミ箱が「存在しない」世界の土台。S-AI-04） | DB 障害 → `SystemError(DatabaseError)`（以下同） |
 | findByIdIncludingTrashed | 状態を問わず返す。人間 UI の読み取り経路（出典リンクの「削除済み」表示・履歴等）と trash 系ユースケースで使用可。AI 向けユースケースでは使用しない | 同上 |
-| listByIdsIncludingTrashed | 指定 ID 群のメモを trashed 含め一括取得する（出典表示用。ドキュメントの「元になったメモ」の本文抜粋・投稿日時＋削除済みフラグ表示 S-DT-07 が 1 クエリで成立する）。存在しない（ハードデリート済み）ID は結果に含めない。使用範囲は findByIdIncludingTrashed と同じ（AI 向けユースケースでは使用しない） | 同上 |
+| listByIdsIncludingTrashed | 指定 ID 群のメモを trashed 含め一括取得する（出典表示用。ドキュメントの「元になったメモ」の本文抜粋・投稿日時＋削除済みフラグ表示 S-DT-07 が 1 クエリで成立する）。存在しない（ハードデリート済み）ID は結果に含めない。使用範囲は findByIdIncludingTrashed と同じ（AI 向けユースケースでは使用しない）。**本文からスニペットを作るので射影にはしない**（domains/index.md「読み取り射影（サマリ）」の判定基準） | 同上 |
 | listActiveByIds | 指定 ID 群のメモを **active のみ**一括取得する。trashed・存在しない ID はいずれも結果に含めない（区別せず一律「含まれない」とし、ゴミ箱内の存在事実も漏らさない）。**AI 経路で使用可**: knowledge の `createDocument` の出典メモ検証（要求 ID のうち結果に含まれないものが 1 件でもあれば全体を失敗。S-AI-03 異常系）が主用途 | 同上 |
 | findTimelinePage | **active** なメモをカーソル位置から `direction` の向きに読む双方向カーソルページング。`items` は方向によらず常に `postedAt` 降順（同時刻は id で安定化）。`direction: "older"` はカーソルより過去側、`"newer"` はカーソルより新しい側を返し、`nextCursor` は同じ方向の続きを指す（`null` はその方向の終端）。`cursor: null` は先頭（最新）からの過去方向読みにのみ許される。`keyword` があれば本文部分一致で絞り込み。0 件は空配列（エラーにしない） | デコード不能な cursor → `ValidationError`。limit 範囲外・`direction: "newer"` で `cursor: null` はアダプター境界で `ValidationError` |
 | findTimelineAround | アンカー位置を中心に前後（新しい側・古い側）のメモを読む。`anchor.kind: "date"` は指定日の先頭位置（その日にメモがなければ**前後で最も近い**メモの位置。S-TL-03）、`anchor.kind: "memo"` は指定メモの位置（P-04 の「指定メモ位置へのスクロール＋ハイライト」の初期ページ。対象メモを `items` に含める）。以降の両方向無限スクロールは戻り値の `olderCursor` / `newerCursor` から `findTimelinePage` で継続する。メモが 0 件（keyword 絞り込み後 0 件を含む）なら `items: []`・両カーソル null。`anchor.kind: "memo"` の対象が不在・trashed の場合の扱い（案内表示等）はユースケースの責務とし、本メソッドは空結果を返す | DB 障害 → `SystemError(DatabaseError)` |
-| listRevisions | 指定メモの全リビジョンを `revisionNumber` 昇順で返す。メモが存在すれば必ず 1 件以上 | メモ不存在時は空配列（存在確認は呼び出し側の責務） |
-| findRevision | 単一リビジョン取得（ロールバック・差分表示用）。なければ null | DB 障害 → `SystemError(DatabaseError)` |
+| listRevisionSummaries | 指定メモの全リビジョンを `revisionNumber` 昇順で、`MemoRevisionSummary`（誰が・いつ。**本文を含まない**）として返す。メモが存在すれば必ず 1 件以上 | メモ不存在時は空配列（存在確認は呼び出し側の責務） |
+| findRevision | 単一リビジョン取得（ロールバック・差分表示用）。なければ null。**差分もロールバックも本文が要るので射影にはしない**（domains/index.md「読み取り射影（サマリ）」の判定基準） | DB 障害 → `SystemError(DatabaseError)` |
 | listTrashed | trashed メモを `trashedAt` 降順で返す（ゴミ箱一覧用）。**`TrashQueryPort` アダプターの内部実装（UNION 枝）専用であり、application 層のユースケースから直接呼ばない**（ゴミ箱一覧の読み取り契約は trash の `TrashQueryPort` に一本化されており、本メソッドはその実装素材。読み取り契約の二重定義ではない） | 同上 |
 | recalculatePurgeAfter | ゴミ箱内のメモのうち、`purgeAfter` が `retentionDays` から算出される値と一致しない行を `limit` 件まで一括更新する（**OCC トークンを取らない。`version` も進めない** — 派生値の追随であって業務上の変更ではないため）。戻り値の `hasMore` が残件の有無で、進捗はカーソルではなく作業述語が表す（trash.md「保持期限」）。**active な行には触れない**（`purgeAfter` を持つのは trashed だけである） | 同上 |
 

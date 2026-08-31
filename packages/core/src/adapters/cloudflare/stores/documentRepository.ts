@@ -7,7 +7,7 @@ import type {
   ExpectedVersion,
   Versioned,
 } from "@repo/core/domain/common/transactionalRepository";
-import { isRehydrationError } from "@repo/core/domain/error";
+import { isRehydrationError, RehydrationError } from "@repo/core/domain/error";
 import type { UserId } from "@repo/core/domain/identity/valueObject";
 import type {
   ActiveDocument,
@@ -19,10 +19,19 @@ import {
   Document as DocumentEntity,
   SourceLink as SourceLinkEntity,
 } from "@repo/core/domain/knowledge/entity";
-import type { DocumentRepository } from "@repo/core/domain/knowledge/ports/documentRepository";
+import type {
+  ActiveDocumentSummary,
+  DocumentRepository,
+  DocumentSummary,
+} from "@repo/core/domain/knowledge/ports/documentRepository";
 import type {
   DocumentId,
   TopicId,
+} from "@repo/core/domain/knowledge/valueObject";
+import {
+  DocumentId as DocumentIdFactory,
+  DocumentTitle,
+  TopicId as TopicIdFactory,
 } from "@repo/core/domain/knowledge/valueObject";
 import type { MemoId } from "@repo/core/domain/memo/valueObject";
 import { isCodedError } from "@repo/core/lib/error";
@@ -52,6 +61,17 @@ type DocumentRow = Readonly<{
 const DOCUMENT_COLUMNS =
   "id, topic_id, title, body, latest_revision_number, status, trashed_at, purge_after, trashed_with, version, created_at, updated_at";
 
+/** The columns a {@link DocumentSummary} is built from — no `body`. */
+type DocumentSummaryRow = Readonly<{
+  id: string;
+  topic_id: string;
+  title: string;
+  status: string;
+  updated_at: number;
+}>;
+
+const DOCUMENT_SUMMARY_COLUMNS = "id, topic_id, title, status, updated_at";
+
 type SourceLinkRow = Readonly<{
   document_id: string;
   memo_id: string;
@@ -61,8 +81,8 @@ type SourceLinkRow = Readonly<{
 /**
  * How many links one `INSERT` carries.
  *
- * Three bound values per row against the 100-parameter ceiling
- * (CLAUDE.md「Storage limits」), so 33 rows is the largest run that fits.
+ * Three bound values per row against SQLite's 100-parameter ceiling, so 33
+ * rows is the largest run that fits.
  */
 const LINKS_PER_STATEMENT = 33;
 
@@ -107,19 +127,12 @@ function isRevisionNumberCollision(error: unknown): boolean {
  * `documents` + `document_revisions` + `source_links`, and the search
  * projection maintained with them.
  *
- * **Limit: every document comes back whole, `body` included.** The port
- * returns `ActiveDocument`, and a document is not a document without its
- * body, so a topic listing that only prints titles still reads and
- * re-validates as much as 1.6 MB per row — 400,000 code points at the
- * worst case of four bytes each. `listByIdsIncludingTrashed` is on the
- * same terms, which puts the cost on every timeline page that draws a
- * source trail out of nothing but titles, and so is
- * `findByIdIncludingTrashed`, which that same source trail already calls
- * to decide the document's existence and which a hard delete out of the
- * trash will call to re-read its target for an OCC token (the path
- * `spec/usecases/trash.md` lays out; those trash usecases are not
- * implemented yet). Narrowing it would mean a projection type of its own
- * and a port contract to carry it; issue #98 tracks that.
+ * **Limit: one list read still comes back whole, `body` included.**
+ * `listActiveByTopic` returns `ActiveDocument` with its OCC token because
+ * a set delete writes what it read; every other list read *of documents*
+ * here answers a summary and never selects `body`. The `source_links`
+ * reads answer `SourceLink`, which is not a document projection and never
+ * touched `documents` to begin with.
  *
  * The `userId` comes from `_meta.self_locator` and never from a column, as
  * everywhere else in this object.
@@ -173,6 +186,60 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
   }
 
   /**
+   * Rebuilds the columns a summary carries, and only those.
+   *
+   * `Document.reconstruct` is deliberately not used: it would demand the
+   * body and the trash columns this read never selects. What it shares with
+   * it is the failure mode — a stored value the value objects cannot hold
+   * becomes a `RehydrationError`, which {@link mapDbError} files as an
+   * integrity fault.
+   *
+   * **Limit: only the columns read are checked.** The `version`,
+   * `latest_revision_number` and trash columns are not re-validated on
+   * this path; of those, only `version` lacks an equivalent `CHECK` in
+   * the schema, so only it is left to `findById` / `findByIdIncludingTrashed`
+   * alone. The `_meta.self_locator` presence check `ownerId()` performs
+   * drops off this path as well — a summary carries no `userId` — so
+   * noticing a read against a Durable Object that holds no locator is left
+   * to those same two reads.
+   */
+  function toDocumentSummary(row: DocumentSummaryRow): DocumentSummary {
+    try {
+      if (row.status !== "active" && row.status !== "trashed") {
+        throw new Error(`Unknown document status: ${row.status}`);
+      }
+      return {
+        id: DocumentIdFactory.create(row.id),
+        topicId: TopicIdFactory.create(row.topic_id),
+        title: DocumentTitle.create(row.title),
+        updatedAt: new Date(row.updated_at),
+        status: row.status,
+      };
+    } catch (error) {
+      throw new RehydrationError(
+        `Failed to rehydrate a document summary (id=${row.id})`,
+        error,
+      );
+    }
+  }
+
+  /** The same, refusing a row an active-only read should never have seen. */
+  function toActiveDocumentSummary(
+    row: DocumentSummaryRow,
+  ): ActiveDocumentSummary {
+    const summary = toDocumentSummary(row);
+    if (summary.status !== "active") {
+      throw new SystemError(
+        SystemErrorCode.DataIntegrityError,
+        "An active read returned a document that is in the trash",
+      );
+    }
+    // Re-stated rather than returned as-is: narrowing reaches the property,
+    // not the object it was read from.
+    return { ...summary, status: summary.status };
+  }
+
+  /**
    * One statement per chunk of ids, in `docs_topic_active_idx`'s range.
    *
    * `status = 'active'` is a literal so the statement reads the same as the
@@ -198,6 +265,25 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
         )
         .toArray();
       for (const row of rows) results.push(toActiveDocument(row));
+    }
+    return results;
+  }
+
+  /** {@link readActiveByTopics}, reading summaries: same shape, no `body`. */
+  function readActiveSummariesByTopics(
+    topicIds: readonly TopicId[],
+  ): readonly ActiveDocumentSummary[] {
+    const results: ActiveDocumentSummary[] = [];
+    for (const chunk of bindChunks(topicIds)) {
+      const rows = sql
+        .exec<DocumentSummaryRow>(
+          `SELECT ${DOCUMENT_SUMMARY_COLUMNS} FROM documents
+           WHERE status = 'active' AND topic_id IN (${placeholders(chunk.length)})
+           ORDER BY updated_at DESC, id`,
+          ...chunk,
+        )
+        .toArray();
+      for (const row of rows) results.push(toActiveDocumentSummary(row));
     }
     return results;
   }
@@ -462,26 +548,26 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
       }),
 
     /**
-     * Several documents in any state, in one statement per chunk of ids.
-     * Ids that are not there are simply absent, which is what a
+     * Several document summaries in any state, in one statement per chunk
+     * of ids. Ids that are not there are simply absent, which is what a
      * hard-deleted document looks like.
      */
-    listByIdsIncludingTrashed: (
+    listSummariesByIdsIncludingTrashed: (
       ids: readonly DocumentId[],
-    ): readonly Document[] =>
+    ): readonly DocumentSummary[] =>
       mapDbError("Failed to read the documents", () => {
-        const documents: Document[] = [];
+        const summaries: DocumentSummary[] = [];
         for (const chunk of bindChunks(ids)) {
           const rows = sql
-            .exec<DocumentRow>(
-              `SELECT ${DOCUMENT_COLUMNS} FROM documents
+            .exec<DocumentSummaryRow>(
+              `SELECT ${DOCUMENT_SUMMARY_COLUMNS} FROM documents
                WHERE id IN (${placeholders(chunk.length)})`,
               ...chunk,
             )
             .toArray();
-          for (const row of rows) documents.push(toDocument(row));
+          for (const row of rows) summaries.push(toDocumentSummary(row));
         }
-        return documents;
+        return summaries;
       }),
 
     listActiveByTopic: (topicId) =>
@@ -489,9 +575,14 @@ export function createDocumentRepository(sql: SqlStorage): DocumentRepository {
         readActiveByTopics([topicId]),
       ),
 
-    listActiveByTopics: (topicIds) =>
+    listActiveSummariesByTopic: (topicId) =>
+      mapDbError("Failed to read the documents of the topic", () =>
+        readActiveSummariesByTopics([topicId]),
+      ),
+
+    listActiveSummariesByTopics: (topicIds) =>
       mapDbError("Failed to read the documents of the topics", () =>
-        readActiveByTopics(topicIds),
+        readActiveSummariesByTopics(topicIds),
       ),
 
     /** One document's links, read along the primary key's leading column. */

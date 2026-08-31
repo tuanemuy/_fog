@@ -37,6 +37,15 @@ export type TimelineAround = Readonly<{
 }>;
 
 /**
+ * The fields a revision history draws — who and when, never the body.
+ * `memoId` is absent because it is the argument the read is made with.
+ */
+export type MemoRevisionSummary = Pick<
+  MemoRevision,
+  "revisionNumber" | "actor" | "createdAt"
+>;
+
+/**
  * Persistence and reads for the `Memo` aggregate (the memo and its
  * revisions).
  *
@@ -62,8 +71,8 @@ export type TimelineAround = Readonly<{
  *   without a cursor → `ValidationError`
  *
  * **Limit: this is the slice's share of the port.** `hardDelete`, the
- * trash reads and `recalculatePurgeAfter` declared in
- * `spec/domains/memo.md` arrive with the slices that own them.
+ * trash reads and `recalculatePurgeAfter` arrive with the slices that own
+ * them.
  */
 export interface MemoRepository {
   /** First-time persistence (version 0). No OCC token, and none needed. */
@@ -122,7 +131,7 @@ export interface MemoRepository {
    * **Deliberately not {@link listByIdsIncludingTrashed}.** An id that is
    * absent, in the trash or another user's is one answer here — it is
    * simply not in the result — which is what keeps an AI caller from
-   * learning that a trashed memo exists (S-AI-03). That makes this the one
+   * learning that a trashed memo exists. That makes this the one
    * of the two reads an AI-facing usecase may use.
    *
    * The order is not part of the contract; the caller holds the ids it
@@ -159,16 +168,21 @@ export interface MemoRepository {
   ): TimelineAround;
 
   /**
-   * Every revision of one memo, `revisionNumber` ascending.
+   * Every revision of one memo, `revisionNumber` ascending, as summaries:
+   * the body is never read, and without a `Versioned<>` wrapper a row read
+   * here cannot be handed to a write.
    *
    * **A memo that is not there answers `[]`, not an error**: existence is
    * the caller's question and it has already asked it — history is read
    * for a memo the caller looked up, and folding the two answers together
    * here would give it two ways to learn the same thing.
    */
-  listRevisions(memoId: MemoId): readonly MemoRevision[];
+  listRevisionSummaries(memoId: MemoId): readonly MemoRevisionSummary[];
 
-  /** One revision — for a diff, or as the target of a rollback. */
+  /**
+   * One revision — for a diff, or as the target of a rollback. Both need
+   * the body, so this read is not a projection.
+   */
   findRevision(
     memoId: MemoId,
     revisionNumber: RevisionNumber,

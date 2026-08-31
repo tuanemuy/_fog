@@ -435,6 +435,14 @@ export interface TopicRepository {
 - 目的: Document 集約（リビジョン・出典リンク含む）の永続化と読み取り
 
 ```ts
+/**
+ * 一覧が描く分の Document（読み取り射影。規約は domains/index.md「読み取り射影（サマリ）」）。
+ * 本文も OCC トークンも持たないので、書き込みには接続できない。
+ */
+type DocumentSummaryFields = "id" | "topicId" | "title" | "updatedAt" | "status";
+export type ActiveDocumentSummary = Pick<ActiveDocument, DocumentSummaryFields>;
+export type DocumentSummary = Pick<Document, DocumentSummaryFields>;
+
 export interface DocumentRepository {
   // --- 書き込み（TransactionalRepository と同じ OCC 規約。extends はしない） ---
   insert(document: ActiveDocument): void;
@@ -449,20 +457,27 @@ export interface DocumentRepository {
   findByIdIncludingTrashed(id: DocumentId): Versioned<Document> | null;
 
   /**
-   * 指定 ID 群のドキュメントを trashed 含め一括取得する（出典表示用）。
+   * 指定 ID 群のドキュメントを trashed 含め一括取得する（出典表示用の射影読み）。
    * メモの「→ ドキュメントX（削除済み）」表示（S-TL-07。タイトル＋削除済みフラグ）が 1 クエリで成立する。
    * 存在しない（ハードデリート済み）ID は結果に含めない。使用範囲は findByIdIncludingTrashed と同じ。
    */
-  listByIdsIncludingTrashed(ids: readonly DocumentId[]): readonly Document[];
+  listSummariesByIdsIncludingTrashed(
+    ids: readonly DocumentId[],
+  ): readonly DocumentSummary[];
 
-  /** トピック配下の active なドキュメント一覧（トピック詳細画面・セット削除の対象取得用） */
+  /** トピック配下の active なドキュメント一覧（セット削除の対象取得用） */
   listActiveByTopic(topicId: TopicId): readonly Versioned<ActiveDocument>[];
 
+  /** トピック配下の active なドキュメント一覧の射影読み（トピック詳細画面用）。`updatedAt` 降順、同値は `id` 昇順で返す */
+  listActiveSummariesByTopic(topicId: TopicId): readonly ActiveDocumentSummary[];
+
   /**
-   * 複数トピック配下の active なドキュメントを一括取得する（`listTopics` の「トピックと配下ドキュメントの一覧」用）。
+   * 複数トピック配下の active なドキュメントを射影で一括取得する（`listTopics` の「トピックと配下ドキュメントの一覧」用）。
    * トピック一覧の表示がトピック件数分の N+1 照会にならず 1 クエリで成立する。
    */
-  listActiveByTopics(topicIds: readonly TopicId[]): readonly Versioned<ActiveDocument>[];
+  listActiveSummariesByTopics(
+    topicIds: readonly TopicId[],
+  ): readonly ActiveDocumentSummary[];
 
   /** トピック配下のゴミ箱内ドキュメント一覧（セット復元・トピックハードデリートの対象取得用） */
   listTrashedByTopic(topicId: TopicId): readonly Versioned<TrashedDocument>[];
@@ -492,7 +507,7 @@ export interface DocumentRepository {
    * ドキュメント ID 群 → 出典リンクの一括逆引き。
    * トピック詳細（getTopic。P-07 / S-DT-02）の「関連メモ = 配下ドキュメントの出典リンク集約」が
    * 配下ドキュメント数分の N+1 照会にならず 1 クエリで成立する
-   * （`listSourceLinksByMemos` / `listByIdsIncludingTrashed` と同水準の一括読み取り）。
+   * （`listSourceLinksByMemos` / `listSummariesByIdsIncludingTrashed` と同水準の一括読み取り）。
    */
   listSourceLinksByDocuments(documentIds: readonly DocumentId[]): readonly SourceLink[];
 
@@ -502,7 +517,7 @@ export interface DocumentRepository {
   /**
    * メモ ID 群 → 参照元ドキュメント一覧の一括逆引き。
    * タイムライン1ページ分（最大100件）の「→ ドキュメントX」導線が 1 クエリで成立する
-   * （memo の getTimeline が併用する。`listByIdsIncludingTrashed` と同水準の一括読み取り）。
+   * （memo の getTimeline が併用する。`listSummariesByIdsIncludingTrashed` と同水準の一括読み取り）。
    */
   listSourceLinksByMemos(memoIds: readonly MemoId[]): readonly SourceLink[];
 
@@ -520,10 +535,11 @@ export interface DocumentRepository {
 }
 ```
 
-- `findById` は **active のみ**返す。trashed は `null`（memo と同じ規約。AI からゴミ箱が「存在しない」扱いになる土台。S-AI-04）。trashed も必要な読み取り（復元・ハードデリート・ゴミ箱表示のほか、出典リンクの「削除済み」表示等の人間 UI の読み取り経路）は `findByIdIncludingTrashed` / `listByIdsIncludingTrashed` を使う（AI 向けユースケースでは使用しない）。`delete` はハードデリートで、**アダプターは同一トランザクションで当該ドキュメントの全リビジョンと全出典リンク（documentId 側）も消去する**（4.3「履歴ごとの完全消去」+ ADR-003）
+- `findById` は **active のみ**返す。trashed は `null`（memo と同じ規約。AI からゴミ箱が「存在しない」扱いになる土台。S-AI-04）。trashed も必要な読み取り（復元・ハードデリート・ゴミ箱表示のほか、出典リンクの「削除済み」表示等の人間 UI の読み取り経路）は `findByIdIncludingTrashed` / `listSummariesByIdsIncludingTrashed` を使う（AI 向けユースケースでは使用しない）。`delete` はハードデリートで、**アダプターは同一トランザクションで当該ドキュメントの全リビジョンと全出典リンク（documentId 側）も消去する**（4.3「履歴ごとの完全消去」+ ADR-003）
 - 保持期限切れ項目の**列挙**は本ポートに置かない。各項目の `purgeAfter` を索引で引くのは trash の `TrashQueryPort.listItemsToPurge` であり、それを呼ぶのは自分の Durable Object の Alarm ジョブである（trash.md「保持期限」）
 - `recalculatePurgeAfter` は保持日数変更に伴う一括更新の書き込み口である。契約は `TopicRepository` の同名メソッドと同じ（`purgeAfter` が算出値と一致しないゴミ箱内ドキュメントを `limit` 件まで更新し、残件の有無を返す。OCC トークンを取らず `version` も進めない）
-- 一覧系のうち書き込み（save / delete）に接続するもの（`listActiveByTopic` / `listTrashedByTopic` / `listTrashedByUser`）は `Versioned<...>` で OCC トークンを伴って返す（memo 側の `listTrashed` と同規約。セット削除・セット復元・トピックハードデリートのフローが読み直しなしで書き込める）
+- 一覧系のうち書き込み（save / delete）に接続するもの（`listActiveByTopic` / `listTrashedByTopic` / `listTrashedByUser`）は `Versioned<...>` で OCC トークンを伴って返す（memo 側の `listTrashed` と同規約。セット削除・セット復元・トピックハードデリートのフローが読み直しなしで書き込める）。対して射影読み（`ActiveDocumentSummary` / `DocumentSummary` を返すもの）は書き込みに接続しないので `Versioned<...>` を持たない（domains/index.md「読み取り射影（サマリ）」4点目）
+- **射影読みの並び順は契約である**: `listActiveSummariesByTopic` は `updatedAt` 降順、同値は `id` 昇順で返す（トピック詳細画面の表示順がこの契約に乗る）。**限界**: 並び順を宣言しているのはこの 1 本だけである — 複数トピックの一括射影読みは呼び出し元が `topicId` でグルーピングするため配列全体の並びを契約に含めず（トピック内の並びも宣言しない。契約にするならそれを固定するテストが要る）、ID 群で引く射影読み（`listSummariesByIdsIncludingTrashed`）は呼び出し元が要求した ID を持っているため宣言せず、OCC トークン付きの entity 一覧読み（セット削除の対象取得用）も未宣言のままで、その宣言は #7 の持ち分である
 - 出典メモの表示情報（本文スニペット・投稿日時・削除済みか）は memo ドメインの読み取りポートから取得する。本ポートはリンク（ID の組）だけを返す
 - エラーケース: 共通に加え、`insertRevision` の `(documentId, revisionNumber)` 一意制約違反 → `ConflictError`（同時編集の競合として扱う）
 
@@ -538,7 +554,7 @@ knowledge ドメインの application 層:
 - `createTopic` — トピック作成（UI / MCP `create_topic`）
 - `updateTopic` — 名前・説明文の変更、アーカイブ切替（UI / MCP `update_topic`。`rename` / `changeDescription` / `archive` / `unarchive` を入力に応じて合成）
 - `trashTopic` — トピックのソフトデリート。`TopicTrashService.trashTopicSet` で配下 active ドキュメントとセット削除（UI / MCP `delete`）
-- `listTopics` — トピックと配下ドキュメントの一覧（UI / MCP `list_topics`。配下ドキュメントは `listActiveByTopics` で一括取得する）
+- `listTopics` — トピックと配下ドキュメントの一覧（UI / MCP `list_topics`。配下ドキュメントは `listActiveSummariesByTopics` で一括取得する）
 - `getTopic` ★ — トピック詳細（配下ドキュメント一覧 + 関連メモ = 配下ドキュメントの出典リンク集約。出典リンクは配下ドキュメント ID 群から `listSourceLinksByDocuments` で一括逆引きし、N+1 照会にしない。関連メモの本文・削除済み表示は `MemoRepository.listByIdsIncludingTrashed` で取得。AI には `list_topics` のみで、IncludingTrashed 読み取りを含む本ユースケースは AI に配線しない）
 - `createDocument` — ドキュメント作成。出典メモ ID 群の実在・非ゴミ箱、作成先トピックの実在・非ゴミ箱を検証してから `Document.create`（UI / MCP `create_document`）。出典メモの検証は `MemoRepository.listActiveByIds`（active のみ返す。AI 経路で使用可）で行い、要求 ID のうち結果に含まれないものが 1 件でもあれば全体を失敗させる（存在しない / ゴミ箱内はいずれも「結果に含まれない」として一律 NotFound で扱い、AI にゴミ箱内の存在事実も漏らさない。S-AI-03 異常系。`listByIdsIncludingTrashed` は人間 UI の表示用のままで、本検証には使わない）。所有権は到達可能性により構造的に保証される（他ユーザーの ID は「実在しない」= NotFound として検出される。ユースケース側での `entity.userId` 照合は不要）。**並行する `trashTopic` / アーカイブ切替とのレース排除（設計判断）**: 同一 UoW 内で作成先トピックを OCC トークン付きで読み、トピックを touch（内容不変のまま `version` をインクリメントする `TopicRepository.save`）してからドキュメントを insert する。「ソフトデリート済みトピック配下に active ドキュメントが生まれる」レースを排除しているのは、UoW コールバックが単一の `transactionSync` であることによる直列化であり、touch が消費する `version` が効くのはトランザクション境界をまたいでトピックの OCC トークンを保持する書き手に対してだけである（usecases/knowledge.md の createDocument 処理フロー手順 6）
 - `editDocument` ★ — 全文形式の編集（人間 UI。変更理由省略時は「手動編集」を補完する経路のため、AI に配線すると「変更理由必須」（4.5）が骨抜きになる。編集競合は memo の editMemo と同方式: 入力 `expectedVersion` との不一致を正常応答 `result: "conflict"` + ConflictView で返し、UI が警告 → ユーザー確認のうえ最新 version で再実行する。AI の編集経路は `editDocumentByAi` のみ）

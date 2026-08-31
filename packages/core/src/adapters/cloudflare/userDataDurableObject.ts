@@ -77,7 +77,10 @@ import { Document, Topic } from "@repo/core/domain/knowledge/entity";
 import { DocumentId, TopicId } from "@repo/core/domain/knowledge/valueObject";
 import type { ActiveMemo, MemoRevision } from "@repo/core/domain/memo/entity";
 import { Memo } from "@repo/core/domain/memo/entity";
-import type { TimelineAround } from "@repo/core/domain/memo/ports/memoRepository";
+import type {
+  MemoRevisionSummary,
+  TimelineAround,
+} from "@repo/core/domain/memo/ports/memoRepository";
 import {
   MemoId,
   RevisionNumber,
@@ -166,7 +169,7 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
    * canonical payload unhashed, so a secret placed in it would be
    * persisted in the clear — and the directory side converges on
    * `operation_id` alone, so making the two sides refuse the same re-sends
-   * belongs to the recovery machinery (#74).
+   * belongs to the recovery machinery.
    */
   async initializeAccount(
     input: InitializeAccountInput,
@@ -478,7 +481,7 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
         return {
           latestRevisionNumber: found.entity.latestRevisionNumber as number,
           revisions: ctx.memoRepository
-            .listRevisions(memoId)
+            .listRevisionSummaries(memoId)
             .map(toRevisionSummaryRowView),
         };
       });
@@ -754,8 +757,7 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
    * and the `findById` above answers `null`. Neither side conflicts. The
    * `version` the touch spends bites a writer that holds the topic's OCC
    * token across a transaction boundary, a shape only a direct
-   * `TopicRepository` call can take
-   * (`spec/usecases/knowledge.md#createDocument`).
+   * `TopicRepository` call can take.
    *
    * **A cited memo that is absent, in the trash or somebody else's is one
    * answer**, and a single one of them fails the whole creation:
@@ -914,7 +916,7 @@ function toActorRpcView(actor: Actor): ActorRpcView {
 }
 
 function toRevisionSummaryRowView(
-  revision: MemoRevision,
+  revision: MemoRevisionSummary,
 ): RevisionSummaryRowView {
   return {
     revisionNumber: revision.revisionNumber,

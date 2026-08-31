@@ -261,7 +261,7 @@ git status --porcelain
   - 手順4 が Unit 節・DOM 節・Real DB test policy 節の該当箇所を拾う。
   - 手順5 の差分で、preamble「What this repository actually ships」（`docs/frontend_implementation_example.md` L5 付近）の箇条書きに DOM テストの1行が加わり、`apps/web/app/components/**/__tests__/*.dom.test.tsx` と `renderWithRouter.tsx` を挙げ、規律の本文として `docs/test.md` の DOM 節を指している（規律そのものは複製されていない）。
   - 手順6 が `CLAUDE.md` の「Which patterns have a shipped reference implementation ... preamble of `docs/frontend_implementation_example.md`」の行を拾い、**`CLAUDE.md` → preamble → `docs/test.md` の DOM 節**の経路が閉じている。
-- **確認ポイント:** (d) の規範が Limit と混ざって書かれていないか。混ざると限界だけが残って規範が落ち、AC-8 (d) の指す先が無くなる。また `CLAUDE.md` 自体が編集されていないこと（`git status --porcelain CLAUDE.md` が空）。
+- **確認ポイント:** (d) の規範が Limit と混ざって書かれていないか。混ざると限界だけが残って規範が落ち、AC-8 (d) の指す先が無くなる。`CLAUDE.md` の Frontend 節末尾には DOM テスト層への直接のポインタが1行だけあり（規範 + `--project dom` + `docs/test.md` の DOM 節）、覆う範囲や限界の複製になっていないこと — この1行は plan.md の「実装後にユーザーへ提案すること」をユーザーが採用した結果で、本 Issue の実装ステップ由来ではない。
 
 ### 10. `docs/test.md` の Coverage 節と stale な設定ファイル参照
 
@@ -348,7 +348,7 @@ git status --porcelain
 
 ## 既存機能への影響確認
 
-- **production コードの挙動** — 変更しないので影響なし。`git diff --name-only $(git merge-base main HEAD)` の出力が、`package.json` 2件 + `pnpm-lock.yaml` + `vitest.config.{ts,unit.ts,dom.ts}` + `vitest.config.d1.ts`（設定分割で stale になった冒頭コメントの1行修正のみ。production コードではない） + 新設テスト4件 + ハーネス1件 + `docs/test.md` + `docs/frontend_implementation_example.md` + `.thread/100/**`（本 Issue の作業記録そのもので、この確認手順書自身を含む。成果物ではない） に**限られている**ことを確認する。`apps/web/app/components/**` の非 `__tests__` ファイル、`apps/web/app/routes/**`、`packages/core/src/**`、`CLAUDE.md`、`spec/**` が1件も現れないこと。
+- **production コードの挙動** — 変更しないので影響なし。`git diff --name-only $(git merge-base main HEAD)` の出力が、`package.json` 2件 + `pnpm-lock.yaml` + `vitest.config.{ts,unit.ts,dom.ts}` + `vitest.config.d1.ts`（設定分割で stale になった冒頭コメントの1行修正のみ。production コードではない） + 新設テスト4件 + ハーネス1件 + `docs/test.md` + `docs/frontend_implementation_example.md` + `.thread/100/**`（本 Issue の作業記録そのもので、この確認手順書自身を含む。成果物ではない） + `CLAUDE.md`（Frontend 節への1行のポインタのみ。plan.md の「実装後にユーザーへ提案すること」をユーザーが採用したもので、実装ステップ由来ではない） に**限られている**ことを確認する。`apps/web/app/components/**` の非 `__tests__` ファイル、`apps/web/app/routes/**`、`packages/core/src/**`、`spec/**` が1件も現れないこと。
 - **既存の unit テスト（63本）** — 確認項目1 の `diff` が空であること、および確認項目11 の `pnpm test` 全数 pass で確認する。実行対象集合と結果の両方を見る（集合が同じでも環境設定の移設ミスで結果が変わりうる）。
 - **integration テスト（d1 / durable-objects）** — 実行を決める設定は無変更（`vitest.config.d1.ts` の差分は冒頭コメント1行だけで、`environment` / `include` / `setupFiles` / `plugins` は不変）。`git status --porcelain vitest.config.integration.ts vitest.config.d1.ts vitest.config.do.ts` が空であること（コミット済みなので空になる。ここは未コミットの取りこぼしを見る検査であって、無変更の証明ではない）、`git diff --name-only $(git merge-base main HEAD) -- vitest.config.integration.ts vitest.config.d1.ts vitest.config.do.ts` が `vitest.config.d1.ts` の1件だけであること、`pnpm test:integration` が全数 pass することで確認する。unit / dom の projects 化は integration 側の projects 構成に触れない。
 - **CI** — `.github/workflows/ci.yml` は `pnpm install --frozen-lockfile` → `pnpm typecheck` → `pnpm test:unit` / `pnpm test:integration` を走らせる。ロック更新漏れは確認項目3 手順4、それ以外は確認項目11 でローカルに同じ判定を通す。ci.yml 自体の変更は不要（`pnpm test:unit` が dom プロジェクトも走らせるため、ジョブの追加はいらない）。

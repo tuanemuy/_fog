@@ -9,6 +9,7 @@ import type {
   RelatedMemoRowView,
   SourceMemoRowView,
   TopicDocumentRowView,
+  TopicNameRowView,
   TopicRowView,
 } from "@repo/core/application/knowledge/rpc";
 import type { SourceDocumentRowView } from "@repo/core/application/memo/rpc";
@@ -25,9 +26,9 @@ import { documentNotFound, memoNotFound, topicNotFound } from "./notFound";
 
 /**
  * The reads the knowledge screens are composed of, as pure functions over
- * the unit-of-work context: the topic list and one topic, one document and
- * the memos behind it, the documents one memo is a source of, and the
- *「→ ドキュメントX」trail a whole timeline page carries.
+ * the unit-of-work context: the topic list, one topic, one topic's name
+ * alone, one document and the memos behind it, the documents one memo is a
+ * source of, and the「→ ドキュメントX」trail a whole timeline page carries.
  *
  * **They are separate from the Durable Object's entry points on purpose.**
  * What has to hold here is that the cost does not grow with the number of
@@ -49,7 +50,7 @@ import { documentNotFound, memoNotFound, topicNotFound } from "./notFound";
 export type KnowledgeReadContext = Readonly<{
   topicRepository: Pick<
     UserDataUnitOfWorkContext["topicRepository"],
-    "findById" | "listByUser"
+    "findById" | "listByUser" | "listSummariesByIds"
   >;
   documentRepository: Pick<
     UserDataUnitOfWorkContext["documentRepository"],
@@ -184,6 +185,25 @@ export function readTopicDetail(
       )
       .map(toRelatedMemoRowView),
   };
+}
+
+/**
+ * One topic's name, and nothing else about it.
+ *
+ * `listSummariesByIds` is called with the single id and answers a
+ * projection that never reads `description`, so this is what a screen
+ * drawing nothing but the name costs. An empty result is `topicNotFound()`
+ * — absent, in the trash and somebody else's fold into that one answer,
+ * because the read is live-only and no other user's row exists in this
+ * object.
+ */
+export function readTopicName(
+  ctx: KnowledgeReadContext,
+  topicId: TopicId,
+): TopicNameRowView {
+  const found = ctx.topicRepository.listSummariesByIds([topicId])[0];
+  if (found === undefined) throw topicNotFound();
+  return { topicId: found.id, name: found.name };
 }
 
 export function toDocumentRowView(document: Document): DocumentRowView {

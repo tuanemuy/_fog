@@ -1,6 +1,6 @@
 # Inventory — test
 
-生成元: spec/testcases/（最終同期: 2026-08-30）
+生成元: spec/testcases/（最終同期: 2026-09-01）
 
 testcases 側にテストケース ID の記載はないため、全行 `TC-{テストケースファイルの slug}-{連番3桁}` で新規採番した。**slug はファイル名の basename である** — 多くはユースケース名と一致するが、`post_memo` / `recent_memos` / `update_memo` のようにユースケース名ではないものも、`outboxDelivery` のようにどのユースケースにも属さないものもある。連番は**採番時の**テーブルの行順（`spec/testcases/{パス}` 内の上から下）に対応する。定義場所の `#L{n}` は当該テストケース行の行番号（Read の offset で直接開ける）。
 
@@ -697,7 +697,7 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-update_memo-015 | 失効・スコープ外トークン | spec/testcases/memo/update_memo.md#L21 | 境界で認可エラーとなり到達しなければ PASS |
 | TC-update_memo-016 | save/insertRevision DB 例外 | spec/testcases/memo/update_memo.md#L22 | SystemError(DatabaseError)・ロールバックなら PASS |
 | TC-search-001 | 検索の正常系 | spec/testcases/search/search.md#L7 | SearchOutput（items/count/nextCursor）が返り、各項目が所定フィールドを持ち count が総件数なら PASS |
-| TC-search-002 | topicName の一括解決 | spec/testcases/search/search.md#L8 | listByIds 1 回で全ヒットに topicName が付与されれば PASS（N+1 回避） |
+| TC-search-002 | topicName の一括解決 | spec/testcases/search/search.md#L8 | listSummariesByIds 1 回で全ヒットに topicName が付与されれば PASS（N+1 回避） |
 | TC-search-003 | メモ項目の sourceOfDocumentIds | spec/testcases/search/search.md#L9 | active な出典先ドキュメント ID が含まれれば PASS |
 | TC-search-004 | ドキュメント項目の sourceMemoIds | spec/testcases/search/search.md#L10 | active な出典メモ ID が含まれれば PASS |
 | TC-search-005 | リンクなし項目の空配列 | spec/testcases/search/search.md#L11 | sourceOfDocumentIds/sourceMemoIds が空配列（null でない）なら PASS |
@@ -988,3 +988,9 @@ testcases 側にテストケース ID の記載はないため、全行 `TC-{テ
 | TC-sagaRecovery-052 | cancel-reservation の callerToken 不一致は成功1値 | spec/testcases/recovery/sagaRecovery.md#L52 | 行が消えず応答が「成功」1値なら PASS（SystemError へ倒す実装は後始末の恒久再試行と存在の漏えいで落ちる。削除の成立は行の不在で観測する） |
 | TC-sagaRecovery-053 | 退会側への要求1点目 | spec/testcases/recovery/sagaRecovery.md#L59 | 未完了の連携 / 解除の記録が0件になるまで退会が account.caller_token を消さなければ PASS（前提条件なしで消す実装は L2 の束縛材料を失わせる） |
 | TC-sagaRecovery-054 | advanced 前進の版読み直しで null | spec/testcases/recovery/sagaRecovery.md#L62 | findByCredentialId が null のとき前進の失敗として backoff し、上限で再確定（poison + 新しい前進の理由トークン）に落ちて記録が残れば PASS（done に読む実装は実在する残渣を黙って捨てる） |
+| TC-getTopicName-001 | 名前だけが返る | spec/testcases/knowledge/getTopicName.md#L7 | active トピックで `{ topicId, name }` だけが返り description / status / version / 日時が含まれなければ PASS（射影読みが選択していない列を足す実装が落ちる） |
+| TC-getTopicName-002 | アーカイブ済みも返る | spec/testcases/knowledge/getTopicName.md#L8 | 完了済みトピックで名前が返れば PASS（読みを active 限定にした実装が落ちる） |
+| TC-getTopicName-003 | 不在は NotFoundError | spec/testcases/knowledge/getTopicName.md#L9 | 存在しない ID で NotFoundError なら PASS |
+| TC-getTopicName-004 | ゴミ箱内は NotFoundError | spec/testcases/knowledge/getTopicName.md#L10 | ゴミ箱内トピックで NotFoundError なら PASS（LIVE 述語を落とした実装が落ちる。不在と区別しない） |
+| TC-getTopicName-005 | 他ユーザー所有は NotFoundError | spec/testcases/knowledge/getTopicName.md#L11 | 他ユーザーのトピック ID で NotFoundError なら PASS（到達可能性による構造的保証） |
+| TC-getTopicName-006 | 空 topicId は BusinessRuleError | spec/testcases/knowledge/getTopicName.md#L12 | 空文字で BusinessRuleError(InvalidTopicId) なら PASS（DO 内の TopicId.create が 2 つ目の検証点） |

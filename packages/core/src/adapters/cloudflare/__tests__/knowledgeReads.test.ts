@@ -34,6 +34,7 @@ import {
   readSourceDocumentsByMemo,
   readTopicDetail,
   readTopicList,
+  readTopicName,
 } from "../knowledgeReads";
 
 /**
@@ -174,6 +175,11 @@ function stubContext(stored: Partial<Stored>): {
     listByUser: () => {
       record(calls, "listByUser");
       return topics;
+    },
+    listSummariesByIds: (ids) => {
+      record(calls, "listTopicSummariesByIds");
+      const wanted = new Set<string>(ids);
+      return topics.filter((topic) => wanted.has(topic.id));
     },
   };
 
@@ -476,6 +482,37 @@ describe("readTopicDetail", () => {
     expect(
       readTopicDetail(ctx, TopicId.create("topic-1")).relatedMemos[0]?.snippet,
     ).toBe("短い本文");
+  });
+});
+
+describe("readTopicName", () => {
+  it("answers the name of the topic it was asked for", () => {
+    const { ctx, calls } = stubContext({
+      topics: [liveTopic("topic-1", "あ"), liveTopic("topic-2", "い")],
+    });
+
+    const view = readTopicName(ctx, TopicId.create("topic-2"));
+
+    expect(view).toEqual({ topicId: "topic-2", name: "い" });
+    // The projection read and nothing else: neither the whole-entity
+    // lookup nor any read of what is under the topic.
+    expect(calls.listTopicSummariesByIds).toBe(1);
+    expect(calls.findById).toBeUndefined();
+    expect(calls.listActiveSummariesByTopic).toBeUndefined();
+  });
+
+  // Absent, in the trash and somebody else's fold into this one answer;
+  // the store's live-only predicate is what makes them indistinguishable
+  // here.
+  it("raises NotFoundError when the read comes back empty", () => {
+    const { ctx } = stubContext({ topics: [liveTopic("topic-1", "あ")] });
+    let raised: unknown = null;
+    try {
+      readTopicName(ctx, TopicId.create("topic-2"));
+    } catch (error) {
+      raised = error;
+    }
+    expect(isNotFoundError(raised)).toBe(true);
   });
 });
 

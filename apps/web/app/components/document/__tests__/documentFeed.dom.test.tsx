@@ -20,18 +20,18 @@ import {
  * `AppServerError` (redacting `kind: "system"`) and logs it through
  * `getContainer()`. That is why the fake container carries a `logger`.
  *
- * The three cases call the leaf with the same arguments, which only works
+ * Every case calls the leaf with the same arguments, which only works
  * because `react.cache` is a pass-through outside a render: React's client
  * build has no cache dispatcher, so nothing is memoized between them. If a
- * future React memoizes it, the first case's `NotFoundError` survives into
- * the third and the failure reads as "it did not reject" rather than
+ * future React memoizes it, an earlier case's `NotFoundError` survives into
+ * a later one and the failure reads as "it did not reject" rather than
  * pointing here.
  */
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getDocument: vi.fn(),
   listDocumentSourceMemos: vi.fn(),
-  getTopic: vi.fn(),
+  getTopicName: vi.fn(),
 }));
 
 vi.mock("@repo/core/application/di/containerStore", () => ({
@@ -50,8 +50,8 @@ vi.mock("@repo/core/application/knowledge/listDocumentSourceMemos", () => ({
   listDocumentSourceMemos: mocks.listDocumentSourceMemos,
 }));
 
-vi.mock("@repo/core/application/knowledge/getTopic", () => ({
-  getTopic: mocks.getTopic,
+vi.mock("@repo/core/application/knowledge/getTopicName", () => ({
+  getTopicName: mocks.getTopicName,
 }));
 
 const USER_ID = "01890000-0000-7000-8000-0000000000u1";
@@ -59,13 +59,15 @@ const DOCUMENT_ID = "01890000-0000-7000-8000-0000000000d1";
 const TOPIC_ID = "01890000-0000-7000-8000-0000000000t1";
 const AT = new Date("2026-07-20T03:30:00.000Z");
 const TITLE = "読めたドキュメント";
+const BODY = "本文";
+const TOPIC_NAME = "所属していたトピック";
 
 function documentView(): DocumentView {
   return {
     id: DOCUMENT_ID,
     topicId: TOPIC_ID,
     title: TITLE,
-    body: "本文",
+    body: BODY,
     latestRevision: 1,
     version: 1,
     createdAt: AT,
@@ -104,10 +106,9 @@ describe("DocumentFeed", () => {
   it("draws the document when the reads succeed", async () => {
     mocks.getDocument.mockResolvedValue(documentView());
     mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
-    mocks.getTopic.mockResolvedValue({
-      topic: { id: TOPIC_ID, name: "トピック" },
-      documents: [],
-      relatedMemos: [],
+    mocks.getTopicName.mockResolvedValue({
+      topicId: TOPIC_ID,
+      name: TOPIC_NAME,
     });
 
     await renderWithRouter(await DocumentFeed({ documentId: DOCUMENT_ID }));
@@ -123,6 +124,81 @@ describe("DocumentFeed", () => {
         input: { userId: USER_ID, documentId: DOCUMENT_ID },
       }),
     );
+  });
+
+  // The topic is a `<p>`-level link above the title, not a heading: the
+  // `heading` role on this screen belongs to the document title.
+  it("names the topic on the link back into it", async () => {
+    mocks.getDocument.mockResolvedValue(documentView());
+    mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
+    mocks.getTopicName.mockResolvedValue({
+      topicId: TOPIC_ID,
+      name: TOPIC_NAME,
+    });
+
+    await renderWithRouter(await DocumentFeed({ documentId: DOCUMENT_ID }));
+
+    expect(
+      screen.getByRole("link", { name: TOPIC_NAME }).getAttribute("href"),
+    ).toBe(`/topics/${TOPIC_ID}`);
+    expect(mocks.getTopicName).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: { userId: USER_ID, topicId: TOPIC_ID },
+      }),
+    );
+  });
+
+  // The branch the inner `isNotFoundError` catch holds. Invariant 7 keeps
+  // an active document's topic Live, so the only way there is a
+  // `trashTopic` (or a purge) landing between the document read and the
+  // name read; the race costs the label and nothing else, the link falling
+  // back to a generic one rather than the page becoming the
+  // missing-document state.
+  it("falls back to a generic label when the topic name cannot be resolved", async () => {
+    const { NotFoundError } = await import("@repo/core/application/errors");
+    mocks.getDocument.mockResolvedValue(documentView());
+    mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
+    mocks.getTopicName.mockRejectedValue(
+      new NotFoundError("TOPIC_NOT_FOUND", "topic not found"),
+    );
+
+    await renderWithRouter(await DocumentFeed({ documentId: DOCUMENT_ID }));
+
+    expect(
+      screen.getByRole("link", { name: "所属トピック" }).getAttribute("href"),
+    ).toBe(`/topics/${TOPIC_ID}`);
+    expect(screen.queryByRole("link", { name: TOPIC_NAME })).toBe(null);
+    // The document itself is still on the page: the failure to name the
+    // topic must not turn into "the document is not there".
+    expect(screen.getByRole("heading", { name: TITLE })).toBeTruthy();
+    expect(screen.getByText(BODY)).toBeTruthy();
+    expect(screen.queryByText("ドキュメントが見つかりませんでした")).toBe(null);
+  });
+
+  // The other edge of the inner catch: it is narrowed to `NotFoundError`,
+  // so a storage failure in the name read is not swallowed as a failure to
+  // name the topic. Widening that catch to `return null;` draws the generic
+  // label instead and turns this red.
+  it("lets a system failure in the topic-name read travel out instead of falling back to a generic label", async () => {
+    const { SystemError, SystemErrorCode } = await import(
+      "@repo/core/application/errors"
+    );
+    mocks.getDocument.mockResolvedValue(documentView());
+    mocks.listDocumentSourceMemos.mockResolvedValue(sourceMemos());
+    mocks.getTopicName.mockRejectedValue(
+      new SystemError(SystemErrorCode.DatabaseError, "no such table: topics"),
+    );
+
+    const thrown = await DocumentFeed({ documentId: DOCUMENT_ID }).then(
+      () => {
+        throw new Error("expected a rejection");
+      },
+      (error: unknown) => error,
+    );
+
+    expect(isAppServerError(thrown)).toBe(true);
+    expect(extractSerializedError(thrown).kind).toBe("system");
+    expect(mocks.logger.error).toHaveBeenCalledTimes(1);
   });
 
   // The invariant `DocumentFeed`'s JSDoc states: a storage failure must

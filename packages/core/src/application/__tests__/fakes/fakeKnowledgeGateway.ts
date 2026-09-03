@@ -19,6 +19,7 @@ export function trippingKnowledgeGateway(
     updateTopic: async () => trip("knowledgeGateway.updateTopic"),
     readTopics: async () => trip("knowledgeGateway.readTopics"),
     readTopicDetail: async () => trip("knowledgeGateway.readTopicDetail"),
+    readTopicName: async () => trip("knowledgeGateway.readTopicName"),
     createDocument: async () => trip("knowledgeGateway.createDocument"),
     readDocument: async () => trip("knowledgeGateway.readDocument"),
     readDocumentSourceMemos: async () =>

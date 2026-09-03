@@ -6,6 +6,19 @@ import type { ActiveTopic, LiveTopic, Topic } from "../entity";
 import type { TopicId } from "../valueObject";
 
 /**
+ * The fields a topic-name resolution draws. Neither the description nor
+ * the OCC token is among them.
+ */
+type TopicSummaryFields = "id" | "name" | "status";
+
+/**
+ * A summary of a topic outside the trash. `status` stays in the projection
+ * so the `"active" | "archived"` union keeps discriminating it: drop it and
+ * a summary that may be trashed becomes structurally assignable here.
+ */
+export type LiveTopicSummary = Pick<LiveTopic, TopicSummaryFields>;
+
+/**
  * Persistence and reads for the `Topic` aggregate.
  *
  * **Every method is synchronous.** The unit of work is one
@@ -32,7 +45,7 @@ import type { TopicId } from "../valueObject";
  * - `save` matching no row → `ConflictError("OPTIMISTIC_LOCK_FAILURE")`
  *
  * **Limit: this is the slice's share of the port.** `delete`,
- * `findByIdIncludingTrashed`, `listTrashedByUser`, `listByIds` and
+ * `findByIdIncludingTrashed`, `listTrashedByUser` and
  * `recalculatePurgeAfter` declared in `spec/domains/knowledge.md` arrive
  * with the slices that own them.
  */
@@ -65,4 +78,21 @@ export interface TopicRepository {
   listByUser(
     options: Readonly<{ includeArchived: boolean }>,
   ): readonly LiveTopic[];
+
+  /**
+   * Several topics outside the trash, as summaries — the read a screen
+   * that draws nothing but a topic's name is composed of.
+   *
+   * **An id that is not there is simply absent from the result**, and so
+   * is one whose topic is in the trash or was hard-deleted: the three are
+   * one answer here as they are everywhere else, and the caller matches
+   * the rows it got back against the ids it asked for. The order is not
+   * part of the contract; the caller holds those ids.
+   *
+   * An empty `ids` answers `[]` without issuing a query.
+   *
+   * Summaries: the description is never read, and without a `Versioned<>`
+   * wrapper a row read here cannot be handed to {@link save}.
+   */
+  listSummariesByIds(ids: readonly TopicId[]): readonly LiveTopicSummary[];
 }

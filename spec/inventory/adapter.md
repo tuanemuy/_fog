@@ -1,6 +1,6 @@
 # Inventory — adapter
 
-生成元: spec/database/ + spec/domains/（ポート定義）+ spec/rotation/（鍵ローテーションの maintenance 経路）+ spec/recovery/（cross-DO saga の終端と自動回収）（最終同期: 2026-08-30）
+生成元: spec/database/ + spec/domains/（ポート定義）+ spec/rotation/（鍵ローテーションの maintenance 経路）+ spec/recovery/（cross-DO saga の終端と自動回収）（最終同期: 2026-09-01）
 
 ## スキーマ / マイグレーション（テーブルごと）
 
@@ -109,7 +109,7 @@
 | ADP-knowledge-005 | TopicRepository.findByIdIncludingTrashed | spec/domains/knowledge.md#topicrepository | PK 引きで全状態の `Versioned<Topic>` を返す。不在は null |
 | ADP-knowledge-006 | TopicRepository.listByUser | spec/domains/knowledge.md#topicrepository | ゴミ箱外トピック一覧を includeArchived に応じて名前順等の安定順序で返す（**`topics_live_idx`**） |
 | ADP-knowledge-007 | TopicRepository.listTrashedByUser | spec/domains/knowledge.md#topicrepository | ゴミ箱内トピックを `Versioned` 付きで返す（TrashQueryPort アダプターの UNION 枝専用） |
-| ADP-knowledge-008 | TopicRepository.listByIds | spec/domains/knowledge.md#topicrepository | ID 群を一括取得（検索結果のトピック名解決を 1 クエリで）。不在の ID は結果に含めない |
+| ADP-knowledge-008 | TopicRepository.listSummariesByIds | spec/domains/knowledge.md#topicrepository | ID 群を射影で一括取得（id / name / status のみ。**description を SELECT しない**）。`bindChunks` で 100 件ごとに分割し `WHERE id IN (...) AND status IN ('active','archived')` で引く（空入力はチャンクを 1 つも生まないのでクエリを撃たない）。Topic.reconstruct は使わず読んだ列だけを値オブジェクトに通し、失敗と未知の status は RehydrationError→SystemError(DataIntegrityError)、LIVE 述語を通ったのに trashed の場合だけ SystemError(DataIntegrityError) を直接投げる |
 | ADP-knowledge-009 | DocumentRepository.insert | spec/domains/knowledge.md#documentrepository | ActiveDocument を documents へ初回挿入し、**同じトランザクションで当該ドキュメントと出典メモの projection を更新する**。DB 例外は `SystemError(DatabaseError)` |
 | ADP-knowledge-010 | DocumentRepository.save | spec/domains/knowledge.md#documentrepository | OCC 条件付き更新。0 行更新は `ConflictError("OPTIMISTIC_LOCK_FAILURE")`。**同じトランザクションで projection を更新する** |
 | ADP-knowledge-011 | DocumentRepository.delete | spec/domains/knowledge.md#documentrepository | OCC 付きハードデリートで、同一トランザクションで全リビジョンと documentId 側の全出典リンクも明示消去し、**当該エントリを projection から除去する** |

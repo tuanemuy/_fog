@@ -22,6 +22,7 @@ import type {
   CreateTopicRpcInput,
   DocumentRowView,
   GetDocumentRpcInput,
+  GetTopicNameRpcInput,
   GetTopicRpcInput,
   GetTopicRpcView,
   ActorRpcInput as KnowledgeActorRpcInput,
@@ -31,6 +32,7 @@ import type {
   ListDocumentsReferencingMemoRpcView,
   ListTopicsRpcInput,
   ListTopicsRpcView,
+  TopicNameRowView,
   TopicRowView,
   UpdateTopicRpcInput,
 } from "@repo/core/application/knowledge/rpc";
@@ -98,6 +100,7 @@ import {
   readSourceDocumentsByMemo,
   readTopicDetail,
   readTopicList,
+  readTopicName,
   toDocumentRowView,
   toTopicRowView,
 } from "./knowledgeReads";
@@ -735,6 +738,23 @@ export class UserDataDurableObject extends AsyncWorkDurableObject<UserDataUnitOf
     return this.envelope(async () => {
       const topicId = TopicId.create(input.topicId);
       return await this.runUnitOfWork((ctx) => readTopicDetail(ctx, topicId));
+    });
+  }
+
+  /**
+   * One topic's name, resolved on its own.
+   *
+   * The read is live-only, so a topic that is absent, in the trash or
+   * somebody else's is the one `NotFoundError` every read in this object
+   * answers with. Nothing else about the topic is read — not the
+   * description, not the documents under it.
+   */
+  async readTopicName(
+    input: GetTopicNameRpcInput,
+  ): Promise<RpcEnvelope<TopicNameRowView>> {
+    return this.envelope(async () => {
+      const topicId = TopicId.create(input.topicId);
+      return await this.runUnitOfWork((ctx) => readTopicName(ctx, topicId));
     });
   }
 

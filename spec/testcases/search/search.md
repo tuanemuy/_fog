@@ -5,7 +5,7 @@
 | 前提条件 | 操作 | 期待結果 | 実装ステータス |
 |---|---|---|---|
 | ユーザーのメモ・ドキュメントがインデックス済みで、キーワードに一致するメモ1件・ドキュメント1件がある | `keyword` のみ指定（`topicId` なし・`cursor` なし）、`limit: 20` で検索する | `SearchOutput`（`items` / `count` / `nextCursor`）が返る。メモ項目は `type: "memo"` / `id` / `snippet` / `timestamp` / `sourceOfDocumentIds`、ドキュメント項目は `type: "document"` / `id` / `snippet` / `timestamp` / `topicId` / `topicName` / `sourceMemoIds` を持つ。`count` は総件数で、続きがなければ `nextCursor` は `undefined` | |
-| 一致するドキュメントが複数トピックにまたがってヒットする | 検索する | 各ドキュメント項目に所属トピックの `topicName` が付与される。トピック名の解決は `topicId` を重複除去したうえで `TopicRepository.listByIds` の一括呼び出し1回で行われる（N+1 にしない） | |
+| 一致するドキュメントが複数トピックにまたがってヒットする | 検索する | 各ドキュメント項目に所属トピックの `topicName` が付与される。トピック名の解決は `topicId` を重複除去したうえで `TopicRepository.listSummariesByIds` の一括呼び出し1回で行われる（N+1 にしない） | |
 | キーワードに一致するメモがあり、そのメモを出典とする active なドキュメントが2件ある | 検索する | メモ項目の `sourceOfDocumentIds` に active なドキュメント2件の ID が含まれる | |
 | キーワードに一致するドキュメントがあり、出典メモが active で存在する | 検索する | ドキュメント項目の `sourceMemoIds` に active な出典メモの ID が含まれる | |
 | 出典リンクを持たないメモ・ドキュメントがヒットする | 検索する | `sourceOfDocumentIds` / `sourceMemoIds` は空配列（null や欠落ではない） | |

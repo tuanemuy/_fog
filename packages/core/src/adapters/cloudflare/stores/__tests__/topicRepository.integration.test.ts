@@ -220,7 +220,7 @@ describe("TopicRepository.save", () => {
   // `spec/domains/knowledge.md#TopicRepository` puts `save` under the
   // `TransactionalRepository` OCC contract. The conflict is the caller's
   // to see, and nothing between here and the transport boundary retries
-  // it (CLAUDE.md, "Retry strategy"): the window only exists at this
+  // it (AGENTS.md, "Retry strategy"): the window only exists at this
   // level, because a usecase reads and writes inside one
   // `transactionSync`.
   it("raises ConflictError when the guard matches no row", async () => {

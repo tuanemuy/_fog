@@ -2,7 +2,7 @@
 
 The snippets use a `Foo` domain — a placeholder for the aggregate you are adding. The domain that actually ships is `identity` (`packages/core/src/domain/identity/`, `packages/core/src/application/identity/`); read it for the same structure in working code, and follow that structure when adding a domain.
 
-> For principles and abstract concepts, see `CLAUDE.md`. This document is a collection of copy-and-adapt patterns for "how to actually write the code".
+> For principles and abstract concepts, see `AGENTS.md`. This document is a collection of copy-and-adapt patterns for "how to actually write the code".
 
 ## File Layout
 
@@ -207,7 +207,7 @@ Everything else on a context differs by DO class (`spec/database/index.md` decla
 
 Key points:
 
-- **which mechanism carries an effect is decided by who owns its completion** — synchronous execution in the same transaction, an Outbox event, or a local job, in that order (`CLAUDE.md`, "Asynchronous execution contract")
+- **which mechanism carries an effect is decided by who owns its completion** — synchronous execution in the same transaction, an Outbox event, or a local job, in that order (`AGENTS.md`, "Asynchronous execution contract")
 - `TKind` binds `enqueueJob` to the `jobs.kind` union its DO class may write, and `TEvent` binds `enqueueEvent` to the **event types** — not to their `type` strings — so a draft is measured against the domain's payload type. `TEvent` defaults to `never`, which makes a draft unconstructable and leaves `[]` as the only accepted argument: that is how a class with an empty event roster says so in the type
 - `EnqueueJobInput.operationKey` is derived deterministically by the caller — it is the job's identity, and re-submissions converge onto the existing row — so it never comes from `IdGenerator` and never from the client
 - both points write into the DO's own tables inside the same `transactionSync` as the business write, so a rollback unwinds them together with it
